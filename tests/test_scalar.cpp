@@ -166,6 +166,17 @@ int main() {
         for (int i = 0; i < 5; ++i) {
             CHECK(near(rm_s[i], rm_n[i], 1e-4f));
         }
+
+        // Q8-activation dotprod parity for Q8_0 and Q4_0
+        if (neon->quantize_q8 && neon->matmul_q8) {
+            eng::Q8Act x_q8[1]{};
+            neon->quantize_q8(x32.data(), x_q8, 32);
+            float q8d = 0.0f, q4d = 0.0f;
+            neon->matmul_q8(&wt_q8, x_q8, &q8d, 0, 1);
+            neon->matmul_q8(&wt_q4, x_q8, &q4d, 0, 1);
+            CHECK(near(q8_s, q8d, 0.1f));
+            CHECK(near(q4_s, q4d, 0.2f));
+        }
     }
 
     std::puts("test_scalar: PASS");

@@ -38,6 +38,7 @@ struct Session {
     std::vector<float> gate;
     std::vector<float> up;
     std::vector<float> logits;
+    std::vector<Q8Act> x_q8;
     std::vector<uint32_t> history;
     std::vector<uint32_t> draft_buf;
 

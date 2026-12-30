@@ -141,6 +141,8 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
     gate.assign(cfg.n_ff, 0.0f);
     up.assign(cfg.n_ff, 0.0f);
     logits.assign(cfg.vocab_size, 0.0f);
+    const size_t max_cols = std::max<size_t>({cfg.n_embd, cfg.n_ff, q_dim});
+    x_q8.assign((max_cols + 31) / 32, Q8Act{});
 
     const uint32_t n_threads = (p.n_threads == 0) ? 1 : p.n_threads;
     pool = std::make_unique<ThreadPool>(n_threads);
@@ -169,6 +171,8 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
     const float attn_scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
     const float* freqs = model->rope_freqs.data();
 
+    const bool has_q8_mm = (ops->quantize_q8 != nullptr && ops->matmul_q8 != nullptr);
+
     auto matmul_par = [&](const Tensor* w, const float* in, float* out) {
         const int rows = static_cast<int>(w->rows);
         if (pool && pool->size() > 1 && rows >= 64) {
@@ -177,6 +181,24 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
             });
         } else {
             ops->matmul(w, in, out, 0, rows);
+        }
+    };
+
+    auto matmul_q8_par = [&](const Tensor* w, const float* in, bool already_quantized, float* out) {
+        if (!has_q8_mm || w->type == TensorType::F32 || (w->cols % 32 != 0)) {
+            matmul_par(w, in, out);
+            return;
+        }
+        if (!already_quantized) {
+            ops->quantize_q8(in, x_q8.data(), w->cols);
+        }
+        const int rows = static_cast<int>(w->rows);
+        if (pool && pool->size() > 1 && rows >= 64) {
+            pool->parallel_for(rows, [&](int r0, int r1) {
+                ops->matmul_q8(w, x_q8.data(), out, r0, r1);
+            });
+        } else {
+            ops->matmul_q8(w, x_q8.data(), out, 0, rows);
         }
     };
 
@@ -189,10 +211,17 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
         ops->rms_norm(x.data(), static_cast<const float*>(layer.attn_norm.data),
                       cfg.rms_eps, xb.data(), n_embd);
 
-        // 2. Q, K, V projections.
-        matmul_par(&layer.wq, xb.data(), q.data());
-        matmul_par(&layer.wk, xb.data(), k.data());
-        matmul_par(&layer.wv, xb.data(), v.data());
+        // 2. Q, K, V projections (share one Q8 activation quantization).
+        if (has_q8_mm && (cfg.n_embd % 32 == 0)) {
+            ops->quantize_q8(xb.data(), x_q8.data(), cfg.n_embd);
+            matmul_q8_par(&layer.wq, xb.data(), true, q.data());
+            matmul_q8_par(&layer.wk, xb.data(), true, k.data());
+            matmul_q8_par(&layer.wv, xb.data(), true, v.data());
+        } else {
+            matmul_par(&layer.wq, xb.data(), q.data());
+            matmul_par(&layer.wk, xb.data(), k.data());
+            matmul_par(&layer.wv, xb.data(), v.data());
+        }
 
         // 3. Optional Qwen2 Q, K, V biases.
         add_bias(q.data(), layer.bq, q.size());
@@ -222,7 +251,7 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
         ops->attention(&args, 0, n_heads);
 
         // 7. Output projection + residual.
-        matmul_par(&layer.wo, attn_out.data(), xb2.data());
+        matmul_q8_par(&layer.wo, attn_out.data(), false, xb2.data());
         for (int i = 0; i < n_embd; ++i) {
             x[static_cast<size_t>(i)] += xb2[static_cast<size_t>(i)];
         }
@@ -231,15 +260,21 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
         ops->rms_norm(x.data(), static_cast<const float*>(layer.ffn_norm.data),
                       cfg.rms_eps, xb.data(), n_embd);
 
-        // 9. Gate and Up projections.
-        matmul_par(&layer.w_gate, xb.data(), gate.data());
-        matmul_par(&layer.w_up, xb.data(), up.data());
+        // 9. Gate and Up projections (share one Q8 activation quantization).
+        if (has_q8_mm && (cfg.n_embd % 32 == 0)) {
+            ops->quantize_q8(xb.data(), x_q8.data(), cfg.n_embd);
+            matmul_q8_par(&layer.w_gate, xb.data(), true, gate.data());
+            matmul_q8_par(&layer.w_up, xb.data(), true, up.data());
+        } else {
+            matmul_par(&layer.w_gate, xb.data(), gate.data());
+            matmul_par(&layer.w_up, xb.data(), up.data());
+        }
 
         // 10. SwiGLU activation.
         ops->silu_mul(gate.data(), up.data(), gate.data(), n_ff);
 
         // 11. Down projection + residual.
-        matmul_par(&layer.w_down, gate.data(), xb2.data());
+        matmul_q8_par(&layer.w_down, gate.data(), false, xb2.data());
         for (int i = 0; i < n_embd; ++i) {
             x[static_cast<size_t>(i)] += xb2[static_cast<size_t>(i)];
         }
@@ -248,7 +283,7 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
     // Final RMSNorm and logits projection.
     ops->rms_norm(x.data(), static_cast<const float*>(model->output_norm.data),
                   cfg.rms_eps, xb.data(), n_embd);
-    matmul_par(&model->output, xb.data(), logits.data());
+    matmul_q8_par(&model->output, xb.data(), false, logits.data());
 }
 
 eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, std::string& err) {

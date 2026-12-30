@@ -28,6 +28,11 @@ struct Q4Block {
     uint8_t qs[16]; // low nibble: j, high nibble: j + 16
 };
 
+struct Q8Act {
+    float scale;
+    int8_t qs[32];
+};
+
 struct AttnArgs {
     const float* q = nullptr;       // [n_heads * head_dim]
     const uint16_t* k_cache = nullptr; // [max_ctx * n_kv_heads * head_dim] F16
@@ -51,6 +56,8 @@ struct BackendOps {
     void (*rope)(float* x, int n_heads, int head_dim, int pos,
                  const float* freqs, bool neox_pairing);
     void (*silu_mul)(const float* gate, const float* up, float* out, int n);
+    void (*quantize_q8)(const float* x, Q8Act* out, uint64_t cols);
+    void (*matmul_q8)(const Tensor* w, const Q8Act* x, float* out, int row0, int row1);
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.

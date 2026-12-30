@@ -14,6 +14,10 @@ endif()
 
 add_compile_options(-Wall -Wextra -Wpedantic)
 
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    add_compile_options(-mcpu=native)
+endif()
+
 add_library(eng STATIC
     src/platform/posix/platform_posix.cpp
     src/backend/scalar/scalar.cpp

@@ -302,6 +302,8 @@ const BackendOps* scalar_backend() {
         scalar_rms_norm,
         scalar_rope,
         scalar_silu_mul,
+        nullptr,
+        nullptr,
     };
     return &ops;
 }
