@@ -104,4 +104,6 @@ Read this at the start of each session. AI coding assistants must read it too.
 | 6 | Governor and grammar after v1 | Focus is speed and portability | v1 is released |
 | 7 | llama.cpp is the reference | Mature, inspectable | Never for v1 |
 
+Reference commit: `llama.cpp` `2fead039fe2fd66454700420662ccb7132ef6f09`.
+
 New entry: number, decision, reason, revisit condition. Do not delete old ones; mark them replaced.
