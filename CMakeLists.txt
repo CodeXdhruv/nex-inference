@@ -1,0 +1,54 @@
+cmake_minimum_required(VERSION 3.22)
+project(eng LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(ENG_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
+
+if(ENG_ENABLE_SANITIZERS)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_compile_options(-Wall -Wextra -Wpedantic)
+
+add_library(eng STATIC
+    src/platform/posix/platform_posix.cpp
+    src/backend/scalar/scalar.cpp
+    src/model/gguf.cpp
+    src/model/tokenizer.cpp
+    src/model/model.cpp
+    src/runtime/kv_cache.cpp
+    src/runtime/sampler.cpp
+    src/runtime/session.cpp
+    src/api/engine.cpp
+)
+target_include_directories(eng PUBLIC include PRIVATE src)
+
+add_executable(inspect tools/inspect.cpp)
+target_link_libraries(inspect PRIVATE eng)
+target_include_directories(inspect PRIVATE src)
+
+add_executable(eng_cli tools/cli.cpp)
+target_link_libraries(eng_cli PRIVATE eng)
+
+enable_testing()
+
+add_test(NAME inspect_help COMMAND inspect --help)
+
+add_executable(test_gguf tests/test_gguf.cpp)
+target_link_libraries(test_gguf PRIVATE eng)
+target_include_directories(test_gguf PRIVATE src)
+add_test(NAME test_gguf COMMAND test_gguf)
+
+add_executable(test_tokenizer tests/test_tokenizer.cpp)
+target_link_libraries(test_tokenizer PRIVATE eng)
+target_include_directories(test_tokenizer PRIVATE src)
+add_test(NAME test_tokenizer COMMAND test_tokenizer)
+
+add_executable(test_scalar tests/test_scalar.cpp)
+target_link_libraries(test_scalar PRIVATE eng)
+target_include_directories(test_scalar PRIVATE src)
+add_test(NAME test_scalar COMMAND test_scalar)

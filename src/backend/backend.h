@@ -1,0 +1,68 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace eng {
+
+enum class TensorType : uint32_t {
+    F32 = 0,
+    Q4_0 = 2,
+    Q8_0 = 8,
+};
+
+struct Tensor {
+    const void* data = nullptr;
+    TensorType type = TensorType::F32;
+    uint64_t cols = 0; // dims[0], contiguous row length
+    uint64_t rows = 1; // dims[1]
+};
+
+struct Q8Block {
+    uint16_t scale; // IEEE 754 binary16
+    int8_t qs[32];
+};
+
+struct Q4Block {
+    uint16_t scale; // IEEE 754 binary16
+    uint8_t qs[16]; // low nibble: j, high nibble: j + 16
+};
+
+struct AttnArgs {
+    const float* q = nullptr;       // [n_heads * head_dim]
+    const uint16_t* k_cache = nullptr; // [max_ctx * n_kv_heads * head_dim] F16
+    const uint16_t* v_cache = nullptr; // [max_ctx * n_kv_heads * head_dim] F16
+    float* out = nullptr;           // [n_heads * head_dim]
+    float* scores = nullptr;        // scratch [max_ctx]
+    int n_heads = 0;
+    int n_kv_heads = 0;
+    int head_dim = 0;
+    int seq_len = 0; // number of tokens in cache including current token
+    int max_ctx = 0;
+    float scale = 0.0f;
+};
+
+struct BackendOps {
+    const char* name;
+    int  (*supported)();
+    void (*matmul)(const Tensor* w, const void* x, float* out, int row0, int row1);
+    void (*attention)(const AttnArgs* a, int head0, int head1);
+    void (*rms_norm)(const float* in, const float* w, float eps, float* out, int n);
+    void (*rope)(float* x, int n_heads, int head_dim, int pos,
+                 const float* freqs, bool neox_pairing);
+    void (*silu_mul)(const float* gate, const float* up, float* out, int n);
+};
+
+// IEEE 754 binary16 <-> float32 conversion helpers.
+float f16_to_f32(uint16_t h);
+uint16_t f32_to_f16(float f);
+
+// Returns the byte size of one row of `cols` elements of `type`, or 0 on invalid/overflow.
+size_t tensor_row_bytes(TensorType type, uint64_t cols);
+// Returns the total byte size of `rows * cols` elements of `type`, or 0 on invalid/overflow.
+size_t tensor_total_bytes(TensorType type, uint64_t cols, uint64_t rows);
+
+// Scalar backend operations.
+const BackendOps* scalar_backend();
+
+} // namespace eng

@@ -1,0 +1,129 @@
+#include "model/gguf.h"
+
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+void append_u32(std::vector<uint8_t>& buf, uint32_t v) {
+    for (int i = 0; i < 4; ++i) buf.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+}
+
+void append_u64(std::vector<uint8_t>& buf, uint64_t v) {
+    for (int i = 0; i < 8; ++i) buf.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+}
+
+void append_str(std::vector<uint8_t>& buf, const std::string& s) {
+    append_u64(buf, s.size());
+    buf.insert(buf.end(), s.begin(), s.end());
+}
+
+std::vector<uint8_t> build_valid_gguf() {
+    std::vector<uint8_t> buf;
+    // Header: magic, version=3, tensor_count=1, kv_count=2
+    buf.insert(buf.end(), {'G', 'G', 'U', 'F'});
+    append_u32(buf, 3);
+    append_u64(buf, 1);
+    append_u64(buf, 2);
+
+    // KV 0: general.architecture = "llama"
+    append_str(buf, "general.architecture");
+    append_u32(buf, static_cast<uint32_t>(eng::GgufType::String));
+    append_str(buf, "llama");
+
+    // KV 1: general.alignment = 32
+    append_str(buf, "general.alignment");
+    append_u32(buf, static_cast<uint32_t>(eng::GgufType::U32));
+    append_u32(buf, 32);
+
+    // Tensor 0: "w", dims=[4], type=F32 (0), offset=0
+    append_str(buf, "w");
+    append_u32(buf, 1);
+    append_u64(buf, 4);
+    append_u32(buf, 0);
+    append_u64(buf, 0);
+
+    // Pad to 32-byte alignment
+    while (buf.size() % 32 != 0) buf.push_back(0);
+
+    // 4 floats (16 bytes)
+    for (int i = 0; i < 16; ++i) buf.push_back(0);
+    return buf;
+}
+
+} // namespace
+
+int main() {
+    std::string err;
+
+    // 1. Valid GGUF v3
+    {
+        auto buf = build_valid_gguf();
+        eng::GgufFile g;
+        assert(eng::parse_gguf(buf.data(), buf.size(), g, err));
+        assert(g.version == 3);
+        assert(g.alignment == 32);
+        assert(g.kv_list.size() == 2);
+        assert(g.tensors.size() == 1);
+
+        std::string arch;
+        const auto* kv = g.get_kv("general.architecture");
+        assert(kv && kv->as_str(arch) && arch == "llama");
+
+        const auto* t = g.get_tensor("w");
+        assert(t && t->dims.size() == 1 && t->dims[0] == 4 && t->type == 0 && t->offset == 0);
+    }
+
+    // 2. Bad magic
+    {
+        auto buf = build_valid_gguf();
+        buf[0] = 'X';
+        eng::GgufFile g;
+        assert(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+    }
+
+    // 3. Bad version
+    {
+        auto buf = build_valid_gguf();
+        buf[4] = 2;
+        eng::GgufFile g;
+        assert(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+    }
+
+    // 4. Truncated at every prefix length
+    {
+        auto buf = build_valid_gguf();
+        for (size_t len = 0; len < buf.size(); ++len) {
+            eng::GgufFile g;
+            assert(!eng::parse_gguf(buf.data(), len, g, err));
+        }
+    }
+
+    // 5. Huge tensor count
+    {
+        std::vector<uint8_t> buf;
+        buf.insert(buf.end(), {'G', 'G', 'U', 'F'});
+        append_u32(buf, 3);
+        append_u64(buf, UINT64_MAX);
+        append_u64(buf, 0);
+        eng::GgufFile g;
+        assert(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+    }
+
+    // 6. Huge kv count
+    {
+        std::vector<uint8_t> buf;
+        buf.insert(buf.end(), {'G', 'G', 'U', 'F'});
+        append_u32(buf, 3);
+        append_u64(buf, 0);
+        append_u64(buf, UINT64_MAX);
+        eng::GgufFile g;
+        assert(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+    }
+
+    std::puts("test_gguf: PASS");
+    return 0;
+}
