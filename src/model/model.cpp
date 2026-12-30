@@ -289,7 +289,14 @@ bool Model::load(const char* path, std::string& err) {
     }
 
     const BackendOps* neon = neon_backend();
-    backend = (neon != nullptr && neon->supported()) ? neon : scalar_backend();
+    const BackendOps* avx2 = avx2_backend();
+    if (neon != nullptr && neon->supported()) {
+        backend = neon;
+    } else if (avx2 != nullptr && avx2->supported()) {
+        backend = avx2;
+    } else {
+        backend = scalar_backend();
+    }
     return true;
 }
 

@@ -107,4 +107,7 @@ const BackendOps* scalar_backend();
 // ARM NEON backend operations (returns nullptr on non-ARM64 targets).
 const BackendOps* neon_backend();
 
+// x86 AVX2 backend operations (returns nullptr on non-AVX2 targets).
+const BackendOps* avx2_backend();
+
 } // namespace eng
