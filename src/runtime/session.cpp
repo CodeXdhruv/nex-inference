@@ -307,7 +307,7 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
     k.assign(kv_dim, 0.0f);
     v.assign(kv_dim, 0.0f);
     attn_out.assign(q_dim, 0.0f);
-    attn_scores.assign(n_ctx, 0.0f);
+    attn_scores.assign(static_cast<size_t>(cfg.n_heads) * static_cast<size_t>(n_ctx), 0.0f);
     gate.assign(cfg.n_ff, 0.0f);
     up.assign(cfg.n_ff, 0.0f);
     logits.assign(cfg.vocab_size, 0.0f);
@@ -689,14 +689,32 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
             kv.store(l, pos, k_batch.data() + t * kv_dim, v_batch.data() + t * kv_dim);
         }
 
-        // 6. Causal attention.
+        // 6. Causal attention (parallelized across heads on long contexts).
+        const bool par_attn = (pool && pool->size() > 1 && n_heads >= 4 &&
+                               static_cast<int>(start_pos + count) >= 128);
         for (size_t t = 0; t < count; ++t) {
+            const int t_seq = static_cast<int>(start_pos + static_cast<uint32_t>(t) + 1);
             if (kv.kv_type() == KvType::Q8) {
                 attention_q8(kv, l, q_batch.data() + t * q_dim,
                              attn_batch.data() + t * q_dim, attn_scores.data(),
                              k.data(), v.data(), n_heads, n_kv_heads, head_dim,
-                             static_cast<int>(start_pos + static_cast<uint32_t>(t) + 1),
-                             attn_scale);
+                             t_seq, attn_scale);
+            } else if (par_attn && t_seq >= 128) {
+                pool->parallel_for(n_heads, [&](int h0, int h1) {
+                    AttnArgs args{};
+                    args.q = q_batch.data() + t * q_dim;
+                    args.k_cache = kv.k_layer(l);
+                    args.v_cache = kv.v_layer(l);
+                    args.out = attn_batch.data() + t * q_dim;
+                    args.scores = attn_scores.data() + static_cast<size_t>(h0) * static_cast<size_t>(max_ctx);
+                    args.n_heads = n_heads;
+                    args.n_kv_heads = n_kv_heads;
+                    args.head_dim = head_dim;
+                    args.seq_len = t_seq;
+                    args.max_ctx = max_ctx;
+                    args.scale = attn_scale;
+                    ops->attention(&args, h0, h1);
+                });
             } else {
                 AttnArgs args{};
                 args.q = q_batch.data() + t * q_dim;
@@ -707,7 +725,7 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
                 args.n_heads = n_heads;
                 args.n_kv_heads = n_kv_heads;
                 args.head_dim = head_dim;
-                args.seq_len = static_cast<int>(start_pos + static_cast<uint32_t>(t) + 1);
+                args.seq_len = t_seq;
                 args.max_ctx = max_ctx;
                 args.scale = attn_scale;
                 ops->attention(&args, 0, n_heads);
@@ -870,6 +888,13 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
     }
 
     const uint32_t eos_id = model->tokenizer.eos_id();
+    auto is_stop_token = [&](uint32_t tok) -> bool {
+        if (tok == eos_id) {
+            return true;
+        }
+        const std::string piece = model->tokenizer.decode_token(tok);
+        return piece == "<end_of_turn>" || piece == "<|im_end|>" || piece == "<|eot_id|>";
+    };
     std::string utf8_buf;
     std::vector<uint32_t> json_indices;
 
@@ -929,7 +954,7 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
         }
 
         const uint32_t next = pick_next_token(sampler.sample(logits.data(), model->cfg.vocab_size));
-        if (next == eos_id) {
+        if (is_stop_token(next)) {
             break;
         }
         if (!emit_token(next)) {

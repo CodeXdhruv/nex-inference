@@ -1,6 +1,15 @@
 # nex-inference
 
-`nex-inference` is a small, zero-dependency C++17 CPU inference engine with a C API for running Llama and Qwen2.5 GGUF v3 models.
+`nex-inference` is a small, zero-dependency C++17 inference engine (~371 KB `libeng.a`) with a C API for running **Llama**, **Qwen2.5**, and **Gemma 2** GGUF v3 models (`F32`, `Q4_0`, `Q4_1`, `Q5_0`, `Q8_0`, `Q4_K`, `Q6_K`).
+
+## Benchmarks (Apple M5, CPU-only, `-ngl 0`)
+
+| Model | `nex-inference` (`371 KB`) | `llama.cpp` (`~6.4 MB` CPU) |
+|---|---|---|
+| **SmolLM2-135M** (`Q8_0`) | **143.78 tok/s** | ~116 tok/s |
+| **Qwen2.5-0.5B** (`Q4_K_M`) | **52.40 tok/s** | ~47 tok/s |
+| **Gemma 2 2B IT** (`Q4_K_M`) | **12.70 tok/s** | 14.20 tok/s |
+| **Qwen2.5-Coder-7B** (`Q4_K_M`) | **3.95 tok/s** | 3.63 tok/s |
 
 ## Build & Test
 
@@ -32,7 +41,22 @@ nex load [--threads N] [--stats] <model> # Load a model and start an interactive
 nex run  [--threads N] [--stats] <model> "<prompt>" [max_tokens]
 ```
 
-`nex` accepts either a file path or a short name from `nex list` (for example `nex load qwen2.5-coder:7b`). Set `NEX_MODELS_DIR=/path/to/models` to add another default search folder.
+`nex` accepts either a file path or a short name from `nex list` (for example `nex load qwen2.5-coder:7b` or `nex load gemma-2-2b-it-q4_k_m`). It automatically detects **ChatML**, **Llama 3**, and **Gemma** chat templates and supports multi-turn chat (`/clear` to reset). Set `NEX_MODELS_DIR=/path/to/models` to add another default search folder.
+
+Common `nex` flags:
+- `--threads N` — CPU threads (default: `8`).
+- `--gpu` — use Apple Metal GPU backend when built with `-DENG_ENABLE_METAL=ON`.
+- `--kv q8|f16` — 8-bit or 16-bit KV cache (default: `f16`).
+- `--json` — constrain output to valid JSON.
+- `--ctx N` — context window size (default: `min(model_max, 8192)`).
+- `--prompt-file <path>` — read prompt from a file (useful for long prompts).
+- `--temp F`, `--top-k N`, `--top-p F`, `--seed N`, `--max-tokens N`, `--system "..."`, `--raw`, `--draft N`, `--stats`.
+
+OpenAI-compatible local HTTP server (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions`):
+
+```sh
+./build/nex_server --port 8080 --threads 8 model.gguf
+```
 
 Low-level tools are also available:
 
