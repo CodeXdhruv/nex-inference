@@ -107,6 +107,10 @@ Method:
 
 | Date | Commit | Device | Model | Threads | Prefill | Decode | Peak RAM |
 |---|---|---|---|---|---|---|---|
+| 2026-12-30 | `838f3c9` | Apple M5 (scalar) | SmolLM2-135M Q8_0 | 1 | — | 13.75 tok/s | — |
+| 2026-12-30 | M4 | Apple M5 (NEON) | SmolLM2-135M Q8_0 | 1 | — | 42.68 tok/s | — |
+| 2026-12-30 | M4 | Apple M5 (NEON) | SmolLM2-135M Q8_0 | 4 | — | 80.92 tok/s | — |
+| 2026-12-30 | M4 | Apple M5 (NEON) | Qwen2.5-0.5B Q8_0 | 4 | — | 19.26 tok/s | — |
 
 ### Merge gate
 Tests pass, sanitizers clean, no unexplained slowdown over 5%.

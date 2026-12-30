@@ -119,6 +119,55 @@ int main() {
         }
     }
 
+    // 10. NEON backend parity against scalar (when available)
+    if (const auto* neon = eng::neon_backend(); neon != nullptr && neon->supported()) {
+        // Odd-size F32 matmul
+        float w_f32[2 * 7] = {1, -2, 3, -4, 5, -6, 7, -1, 0.5f, 2, 1.5f, -3, 4, -0.5f};
+        float x_f32[7] = {0.5f, -1.0f, 2.0f, 0.25f, -0.75f, 1.5f, -2.0f};
+        float out_s[2] = {}, out_n[2] = {};
+        eng::Tensor wt_f32{w_f32, eng::TensorType::F32, 7, 2};
+        be->matmul(&wt_f32, x_f32, out_s, 0, 2);
+        neon->matmul(&wt_f32, x_f32, out_n, 0, 2);
+        CHECK(near(out_s[0], out_n[0], 1e-3f));
+        CHECK(near(out_s[1], out_n[1], 1e-3f));
+
+        // Q8_0 matmul parity
+        eng::Q8Block q8{};
+        q8.scale = eng::f32_to_f16(0.25f);
+        std::vector<float> x32(32);
+        for (int i = 0; i < 32; ++i) {
+            q8.qs[i] = static_cast<int8_t>(i - 16);
+            x32[static_cast<size_t>(i)] = static_cast<float>(i % 5 - 2) * 0.5f;
+        }
+        float q8_s = 0.0f, q8_n = 0.0f;
+        eng::Tensor wt_q8{&q8, eng::TensorType::Q8_0, 32, 1};
+        be->matmul(&wt_q8, x32.data(), &q8_s, 0, 1);
+        neon->matmul(&wt_q8, x32.data(), &q8_n, 0, 1);
+        CHECK(near(q8_s, q8_n, 1e-3f));
+
+        // Q4_0 matmul parity
+        eng::Q4Block q4{};
+        q4.scale = eng::f32_to_f16(0.5f);
+        for (int j = 0; j < 16; ++j) {
+            q4.qs[j] = static_cast<uint8_t>((((j + 3) & 0x0F) << 4) | ((15 - j) & 0x0F));
+        }
+        float q4_s = 0.0f, q4_n = 0.0f;
+        eng::Tensor wt_q4{&q4, eng::TensorType::Q4_0, 32, 1};
+        be->matmul(&wt_q4, x32.data(), &q4_s, 0, 1);
+        neon->matmul(&wt_q4, x32.data(), &q4_n, 0, 1);
+        CHECK(near(q4_s, q4_n, 1e-3f));
+
+        // Odd-size RMSNorm parity
+        float rm_in[5] = {1.0f, -2.0f, 3.0f, -4.0f, 5.0f};
+        float rm_w[5] = {0.5f, 1.0f, 1.5f, 2.0f, 0.25f};
+        float rm_s[5] = {}, rm_n[5] = {};
+        be->rms_norm(rm_in, rm_w, 1e-5f, rm_s, 5);
+        neon->rms_norm(rm_in, rm_w, 1e-5f, rm_n, 5);
+        for (int i = 0; i < 5; ++i) {
+            CHECK(near(rm_s[i], rm_n[i], 1e-4f));
+        }
+    }
+
     std::puts("test_scalar: PASS");
     return 0;
 }
