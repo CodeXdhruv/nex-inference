@@ -1,10 +1,12 @@
 #include "model/gguf.h"
 
-#include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+
+#define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
 
 namespace {
 
@@ -63,18 +65,18 @@ int main() {
     {
         auto buf = build_valid_gguf();
         eng::GgufFile g;
-        assert(eng::parse_gguf(buf.data(), buf.size(), g, err));
-        assert(g.version == 3);
-        assert(g.alignment == 32);
-        assert(g.kv_list.size() == 2);
-        assert(g.tensors.size() == 1);
+        CHECK(eng::parse_gguf(buf.data(), buf.size(), g, err));
+        CHECK(g.version == 3);
+        CHECK(g.alignment == 32);
+        CHECK(g.kv_list.size() == 2);
+        CHECK(g.tensors.size() == 1);
 
         std::string arch;
         const auto* kv = g.get_kv("general.architecture");
-        assert(kv && kv->as_str(arch) && arch == "llama");
+        CHECK(kv && kv->as_str(arch) && arch == "llama");
 
         const auto* t = g.get_tensor("w");
-        assert(t && t->dims.size() == 1 && t->dims[0] == 4 && t->type == 0 && t->offset == 0);
+        CHECK(t && t->dims.size() == 1 && t->dims[0] == 4 && t->type == 0 && t->offset == 0);
     }
 
     // 2. Bad magic
@@ -82,7 +84,7 @@ int main() {
         auto buf = build_valid_gguf();
         buf[0] = 'X';
         eng::GgufFile g;
-        assert(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+        CHECK(!eng::parse_gguf(buf.data(), buf.size(), g, err));
     }
 
     // 3. Bad version
@@ -90,7 +92,7 @@ int main() {
         auto buf = build_valid_gguf();
         buf[4] = 2;
         eng::GgufFile g;
-        assert(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+        CHECK(!eng::parse_gguf(buf.data(), buf.size(), g, err));
     }
 
     // 4. Truncated at every prefix length
@@ -98,7 +100,7 @@ int main() {
         auto buf = build_valid_gguf();
         for (size_t len = 0; len < buf.size(); ++len) {
             eng::GgufFile g;
-            assert(!eng::parse_gguf(buf.data(), len, g, err));
+            CHECK(!eng::parse_gguf(buf.data(), len, g, err));
         }
     }
 
@@ -110,7 +112,7 @@ int main() {
         append_u64(buf, UINT64_MAX);
         append_u64(buf, 0);
         eng::GgufFile g;
-        assert(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+        CHECK(!eng::parse_gguf(buf.data(), buf.size(), g, err));
     }
 
     // 6. Huge kv count
@@ -121,7 +123,7 @@ int main() {
         append_u64(buf, 0);
         append_u64(buf, UINT64_MAX);
         eng::GgufFile g;
-        assert(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+        CHECK(!eng::parse_gguf(buf.data(), buf.size(), g, err));
     }
 
     std::puts("test_gguf: PASS");

@@ -1,10 +1,12 @@
 #include "backend/backend.h"
 #include "runtime/sampler.h"
 
-#include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
+
+#define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
 
 static bool near(float a, float b, float tol = 1e-4f) {
     return std::fabs(a - b) <= tol;
@@ -12,22 +14,22 @@ static bool near(float a, float b, float tol = 1e-4f) {
 
 int main() {
     const auto* be = eng::scalar_backend();
-    assert(be && be->supported());
+    CHECK(be && be->supported());
 
     // 1. f16 <-> f32 round-trip
     for (float v : {0.0f, 1.0f, -1.0f, 0.5f, -3.25f, 16.0f}) {
         uint16_t h = eng::f32_to_f16(v);
         float r = eng::f16_to_f32(h);
-        assert(near(v, r, 1e-3f));
+        CHECK(near(v, r, 1e-3f));
     }
 
     // 2. tensor byte size overflow and alignment checks
-    assert(eng::tensor_row_bytes(eng::TensorType::F32, 32) == 128);
-    assert(eng::tensor_row_bytes(eng::TensorType::Q8_0, 32) == 34);
-    assert(eng::tensor_row_bytes(eng::TensorType::Q4_0, 32) == 18);
-    assert(eng::tensor_row_bytes(eng::TensorType::Q8_0, 31) == 0);
-    assert(eng::tensor_row_bytes(eng::TensorType::Q4_0, 31) == 0);
-    assert(eng::tensor_total_bytes(eng::TensorType::F32, UINT64_MAX, 2) == 0);
+    CHECK(eng::tensor_row_bytes(eng::TensorType::F32, 32) == 128);
+    CHECK(eng::tensor_row_bytes(eng::TensorType::Q8_0, 32) == 34);
+    CHECK(eng::tensor_row_bytes(eng::TensorType::Q4_0, 32) == 18);
+    CHECK(eng::tensor_row_bytes(eng::TensorType::Q8_0, 31) == 0);
+    CHECK(eng::tensor_row_bytes(eng::TensorType::Q4_0, 31) == 0);
+    CHECK(eng::tensor_total_bytes(eng::TensorType::F32, UINT64_MAX, 2) == 0);
 
     // 3. F32 matmul
     {
@@ -36,8 +38,8 @@ int main() {
         float out[2] = {0, 0};
         eng::Tensor w{w_data, eng::TensorType::F32, 3, 2};
         be->matmul(&w, x, out, 0, 2);
-        assert(near(out[0], -2.0f));
-        assert(near(out[1], -2.0f));
+        CHECK(near(out[0], -2.0f));
+        CHECK(near(out[1], -2.0f));
     }
 
     // 4. Q8_0 matmul (1 row x 32 cols)
@@ -49,7 +51,7 @@ int main() {
         float out = 0.0f;
         eng::Tensor w{&blk, eng::TensorType::Q8_0, 32, 1};
         be->matmul(&w, x.data(), &out, 0, 1);
-        assert(near(out, 32.0f));
+        CHECK(near(out, 32.0f));
     }
 
     // 5. Q4_0 matmul (1 row x 32 cols)
@@ -62,7 +64,7 @@ int main() {
         float out = 0.0f;
         eng::Tensor w{&blk, eng::TensorType::Q4_0, 32, 1};
         be->matmul(&w, x.data(), &out, 0, 1);
-        assert(near(out, 16.0f * 1.0f + 16.0f * 2.0f));
+        CHECK(near(out, 16.0f * 1.0f + 16.0f * 2.0f));
     }
 
     // 6. RMSNorm
@@ -71,7 +73,7 @@ int main() {
         float wt[4] = {2.0f, 2.0f, 2.0f, 2.0f};
         float out[4] = {};
         be->rms_norm(in, wt, 0.0f, out, 4);
-        for (int i = 0; i < 4; ++i) assert(near(out[i], 2.0f));
+        for (int i = 0; i < 4; ++i) CHECK(near(out[i], 2.0f));
     }
 
     // 7. RoPE at pos=0 is identity (both pairings)
@@ -82,8 +84,8 @@ int main() {
         be->rope(x1, 1, 4, 0, freqs, false);
         be->rope(x2, 1, 4, 0, freqs, true);
         for (int i = 0; i < 4; ++i) {
-            assert(near(x1[i], static_cast<float>(i + 1)));
-            assert(near(x2[i], static_cast<float>(i + 1)));
+            CHECK(near(x1[i], static_cast<float>(i + 1)));
+            CHECK(near(x2[i], static_cast<float>(i + 1)));
         }
     }
 
@@ -93,9 +95,9 @@ int main() {
         float up[2] = {5.0f, 2.0f};
         float out[2] = {};
         be->silu_mul(gate, up, out, 2);
-        assert(near(out[0], 0.0f));
+        CHECK(near(out[0], 0.0f));
         float expected = (1.0f / (1.0f + std::exp(-1.0f))) * 2.0f;
-        assert(near(out[1], expected));
+        CHECK(near(out[1], expected));
     }
 
     // 9. Sampler greedy & deterministic seeded sampling
@@ -104,7 +106,7 @@ int main() {
         eng::SamplerParams greedy{};
         greedy.temperature = 0.0f;
         eng::Sampler s_greedy(greedy);
-        assert(s_greedy.sample(logits, 4) == 2);
+        CHECK(s_greedy.sample(logits, 4) == 2);
 
         eng::SamplerParams seeded{};
         seeded.temperature = 0.8f;
@@ -113,7 +115,7 @@ int main() {
         seeded.seed = 12345;
         eng::Sampler a(seeded), b(seeded);
         for (int i = 0; i < 10; ++i) {
-            assert(a.sample(logits, 4) == b.sample(logits, 4));
+            CHECK(a.sample(logits, 4) == b.sample(logits, 4));
         }
     }
 
