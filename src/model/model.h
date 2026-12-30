@@ -29,15 +29,19 @@ struct ModelConfig {
     uint32_t vocab_size = 0;
     float rms_eps = 1e-5f;
     float rope_freq_base = 10000.0f;
+    float final_logit_softcap = 0.0f;
     uint32_t rope_dim = 0;
-    bool rope_neox = false; // Llama GGUF: false (pairs 2i, 2i+1); Qwen2: true (i, i + d/2)
+    bool rope_neox = false; // Llama GGUF: false (pairs 2i, 2i+1); Qwen2/Gemma: true (i, i + d/2)
+    bool add_bos = false;
 };
 
 struct LayerWeights {
     Tensor attn_norm;
+    Tensor post_attn_norm; // Gemma2 (data == nullptr if absent)
     Tensor wq, wk, wv, wo;
     Tensor bq, bk, bv; // Qwen2 biases (data == nullptr if absent)
     Tensor ffn_norm;
+    Tensor post_ffn_norm; // Gemma2 (data == nullptr if absent)
     Tensor w_gate, w_up, w_down;
 };
 

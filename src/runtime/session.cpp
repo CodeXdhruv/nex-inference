@@ -469,8 +469,12 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
             ops->attention(&args, 0, n_heads);
         }
 
-        // 7. Output projection + residual.
+        // 7. Output projection + optional Gemma2 post-norm + residual.
         matmul_q8_par(&layer.wo, attn_out.data(), false, xb2.data());
+        if (layer.post_attn_norm.data != nullptr) {
+            ops->rms_norm(xb2.data(), static_cast<const float*>(layer.post_attn_norm.data),
+                          cfg.rms_eps, xb2.data(), n_embd);
+        }
         for (int i = 0; i < n_embd; ++i) {
             x[static_cast<size_t>(i)] += xb2[static_cast<size_t>(i)];
         }
@@ -507,8 +511,12 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
             ops->silu_mul(gate.data(), up.data(), gate.data(), n_ff);
         }
 
-        // 11. Down projection + residual.
+        // 11. Down projection + optional Gemma2 post-norm + residual.
         matmul_q8_par(&layer.w_down, gate.data(), false, xb2.data());
+        if (layer.post_ffn_norm.data != nullptr) {
+            ops->rms_norm(xb2.data(), static_cast<const float*>(layer.post_ffn_norm.data),
+                          cfg.rms_eps, xb2.data(), n_embd);
+        }
         for (int i = 0; i < n_embd; ++i) {
             x[static_cast<size_t>(i)] += xb2[static_cast<size_t>(i)];
         }
@@ -518,6 +526,13 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
     ops->rms_norm(x.data(), static_cast<const float*>(model->output_norm.data),
                   cfg.rms_eps, xb.data(), n_embd);
     matmul_q8_par(&model->output, xb.data(), false, logits.data());
+    if (cfg.final_logit_softcap > 0.0f) {
+        const float cap = cfg.final_logit_softcap;
+        const float inv_cap = 1.0f / cap;
+        for (uint32_t i = 0; i < cfg.vocab_size; ++i) {
+            logits[i] = cap * std::tanh(logits[i] * inv_cap);
+        }
+    }
 }
 
 void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start_pos) {
@@ -699,11 +714,15 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
             }
         }
 
-        // 7. Output projection + residual.
+        // 7. Output projection + optional Gemma2 post-norm + residual.
         for (size_t t = 0; t < count; ++t) {
             float* xb2_t = xb2_batch.data() + t * embd_sz;
             float* x_t = x_batch.data() + t * embd_sz;
             matmul_q8_par(&layer.wo, attn_batch.data() + t * q_dim, xb2_t);
+            if (layer.post_attn_norm.data != nullptr) {
+                ops->rms_norm(xb2_t, static_cast<const float*>(layer.post_attn_norm.data),
+                              cfg.rms_eps, xb2_t, n_embd);
+            }
             for (int i = 0; i < n_embd; ++i) {
                 x_t[static_cast<size_t>(i)] += xb2_t[static_cast<size_t>(i)];
             }
@@ -754,11 +773,15 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
             }
         }
 
-        // 11. Down projection + residual.
+        // 11. Down projection + optional Gemma2 post-norm + residual.
         for (size_t t = 0; t < count; ++t) {
             float* xb2_t = xb2_batch.data() + t * embd_sz;
             float* x_t = x_batch.data() + t * embd_sz;
             matmul_q8_par(&layer.w_down, gate_batch.data() + t * ff_sz, xb2_t);
+            if (layer.post_ffn_norm.data != nullptr) {
+                ops->rms_norm(xb2_t, static_cast<const float*>(layer.post_ffn_norm.data),
+                              cfg.rms_eps, xb2_t, n_embd);
+            }
             for (int i = 0; i < n_embd; ++i) {
                 x_t[static_cast<size_t>(i)] += xb2_t[static_cast<size_t>(i)];
             }
@@ -770,6 +793,13 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
     ops->rms_norm(x_last, static_cast<const float*>(model->output_norm.data),
                   cfg.rms_eps, xb.data(), n_embd);
     matmul_q8_par(&model->output, xb.data(), logits.data());
+    if (cfg.final_logit_softcap > 0.0f) {
+        const float cap = cfg.final_logit_softcap;
+        const float inv_cap = 1.0f / cap;
+        for (uint32_t i = 0; i < cfg.vocab_size; ++i) {
+            logits[i] = cap * std::tanh(logits[i] * inv_cap);
+        }
+    }
 }
 
 eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, std::string& err) {
@@ -781,7 +811,7 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
     cancelled.store(false, std::memory_order_relaxed);
     kv.reset();
 
-    const std::vector<uint32_t> prompt_tokens = model->tokenizer.encode(prompt, false);
+    const std::vector<uint32_t> prompt_tokens = model->tokenizer.encode(prompt, model->cfg.add_bos);
     if (prompt_tokens.empty()) {
         err = "prompt produced no tokens";
         return ENG_BAD_ARG;

@@ -205,9 +205,20 @@ bool Model::load(const char* path, std::string& err) {
     }
 
     cfg.head_dim = cfg.n_embd / cfg.n_heads;
-    if (cfg.head_dim % 2 != 0) {
-        err = "head_dim must be even";
+    if (!optional_u32(gguf, prefix + "attention.key_length", cfg.head_dim, cfg.head_dim, err)) {
         return false;
+    }
+    if (cfg.head_dim == 0 || cfg.head_dim % 2 != 0) {
+        err = "head_dim must be non-zero and even";
+        return false;
+    }
+    if (!optional_f32(gguf, prefix + "final_logit_softcapping", 0.0f, cfg.final_logit_softcap, err)) {
+        return false;
+    }
+    if (const GgufValue* ab = gguf.get_kv("tokenizer.ggml.add_bos_token")) {
+        if (ab->type == GgufType::Bool) {
+            cfg.add_bos = std::get<bool>(ab->data);
+        }
     }
 
     if (!optional_u32(gguf, prefix + "rope.dimension_count", cfg.head_dim, cfg.rope_dim, err)) {
@@ -257,6 +268,12 @@ bool Model::load(const char* path, std::string& err) {
             if (!bind_optional(file, gguf, p + "attn_q.bias", lw.bq, err) ||
                 !bind_optional(file, gguf, p + "attn_k.bias", lw.bk, err) ||
                 !bind_optional(file, gguf, p + "attn_v.bias", lw.bv, err)) {
+                return false;
+            }
+        }
+        if (cfg.arch == Arch::Gemma) {
+            if (!bind_optional(file, gguf, p + "post_attention_norm.weight", lw.post_attn_norm, err) ||
+                !bind_optional(file, gguf, p + "post_ffw_norm.weight", lw.post_ffn_norm, err)) {
                 return false;
             }
         }
