@@ -32,6 +32,9 @@ typedef struct eng_params {
     float top_p;
     uint64_t seed;
     uint32_t draft_max;
+    uint32_t use_gpu;   /* 0 = CPU (NEON/AVX2/scalar), 1 = GPU if built with Metal */
+    uint32_t kv_type;   /* 0 = F16, 1 = Q8 */
+    uint32_t json_mode; /* 0 = off, 1 = enforce valid JSON output */
 } eng_params;
 
 /* Return non-zero from the callback to stop generation. */

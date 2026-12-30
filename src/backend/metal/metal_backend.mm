@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <unordered_map>
 
 namespace eng {
 
@@ -245,6 +246,92 @@ struct MetalContext {
     id<MTLComputePipelineState> matvec_q4_k_pipeline = nil;
     id<MTLComputePipelineState> matvec_q6_k_pipeline = nil;
     std::once_flag init_once;
+    std::mutex cache_mu;
+    std::unordered_map<const void*, id<MTLBuffer>> weight_cache;
+    std::mutex scratch_mu;
+    id<MTLBuffer> x_buf = nil;
+    id<MTLBuffer> out_buf = nil;
+
+    ~MetalContext() {
+#if !__has_feature(objc_arc)
+        {
+            std::lock_guard<std::mutex> lock(cache_mu);
+            for (auto& kv : weight_cache) {
+                [kv.second release];
+            }
+            weight_cache.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(scratch_mu);
+            [x_buf release];
+            [out_buf release];
+            x_buf = nil;
+            out_buf = nil;
+        }
+        [matvec_f32_pipeline release];
+        [matvec_q8_0_pipeline release];
+        [matvec_q4_0_pipeline release];
+        [matvec_q4_k_pipeline release];
+        [matvec_q6_k_pipeline release];
+        [queue release];
+        [device release];
+#endif
+    }
+
+    id<MTLBuffer> get_or_create_weight_buffer(const void* ptr, size_t bytes) {
+        if (!ptr || bytes == 0 || !device) {
+            return nil;
+        }
+        std::lock_guard<std::mutex> lock(cache_mu);
+        auto it = weight_cache.find(ptr);
+        if (it != weight_cache.end() && it->second != nil && it->second.length >= bytes) {
+            return it->second;
+        }
+        id<MTLBuffer> buf = [device newBufferWithBytes:ptr
+                                                length:bytes
+                                               options:MTLResourceStorageModeShared];
+        if (!buf) {
+            return nil;
+        }
+        if (it != weight_cache.end()) {
+#if !__has_feature(objc_arc)
+            [it->second release];
+#endif
+            it->second = buf;
+        } else {
+            weight_cache.emplace(ptr, buf);
+        }
+        return buf;
+    }
+
+    bool ensure_scratch_locked(size_t x_bytes, size_t out_bytes) {
+        if (!device) {
+            return false;
+        }
+        if (!x_buf || x_buf.length < x_bytes) {
+            id<MTLBuffer> new_x = [device newBufferWithLength:x_bytes
+                                                      options:MTLResourceStorageModeShared];
+            if (!new_x) {
+                return false;
+            }
+#if !__has_feature(objc_arc)
+            [x_buf release];
+#endif
+            x_buf = new_x;
+        }
+        if (!out_buf || out_buf.length < out_bytes) {
+            id<MTLBuffer> new_out = [device newBufferWithLength:out_bytes
+                                                        options:MTLResourceStorageModeShared];
+            if (!new_out) {
+                return false;
+            }
+#if !__has_feature(objc_arc)
+            [out_buf release];
+#endif
+            out_buf = new_out;
+        }
+        return true;
+    }
 
     bool ensure_ready() {
         std::call_once(init_once, [this]() {
@@ -347,20 +434,23 @@ void metal_matmul(const Tensor* w, const void* x, float* out, int row0, int row1
         return;
     }
 
-    const uint64_t n_rows_u64 = static_cast<uint64_t>(row1 - row0);
-    if (w->cols == 0 ||
+    const uint64_t row_count_u64 = static_cast<uint64_t>(row1 - row0);
+    if (row0 < 0 ||
+        w->cols == 0 ||
         (w->cols % block_align) != 0 ||
         w->cols > std::numeric_limits<uint32_t>::max() ||
-        n_rows_u64 > std::numeric_limits<uint32_t>::max()) {
+        row_count_u64 > std::numeric_limits<uint32_t>::max() ||
+        static_cast<uint64_t>(row1) > w->rows) {
         fallback_backend()->matmul(w, x, out, row0, row1);
         return;
     }
 
     const size_t row_bytes = tensor_row_bytes(w->type, w->cols);
     if (row_bytes == 0 ||
-        n_rows_u64 > std::numeric_limits<size_t>::max() / row_bytes ||
+        w->rows > std::numeric_limits<size_t>::max() / row_bytes ||
+        row_count_u64 > std::numeric_limits<size_t>::max() / row_bytes ||
         w->cols > std::numeric_limits<size_t>::max() / sizeof(float) ||
-        n_rows_u64 > std::numeric_limits<size_t>::max() / sizeof(float)) {
+        row_count_u64 > std::numeric_limits<size_t>::max() / sizeof(float)) {
         fallback_backend()->matmul(w, x, out, row0, row1);
         return;
     }
@@ -378,60 +468,56 @@ void metal_matmul(const Tensor* w, const void* x, float* out, int row0, int row1
     }
 
     const uint32_t cols = static_cast<uint32_t>(w->cols);
-    const uint32_t n_rows = static_cast<uint32_t>(n_rows_u64);
-    const size_t w_bytes = static_cast<size_t>(n_rows) * row_bytes;
+    const uint32_t row_count = static_cast<uint32_t>(row_count_u64);
+    const size_t w_total_bytes = static_cast<size_t>(w->rows) * row_bytes;
+    const size_t w_offset = static_cast<size_t>(row0) * row_bytes;
     const size_t x_bytes = static_cast<size_t>(cols) * sizeof(float);
-    const size_t out_bytes = static_cast<size_t>(n_rows) * sizeof(float);
+    const size_t out_bytes = static_cast<size_t>(row_count) * sizeof(float);
 
-    const uint8_t* w_src = static_cast<const uint8_t*>(w->data) +
-                           static_cast<size_t>(row0) * row_bytes;
+    id<MTLBuffer> w_buf = ctx.get_or_create_weight_buffer(w->data, w_total_bytes);
+    if (!w_buf) {
+        fallback_backend()->matmul(w, x, out, row0, row1);
+        return;
+    }
 
     bool completed = false;
-    @autoreleasepool {
-        id<MTLBuffer> w_buf = [ctx.device newBufferWithBytes:w_src
-                                                      length:w_bytes
-                                                     options:MTLResourceStorageModeShared];
-        id<MTLBuffer> x_buf = [ctx.device newBufferWithBytes:x
-                                                      length:x_bytes
-                                                     options:MTLResourceStorageModeShared];
-        id<MTLBuffer> out_buf = [ctx.device newBufferWithLength:out_bytes
-                                                        options:MTLResourceStorageModeShared];
-        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
-        id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
+    {
+        std::lock_guard<std::mutex> lock(ctx.scratch_mu);
+        if (ctx.ensure_scratch_locked(x_bytes, out_bytes)) {
+            std::memcpy(ctx.x_buf.contents, x, x_bytes);
+            @autoreleasepool {
+                id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
 
-        if (w_buf && x_buf && out_buf && cmd && enc) {
-            [enc setComputePipelineState:pipeline];
-            [enc setBuffer:w_buf offset:0 atIndex:0];
-            [enc setBuffer:x_buf offset:0 atIndex:1];
-            [enc setBuffer:out_buf offset:0 atIndex:2];
-            [enc setBytes:&cols length:sizeof(cols) atIndex:3];
-            [enc setBytes:&n_rows length:sizeof(n_rows) atIndex:4];
+                if (cmd && enc) {
+                    [enc setComputePipelineState:pipeline];
+                    [enc setBuffer:w_buf offset:static_cast<NSUInteger>(w_offset) atIndex:0];
+                    [enc setBuffer:ctx.x_buf offset:0 atIndex:1];
+                    [enc setBuffer:ctx.out_buf offset:0 atIndex:2];
+                    [enc setBytes:&cols length:sizeof(cols) atIndex:3];
+                    [enc setBytes:&row_count length:sizeof(row_count) atIndex:4];
 
-            const NSUInteger max_tg = pipeline.maxTotalThreadsPerThreadgroup;
-            const NSUInteger tg_width = (max_tg < 64) ? max_tg : 64;
-            const MTLSize grid_size = MTLSizeMake(static_cast<NSUInteger>(n_rows), 1, 1);
-            const MTLSize tg_size = MTLSizeMake(
-                (static_cast<NSUInteger>(n_rows) < tg_width)
-                    ? static_cast<NSUInteger>(n_rows)
-                    : tg_width,
-                1, 1);
-            [enc dispatchThreads:grid_size threadsPerThreadgroup:tg_size];
-            [enc endEncoding];
+                    const NSUInteger max_tg = pipeline.maxTotalThreadsPerThreadgroup;
+                    const NSUInteger tg_width = (max_tg < 64) ? max_tg : 64;
+                    const MTLSize grid_size = MTLSizeMake(static_cast<NSUInteger>(row_count), 1, 1);
+                    const MTLSize tg_size = MTLSizeMake(
+                        (static_cast<NSUInteger>(row_count) < tg_width)
+                            ? static_cast<NSUInteger>(row_count)
+                            : tg_width,
+                        1, 1);
+                    [enc dispatchThreads:grid_size threadsPerThreadgroup:tg_size];
+                    [enc endEncoding];
 
-            [cmd commit];
-            [cmd waitUntilCompleted];
+                    [cmd commit];
+                    [cmd waitUntilCompleted];
 
-            if (cmd.status == MTLCommandBufferStatusCompleted) {
-                std::memcpy(out + row0, out_buf.contents, out_bytes);
-                completed = true;
+                    if (cmd.status == MTLCommandBufferStatusCompleted) {
+                        std::memcpy(out + row0, ctx.out_buf.contents, out_bytes);
+                        completed = true;
+                    }
+                }
             }
         }
-
-#if !__has_feature(objc_arc)
-        [w_buf release];
-        [x_buf release];
-        [out_buf release];
-#endif
     }
 
     if (!completed) {

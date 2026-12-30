@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "model/model.h"
 #include "runtime/drafter.h"
+#include "runtime/json_grammar.h"
 #include "runtime/kv_cache.h"
 #include "runtime/prefix_cache.h"
 #include "runtime/sampler.h"
@@ -18,11 +19,14 @@ namespace eng {
 
 struct Session {
     const Model* model = nullptr;
+    const BackendOps* backend = nullptr;
     eng_params params{};
     KvCache kv;
     PrefixCache prefix_cache;
     NgramDrafter drafter{0, 3};
     Sampler sampler{SamplerParams{}};
+    JsonGrammar json_grammar;
+    bool use_json = false;
     std::unique_ptr<ThreadPool> pool;
     std::atomic<bool> cancelled{false};
 

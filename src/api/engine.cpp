@@ -47,6 +47,9 @@ eng_params eng_default_params(void) {
     p.top_p = 1.0f;
     p.seed = 42;
     p.draft_max = 0;
+    p.use_gpu = 0;
+    p.kv_type = 0;
+    p.json_mode = 0;
     return p;
 }
 

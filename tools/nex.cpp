@@ -406,6 +406,19 @@ int parse_common_flags(int argc, char** argv, int start_idx, eng_params& params,
             params.seed = static_cast<uint64_t>(std::strtoull(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) {
             params.max_tokens = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--gpu") == 0) {
+            params.use_gpu = 1;
+        } else if (std::strcmp(argv[i], "--kv") == 0 && i + 1 < argc) {
+            const char* kv = argv[++i];
+            if (std::strcmp(kv, "q8") == 0) {
+                params.kv_type = 1;
+            } else if (std::strcmp(kv, "f16") == 0) {
+                params.kv_type = 0;
+            } else {
+                std::fprintf(stderr, "Unknown --kv type '%s' (expected 'q8' or 'f16')\n", kv);
+            }
+        } else if (std::strcmp(argv[i], "--json") == 0) {
+            params.json_mode = 1;
         } else if (std::strcmp(argv[i], "--system") == 0 && i + 1 < argc) {
             system_prompt = argv[++i];
         } else {
@@ -415,39 +428,107 @@ int parse_common_flags(int argc, char** argv, int start_idx, eng_params& params,
     return 0;
 }
 
-bool uses_chatml(const fs::path& path) {
+enum class ChatTemplate {
+    None,
+    ChatML,
+    Llama3,
+    Gemma,
+};
+
+const char* chat_template_name(ChatTemplate t) {
+    switch (t) {
+        case ChatTemplate::ChatML: return "chatml";
+        case ChatTemplate::Llama3: return "llama3";
+        case ChatTemplate::Gemma:  return "gemma";
+        case ChatTemplate::None:   return "raw";
+    }
+    return "raw";
+}
+
+ChatTemplate detect_chat_template(const fs::path& path) {
     eng::platform::MappedFile file;
     std::string err;
     if (!eng::platform::map_file_readonly(path.c_str(), file, err)) {
-        return false;
+        return ChatTemplate::None;
     }
     eng::GgufFile gguf;
     if (!eng::parse_gguf(file.data, file.size, gguf, err)) {
-        return false;
+        return ChatTemplate::None;
     }
     std::string tmpl;
     if (const auto* v = gguf.get_kv("tokenizer.chat_template")) {
         if (v->as_str(tmpl)) {
-            return tmpl.find("<|im_start|>") != std::string::npos;
+            if (tmpl.find("<|im_start|>") != std::string::npos) {
+                return ChatTemplate::ChatML;
+            }
+            if (tmpl.find("<|start_header_id|>") != std::string::npos) {
+                return ChatTemplate::Llama3;
+            }
+            if (tmpl.find("<start_of_turn>") != std::string::npos) {
+                return ChatTemplate::Gemma;
+            }
         }
     }
-    return false;
+    return ChatTemplate::None;
 }
 
-std::string format_prompt(const std::string& prompt, bool use_chatml, bool raw_mode,
+std::string format_system_prefix(ChatTemplate tmpl, const std::string& system_prompt) {
+    if (system_prompt.empty()) {
+        return "";
+    }
+    switch (tmpl) {
+        case ChatTemplate::ChatML:
+            return "<|im_start|>system\n" + system_prompt + "<|im_end|>\n";
+        case ChatTemplate::Llama3:
+            return "<|start_header_id|>system<|end_header_id|>\n\n" + system_prompt + "<|eot_id|>";
+        case ChatTemplate::Gemma:
+        case ChatTemplate::None:
+            return "";
+    }
+    return "";
+}
+
+std::string format_user_turn(ChatTemplate tmpl, const std::string& user_msg,
+                             const std::string& inline_system = "") {
+    const std::string body = inline_system.empty() ? user_msg : (inline_system + "\n\n" + user_msg);
+    switch (tmpl) {
+        case ChatTemplate::ChatML:
+            return "<|im_start|>user\n" + body + "<|im_end|>\n<|im_start|>assistant\n";
+        case ChatTemplate::Llama3:
+            return "<|start_header_id|>user<|end_header_id|>\n\n" + body +
+                   "<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n";
+        case ChatTemplate::Gemma:
+            return "<start_of_turn>user\n" + body + "<end_of_turn>\n<start_of_turn>model\n";
+        case ChatTemplate::None:
+            return body;
+    }
+    return body;
+}
+
+std::string format_turn_end(ChatTemplate tmpl) {
+    switch (tmpl) {
+        case ChatTemplate::ChatML: return "<|im_end|>\n";
+        case ChatTemplate::Llama3: return "<|eot_id|>";
+        case ChatTemplate::Gemma:  return "<end_of_turn>\n";
+        case ChatTemplate::None:   return "";
+    }
+    return "";
+}
+
+std::string format_prompt(const std::string& prompt, ChatTemplate tmpl, bool raw_mode,
                           const std::string& system_prompt = "") {
-    if (raw_mode || !use_chatml) {
+    if (raw_mode || tmpl == ChatTemplate::None) {
         return prompt;
     }
-    if (prompt.find("<|im_start|>") != std::string::npos) {
+    if (prompt.find("<|im_start|>") != std::string::npos ||
+        prompt.find("<|start_header_id|>") != std::string::npos ||
+        prompt.find("<start_of_turn>") != std::string::npos) {
         return prompt;
     }
-    std::string out;
-    if (!system_prompt.empty()) {
-        out += "<|im_start|>system\n" + system_prompt + "<|im_end|>\n";
+    if (tmpl == ChatTemplate::Gemma) {
+        return format_user_turn(tmpl, prompt, system_prompt);
     }
-    out += "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
-    return out;
+    return format_system_prefix(tmpl, system_prompt) + format_user_turn(tmpl, prompt);
 }
 
 int cmd_run(int argc, char** argv, int start_idx) {
@@ -475,8 +556,8 @@ int cmd_run(int argc, char** argv, int start_idx) {
         return 1;
     }
 
-    const bool chatml = uses_chatml(path);
-    const std::string prompt = format_prompt(pos[1], chatml, raw_mode, system_prompt);
+    const ChatTemplate tmpl = detect_chat_template(path);
+    const std::string prompt = format_prompt(pos[1], tmpl, raw_mode, system_prompt);
 
     const auto t0 = std::chrono::steady_clock::now();
     eng_model* model = nullptr;
@@ -538,8 +619,8 @@ int cmd_load(int argc, char** argv, int start_idx) {
         return 1;
     }
 
-    const bool chatml = uses_chatml(path);
-    const bool use_chat = chatml && !raw_mode;
+    const ChatTemplate tmpl = detect_chat_template(path);
+    const bool use_chat = (tmpl != ChatTemplate::None) && !raw_mode;
 
     const auto t0 = std::chrono::steady_clock::now();
     eng_model* model = nullptr;
@@ -560,14 +641,12 @@ int cmd_load(int argc, char** argv, int start_idx) {
 
     const double load_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     std::printf("Loaded %s in %.1f ms (threads=%u, chat=%s). Type a prompt, '/clear' to reset, or 'exit' to quit.\n",
-                name.c_str(), load_ms, params.n_threads, use_chat ? "on" : "raw");
+                name.c_str(), load_ms, params.n_threads, use_chat ? chat_template_name(tmpl) : "raw");
 
+    bool first_turn = true;
     auto init_conversation = [&]() {
-        std::string c;
-        if (use_chat && !system_prompt.empty()) {
-            c = "<|im_start|>system\n" + system_prompt + "<|im_end|>\n";
-        }
-        return c;
+        first_turn = true;
+        return use_chat ? format_system_prefix(tmpl, system_prompt) : std::string{};
     };
     std::string conversation = init_conversation();
 
@@ -593,7 +672,9 @@ int cmd_load(int argc, char** argv, int start_idx) {
         StreamState state{};
         std::string prompt;
         if (use_chat) {
-            prompt = conversation + "<|im_start|>user\n" + line + "<|im_end|>\n<|im_start|>assistant\n";
+            const std::string inline_sys =
+                (tmpl == ChatTemplate::Gemma && first_turn) ? system_prompt : std::string{};
+            prompt = conversation + format_user_turn(tmpl, line, inline_sys);
             state.capture = &reply;
         } else {
             prompt = line;
@@ -611,7 +692,8 @@ int cmd_load(int argc, char** argv, int start_idx) {
             }
         } else {
             if (use_chat) {
-                conversation = prompt + reply + "<|im_end|>\n";
+                conversation = prompt + reply + format_turn_end(tmpl);
+                first_turn = false;
             }
             if (show_stats) {
                 const double gen_ms = std::chrono::duration<double, std::milli>(g1 - g0).count();
@@ -647,7 +729,10 @@ void print_help() {
         "  --top-p F        Nucleus (top-p) sampling threshold\n"
         "  --seed N         RNG seed\n"
         "  --max-tokens N   Maximum tokens to generate\n"
-        "  --system \"text\"  System prompt for ChatML models\n"
+        "  --gpu            Enable GPU acceleration (if built with Metal)\n"
+        "  --kv q8|f16      KV cache precision (default: f16)\n"
+        "  --json           Enforce valid JSON output\n"
+        "  --system \"text\"  System prompt for chat models\n"
         "  --stats          Show load time and tok/s stats\n"
         "  --raw            Skip automatic chat template wrapping\n"
         "\n"

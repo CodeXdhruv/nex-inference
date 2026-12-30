@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <numeric>
 
 namespace eng {
 
@@ -191,6 +193,52 @@ size_t complete_utf8_prefix(const std::string& s) {
     return n;
 }
 
+void attention_q8(const KvCache& kv, uint32_t layer, const float* q,
+                  float* out, float* scores, float* k_row, float* v_row,
+                  int n_heads, int n_kv_heads, int head_dim, int seq_len, float scale) {
+    const int group = n_heads / n_kv_heads;
+    const size_t hd = static_cast<size_t>(head_dim);
+    std::fill_n(out, static_cast<size_t>(n_heads) * hd, 0.0f);
+
+    for (int h = 0; h < n_heads; ++h) {
+        const int kv_h = h / group;
+        const float* qh = q + static_cast<size_t>(h) * hd;
+        float max_score = -std::numeric_limits<float>::infinity();
+
+        for (int t = 0; t < seq_len; ++t) {
+            kv.load_k_row(layer, static_cast<uint32_t>(t), k_row);
+            const float* kh = k_row + static_cast<size_t>(kv_h) * hd;
+            float dot = 0.0f;
+            for (int d = 0; d < head_dim; ++d) {
+                dot += qh[d] * kh[d];
+            }
+            const float s = dot * scale;
+            scores[t] = s;
+            if (s > max_score) {
+                max_score = s;
+            }
+        }
+
+        float sum = 0.0f;
+        for (int t = 0; t < seq_len; ++t) {
+            const float w = std::exp(scores[t] - max_score);
+            scores[t] = w;
+            sum += w;
+        }
+        const float inv_sum = (sum > 0.0f) ? (1.0f / sum) : 0.0f;
+
+        float* oh = out + static_cast<size_t>(h) * hd;
+        for (int t = 0; t < seq_len; ++t) {
+            const float w = scores[t] * inv_sum;
+            kv.load_v_row(layer, static_cast<uint32_t>(t), v_row);
+            const float* vh = v_row + static_cast<size_t>(kv_h) * hd;
+            for (int d = 0; d < head_dim; ++d) {
+                oh[d] += w * vh[d];
+            }
+        }
+    }
+}
+
 } // namespace
 
 bool Session::init(const Model* m, const eng_params& p, std::string& err) {
@@ -212,12 +260,23 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
         return false;
     }
 
-    if (!kv.init(cfg.n_layers, n_ctx, cfg.n_kv_heads, cfg.head_dim)) {
+    const KvType kv_t = (p.kv_type == 1) ? KvType::Q8 : KvType::F16;
+    if (!kv.init(cfg.n_layers, n_ctx, cfg.n_kv_heads, cfg.head_dim, kv_t)) {
         err = "failed to allocate KV cache";
         return false;
     }
 
     model = m;
+    backend = m->backend;
+#if defined(ENG_ENABLE_METAL)
+    if (p.use_gpu != 0) {
+        const BackendOps* metal = metal_backend();
+        if (metal != nullptr && metal->supported != nullptr && metal->supported() != 0) {
+            backend = metal;
+        }
+    }
+#endif
+    use_json = (p.json_mode != 0);
     params = p;
     params.n_ctx = n_ctx;
 
@@ -272,7 +331,7 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
 
 void Session::forward_token(uint32_t token, uint32_t pos) {
     const ModelConfig& cfg = model->cfg;
-    const BackendOps* ops = model->backend;
+    const BackendOps* ops = (backend != nullptr) ? backend : model->backend;
 
     const int n_embd = static_cast<int>(cfg.n_embd);
     const int n_ff = static_cast<int>(cfg.n_ff);
@@ -374,19 +433,25 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
         kv.store(l, pos, k.data(), v.data());
 
         // 6. Attention.
-        AttnArgs args{};
-        args.q = q.data();
-        args.k_cache = kv.k_layer(l);
-        args.v_cache = kv.v_layer(l);
-        args.out = attn_out.data();
-        args.scores = attn_scores.data();
-        args.n_heads = n_heads;
-        args.n_kv_heads = n_kv_heads;
-        args.head_dim = head_dim;
-        args.seq_len = static_cast<int>(pos + 1);
-        args.max_ctx = max_ctx;
-        args.scale = attn_scale;
-        ops->attention(&args, 0, n_heads);
+        if (kv.kv_type() == KvType::Q8) {
+            attention_q8(kv, l, q.data(), attn_out.data(), attn_scores.data(),
+                         k.data(), v.data(), n_heads, n_kv_heads, head_dim,
+                         static_cast<int>(pos + 1), attn_scale);
+        } else {
+            AttnArgs args{};
+            args.q = q.data();
+            args.k_cache = kv.k_layer(l);
+            args.v_cache = kv.v_layer(l);
+            args.out = attn_out.data();
+            args.scores = attn_scores.data();
+            args.n_heads = n_heads;
+            args.n_kv_heads = n_kv_heads;
+            args.head_dim = head_dim;
+            args.seq_len = static_cast<int>(pos + 1);
+            args.max_ctx = max_ctx;
+            args.scale = attn_scale;
+            ops->attention(&args, 0, n_heads);
+        }
 
         // 7. Output projection + residual.
         matmul_q8_par(&layer.wo, attn_out.data(), false, xb2.data());
@@ -441,7 +506,7 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
     }
 
     const ModelConfig& cfg = model->cfg;
-    const BackendOps* ops = model->backend;
+    const BackendOps* ops = (backend != nullptr) ? backend : model->backend;
 
     const int n_embd = static_cast<int>(cfg.n_embd);
     const int n_ff = static_cast<int>(cfg.n_ff);
@@ -583,19 +648,27 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
 
         // 6. Causal attention.
         for (size_t t = 0; t < count; ++t) {
-            AttnArgs args{};
-            args.q = q_batch.data() + t * q_dim;
-            args.k_cache = kv.k_layer(l);
-            args.v_cache = kv.v_layer(l);
-            args.out = attn_batch.data() + t * q_dim;
-            args.scores = attn_scores.data();
-            args.n_heads = n_heads;
-            args.n_kv_heads = n_kv_heads;
-            args.head_dim = head_dim;
-            args.seq_len = static_cast<int>(start_pos + static_cast<uint32_t>(t) + 1);
-            args.max_ctx = max_ctx;
-            args.scale = attn_scale;
-            ops->attention(&args, 0, n_heads);
+            if (kv.kv_type() == KvType::Q8) {
+                attention_q8(kv, l, q_batch.data() + t * q_dim,
+                             attn_batch.data() + t * q_dim, attn_scores.data(),
+                             k.data(), v.data(), n_heads, n_kv_heads, head_dim,
+                             static_cast<int>(start_pos + static_cast<uint32_t>(t) + 1),
+                             attn_scale);
+            } else {
+                AttnArgs args{};
+                args.q = q_batch.data() + t * q_dim;
+                args.k_cache = kv.k_layer(l);
+                args.v_cache = kv.v_layer(l);
+                args.out = attn_batch.data() + t * q_dim;
+                args.scores = attn_scores.data();
+                args.n_heads = n_heads;
+                args.n_kv_heads = n_kv_heads;
+                args.head_dim = head_dim;
+                args.seq_len = static_cast<int>(start_pos + static_cast<uint32_t>(t) + 1);
+                args.max_ctx = max_ctx;
+                args.scale = attn_scale;
+                ops->attention(&args, 0, n_heads);
+            }
         }
 
         // 7. Output projection + residual.
@@ -685,9 +758,12 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
         return ENG_CONTEXT_FULL;
     }
 
-    // Key the in-memory prefix cache on the model handle and context size.
+    // Key the in-memory prefix cache on the model handle and context size (F16 KV only).
+    const bool use_prefix_cache = (kv.kv_type() == KvType::F16);
     const uint64_t model_key = reinterpret_cast<uintptr_t>(model);
-    size_t start_pos = prefix_cache.match_prefix(model_key, kv.max_ctx(), prompt_tokens);
+    size_t start_pos = use_prefix_cache
+        ? prefix_cache.match_prefix(model_key, kv.max_ctx(), prompt_tokens)
+        : 0;
     bool have_logits = false;
     if (start_pos > 0) {
         if (prefix_cache.restore(start_pos, kv, logits)) {
@@ -718,14 +794,52 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
     kv.set_pos(pos);
 
     // Save prompt prefix state so repeated prompts skip prefill.
-    prefix_cache.save(model_key, kv.max_ctx(), prompt_tokens, kv, logits);
+    if (use_prefix_cache) {
+        prefix_cache.save(model_key, kv.max_ctx(), prompt_tokens, kv, logits);
+    }
 
     history = prompt_tokens;
-    const bool use_draft = (params.draft_max > 0 && params.temperature <= 0.0f);
+    const bool use_draft = (!use_json && params.draft_max > 0 && params.temperature <= 0.0f);
     drafter.reset(use_draft ? params.draft_max : 0);
+
+    if (use_json) {
+        json_grammar.reset();
+    }
 
     const uint32_t eos_id = model->tokenizer.eos_id();
     std::string utf8_buf;
+    std::vector<uint32_t> json_indices;
+
+    auto pick_next_token = [&](uint32_t candidate) -> uint32_t {
+        if (!use_json) {
+            return candidate;
+        }
+        if (candidate != eos_id && json_grammar.can_append(model->tokenizer.decode_token(candidate))) {
+            return candidate;
+        }
+        const uint32_t vocab_size = model->cfg.vocab_size;
+        const size_t k_top = std::min<size_t>(64, vocab_size);
+        if (json_indices.size() != vocab_size) {
+            json_indices.resize(vocab_size);
+        }
+        std::iota(json_indices.begin(), json_indices.end(), 0u);
+        std::partial_sort(json_indices.begin(),
+                          json_indices.begin() + static_cast<ptrdiff_t>(k_top),
+                          json_indices.end(),
+                          [&](uint32_t a, uint32_t b) {
+                              return logits[a] > logits[b];
+                          });
+        for (size_t i = 0; i < k_top; ++i) {
+            const uint32_t tok = json_indices[i];
+            if (tok == eos_id) {
+                continue;
+            }
+            if (json_grammar.can_append(model->tokenizer.decode_token(tok))) {
+                return tok;
+            }
+        }
+        return candidate;
+    };
 
     auto emit_token = [&](uint32_t tok) -> bool {
         if (cb == nullptr) {
@@ -751,16 +865,22 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
             return ENG_CANCELLED;
         }
 
-        const uint32_t next = sampler.sample(logits.data(), model->cfg.vocab_size);
+        const uint32_t next = pick_next_token(sampler.sample(logits.data(), model->cfg.vocab_size));
         if (next == eos_id) {
             break;
         }
         if (!emit_token(next)) {
             return ENG_CANCELLED;
         }
+        if (use_json) {
+            json_grammar.accept(model->tokenizer.decode_token(next));
+        }
         history.push_back(next);
         ++step;
 
+        if (use_json && json_grammar.is_complete()) {
+            break;
+        }
         if (step >= params.max_tokens) {
             break;
         }

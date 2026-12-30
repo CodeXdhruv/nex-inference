@@ -39,31 +39,101 @@ int avx2_supported() {
 #endif
 }
 
-void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1) {
-    if (w->type != TensorType::F32) {
-        scalar_backend()->matmul(w, x, out, row0, row1);
-        return;
-    }
+inline float dot_q8_block(const Q8Block& blk, const float* xp) {
+    const __m128i q0 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(blk.qs + 0));
+    const __m128i q1 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(blk.qs + 8));
+    const __m128i q2 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(blk.qs + 16));
+    const __m128i q3 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(blk.qs + 24));
 
+    __m256 acc = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q0)),
+                               _mm256_loadu_ps(xp + 0));
+    acc = fmadd_f32(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q1)),
+                    _mm256_loadu_ps(xp + 8), acc);
+    acc = fmadd_f32(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q2)),
+                    _mm256_loadu_ps(xp + 16), acc);
+    acc = fmadd_f32(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q3)),
+                    _mm256_loadu_ps(xp + 24), acc);
+
+    return f16_to_f32(blk.scale) * hsum_f32(acc);
+}
+
+inline float dot_q4_block(const Q4Block& blk, const float* xp,
+                          __m128i mask0f, __m128i offset8) {
+    const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(blk.qs));
+    const __m128i lo = _mm_sub_epi8(_mm_and_si128(bytes, mask0f), offset8);
+    const __m128i hi = _mm_sub_epi8(_mm_and_si128(_mm_srli_epi16(bytes, 4), mask0f), offset8);
+
+    __m256 acc = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(lo)),
+                               _mm256_loadu_ps(xp + 0));
+    acc = fmadd_f32(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(lo, 8))),
+                    _mm256_loadu_ps(xp + 8), acc);
+    acc = fmadd_f32(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(hi)),
+                    _mm256_loadu_ps(xp + 16), acc);
+    acc = fmadd_f32(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(hi, 8))),
+                    _mm256_loadu_ps(xp + 24), acc);
+
+    return f16_to_f32(blk.scale) * hsum_f32(acc);
+}
+
+void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1) {
     const float* xf = static_cast<const float*>(x);
     const uint8_t* base = static_cast<const uint8_t*>(w->data);
     const size_t row_bytes = tensor_row_bytes(w->type, w->cols);
     const uint64_t cols = w->cols;
 
-    for (int r = row0; r < row1; ++r) {
-        const float* row = reinterpret_cast<const float*>(base + static_cast<size_t>(r) * row_bytes);
-        __m256 acc = _mm256_setzero_ps();
-        uint64_t c = 0;
-        for (; c + 8 <= cols; c += 8) {
-            const __m256 a = _mm256_loadu_ps(row + c);
-            const __m256 b = _mm256_loadu_ps(xf + c);
-            acc = fmadd_f32(a, b, acc);
+    switch (w->type) {
+    case TensorType::F32:
+        for (int r = row0; r < row1; ++r) {
+            const float* row = reinterpret_cast<const float*>(base + static_cast<size_t>(r) * row_bytes);
+            __m256 acc = _mm256_setzero_ps();
+            uint64_t c = 0;
+            for (; c + 8 <= cols; c += 8) {
+                const __m256 a = _mm256_loadu_ps(row + c);
+                const __m256 b = _mm256_loadu_ps(xf + c);
+                acc = fmadd_f32(a, b, acc);
+            }
+            float sum = hsum_f32(acc);
+            for (; c < cols; ++c) {
+                sum += row[c] * xf[c];
+            }
+            out[r] = sum;
         }
-        float sum = hsum_f32(acc);
-        for (; c < cols; ++c) {
-            sum += row[c] * xf[c];
+        break;
+
+    case TensorType::Q8_0: {
+        const uint64_t n_blocks = cols / 32;
+        for (int r = row0; r < row1; ++r) {
+            const Q8Block* blocks = reinterpret_cast<const Q8Block*>(base + static_cast<size_t>(r) * row_bytes);
+            float sum = 0.0f;
+            for (uint64_t b = 0; b < n_blocks; ++b) {
+                sum += dot_q8_block(blocks[b], xf + b * 32);
+            }
+            out[r] = sum;
         }
-        out[r] = sum;
+        break;
+    }
+
+    case TensorType::Q4_0: {
+        const uint64_t n_blocks = cols / 32;
+        const __m128i mask0f = _mm_set1_epi8(0x0F);
+        const __m128i offset8 = _mm_set1_epi8(8);
+        for (int r = row0; r < row1; ++r) {
+            const Q4Block* blocks = reinterpret_cast<const Q4Block*>(base + static_cast<size_t>(r) * row_bytes);
+            float sum = 0.0f;
+            for (uint64_t b = 0; b < n_blocks; ++b) {
+                sum += dot_q4_block(blocks[b], xf + b * 32, mask0f, offset8);
+            }
+            out[r] = sum;
+        }
+        break;
+    }
+
+    case TensorType::Q4_1:
+    case TensorType::Q5_0:
+    case TensorType::Q4_K:
+    case TensorType::Q6_K:
+        scalar_backend()->matmul(w, x, out, row0, row1);
+        break;
     }
 }
 

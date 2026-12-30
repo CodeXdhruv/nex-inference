@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(ENG_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
-option(ENG_ENABLE_METAL "Enable optional Apple Metal GPU backend" OFF)
+option(ENG_ENABLE_METAL "Enable optional Apple Metal GPU backend" ON)
 
 if(ENG_ENABLE_SANITIZERS)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
@@ -55,6 +55,9 @@ target_link_libraries(eng_cli PRIVATE eng)
 add_executable(nex tools/nex.cpp)
 target_link_libraries(nex PRIVATE eng)
 target_include_directories(nex PRIVATE src)
+
+add_executable(nex_server tools/nex_server.cpp)
+target_link_libraries(nex_server PRIVATE eng)
 
 enable_testing()
 
