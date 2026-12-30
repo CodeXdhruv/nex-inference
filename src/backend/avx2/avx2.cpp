@@ -910,7 +910,72 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
 }
 
 void avx2_attention(const AttnArgs* a, int head0, int head1) {
+#if defined(__F16C__)
+    const int gqa_ratio = a->n_heads / a->n_kv_heads;
+    const int head_dim = a->head_dim;
+    const int kv_stride = a->n_kv_heads * head_dim;
+
+    for (int h = head0; h < head1; ++h) {
+        const int kv_head = h / gqa_ratio;
+        const float* qh = a->q + static_cast<size_t>(h) * head_dim;
+
+        float max_score = -1e38f;
+        for (int t = 0; t < a->seq_len; ++t) {
+            const uint16_t* k = a->k_cache + static_cast<size_t>(t) * kv_stride + kv_head * head_dim;
+            __m256 acc = _mm256_setzero_ps();
+            int d = 0;
+            for (; d + 8 <= head_dim; d += 8) {
+                const __m128i kh = _mm_loadu_si128(reinterpret_cast<const __m128i*>(k + d));
+                const __m256 kf = _mm256_cvtph_ps(kh);
+                acc = fmadd_f32(_mm256_loadu_ps(qh + d), kf, acc);
+            }
+            float dot = hsum_f32(acc);
+            for (; d < head_dim; ++d) {
+                dot += qh[d] * f16_to_f32(k[d]);
+            }
+            const float s = dot * a->scale;
+            a->scores[t] = s;
+            if (s > max_score) {
+                max_score = s;
+            }
+        }
+
+        float sum_exp = 0.0f;
+        for (int t = 0; t < a->seq_len; ++t) {
+            const float e = std::exp(a->scores[t] - max_score);
+            a->scores[t] = e;
+            sum_exp += e;
+        }
+        const float inv_sum = 1.0f / sum_exp;
+
+        float* oh = a->out + static_cast<size_t>(h) * head_dim;
+        int d = 0;
+        const __m256 zero = _mm256_setzero_ps();
+        for (; d + 8 <= head_dim; d += 8) {
+            _mm256_storeu_ps(oh + d, zero);
+        }
+        for (; d < head_dim; ++d) {
+            oh[d] = 0.0f;
+        }
+
+        for (int t = 0; t < a->seq_len; ++t) {
+            const float w = a->scores[t] * inv_sum;
+            const __m256 wv = _mm256_set1_ps(w);
+            const uint16_t* v = a->v_cache + static_cast<size_t>(t) * kv_stride + kv_head * head_dim;
+            d = 0;
+            for (; d + 8 <= head_dim; d += 8) {
+                const __m128i vh = _mm_loadu_si128(reinterpret_cast<const __m128i*>(v + d));
+                const __m256 vf = _mm256_cvtph_ps(vh);
+                _mm256_storeu_ps(oh + d, fmadd_f32(wv, vf, _mm256_loadu_ps(oh + d)));
+            }
+            for (; d < head_dim; ++d) {
+                oh[d] += w * f16_to_f32(v[d]);
+            }
+        }
+    }
+#else
     scalar_backend()->attention(a, head0, head1);
+#endif
 }
 
 void avx2_rms_norm(const float* in, const float* w, float eps, float* out, int n) {

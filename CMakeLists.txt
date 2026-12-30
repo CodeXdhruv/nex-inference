@@ -19,6 +19,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
     add_compile_options(-mcpu=native)
 endif()
 
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+    if(MSVC)
+        set_source_files_properties(src/backend/avx2/avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    else()
+        set_source_files_properties(src/backend/avx2/avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+    endif()
+endif()
+
 add_library(eng STATIC
     src/platform/posix/platform_posix.cpp
     src/backend/scalar/scalar.cpp
