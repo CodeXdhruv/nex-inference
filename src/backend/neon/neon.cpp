@@ -368,6 +368,24 @@ void neon_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
         const uint64_t n_super = w->cols / 256;
         const uint8x16_t mask0f = vdupq_n_u8(0x0Fu);
         int r = row0;
+        for (; r + 4 <= row1; r += 4) {
+            const Q4KBlock* b0 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 0) * row_bytes);
+            const Q4KBlock* b1 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
+            const Q4KBlock* b2 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 2) * row_bytes);
+            const Q4KBlock* b3 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 3) * row_bytes);
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+            for (uint64_t b = 0; b < n_super; ++b) {
+                const Q8Act* xb = x + b * 8;
+                s0 += dot_q4_k_q8_block(b0[b], xb, mask0f);
+                s1 += dot_q4_k_q8_block(b1[b], xb, mask0f);
+                s2 += dot_q4_k_q8_block(b2[b], xb, mask0f);
+                s3 += dot_q4_k_q8_block(b3[b], xb, mask0f);
+            }
+            out[r + 0] = s0;
+            out[r + 1] = s1;
+            out[r + 2] = s2;
+            out[r + 3] = s3;
+        }
         for (; r + 2 <= row1; r += 2) {
             const Q4KBlock* b0 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r) * row_bytes);
             const Q4KBlock* b1 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
@@ -395,6 +413,24 @@ void neon_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
         const uint8x16_t mask03 = vdupq_n_u8(0x03u);
         const int8x16_t offset32 = vdupq_n_s8(32);
         int r = row0;
+        for (; r + 4 <= row1; r += 4) {
+            const Q6KBlock* b0 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 0) * row_bytes);
+            const Q6KBlock* b1 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
+            const Q6KBlock* b2 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 2) * row_bytes);
+            const Q6KBlock* b3 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 3) * row_bytes);
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+            for (uint64_t b = 0; b < n_super; ++b) {
+                const Q8Act* xb = x + b * 8;
+                s0 += dot_q6_k_q8_block(b0[b], xb, mask0f, mask03, offset32);
+                s1 += dot_q6_k_q8_block(b1[b], xb, mask0f, mask03, offset32);
+                s2 += dot_q6_k_q8_block(b2[b], xb, mask0f, mask03, offset32);
+                s3 += dot_q6_k_q8_block(b3[b], xb, mask0f, mask03, offset32);
+            }
+            out[r + 0] = s0;
+            out[r + 1] = s1;
+            out[r + 2] = s2;
+            out[r + 3] = s3;
+        }
         for (; r + 2 <= row1; r += 2) {
             const Q6KBlock* b0 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r) * row_bytes);
             const Q6KBlock* b1 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
