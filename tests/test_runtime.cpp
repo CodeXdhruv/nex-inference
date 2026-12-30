@@ -1,11 +1,13 @@
 #include "engine.h"
 #include "runtime/drafter.h"
+#include "runtime/json_grammar.h"
 #include "runtime/kv_cache.h"
 #include "runtime/prefix_cache.h"
 #include "runtime/thread_pool.h"
 
 #include <cmath>
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -221,9 +223,43 @@ static void test_c_api() {
     }
 }
 
+void test_kv_q8() {
+    eng::KvCache kv;
+    CHECK(kv.init(1, 8, 2, 4, eng::KvType::Q8));
+    CHECK(kv.kv_type() == eng::KvType::Q8);
+
+    float k_in[8] = {1.0f, -2.0f, 0.5f, 3.0f, -1.5f, 0.25f, 2.5f, -0.5f};
+    float v_in[8] = {-0.5f, 1.25f, -3.0f, 0.75f, 2.0f, -1.0f, 0.0f, 1.5f};
+    kv.store(0, 2, k_in, v_in);
+
+    float k_out[8] = {};
+    float v_out[8] = {};
+    kv.load_k_row(0, 2, k_out);
+    kv.load_v_row(0, 2, v_out);
+
+    for (int i = 0; i < 8; ++i) {
+        CHECK(std::fabs(k_in[i] - k_out[i]) < 0.05f);
+        CHECK(std::fabs(v_in[i] - v_out[i]) < 0.05f);
+    }
+}
+
+void test_json_grammar() {
+    eng::JsonGrammar g;
+    CHECK(!g.is_complete());
+    CHECK(g.can_append("{\"a\": [1, true, null, \"hi\"]}"));
+    CHECK(!g.can_append("{\"a\": }"));
+    CHECK(!g.can_append("{bad}"));
+    g.accept("{\"name\":\"nex\",\"ok\":true}");
+    CHECK(g.is_complete());
+    g.reset();
+    CHECK(!g.is_complete());
+}
+
 int main() {
     test_prefix_cache();
     test_prefix_cache_disk();
+    test_kv_q8();
+    test_json_grammar();
     test_ngram_drafter();
     test_thread_pool();
     test_c_api();

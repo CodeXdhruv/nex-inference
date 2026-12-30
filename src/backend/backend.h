@@ -110,4 +110,7 @@ const BackendOps* neon_backend();
 // x86 AVX2 backend operations (returns nullptr on non-AVX2 targets).
 const BackendOps* avx2_backend();
 
+// Optional Apple Metal GPU backend (returns nullptr when ENG_ENABLE_METAL is OFF).
+const BackendOps* metal_backend();
+
 } // namespace eng

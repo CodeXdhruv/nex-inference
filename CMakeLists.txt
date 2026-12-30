@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(ENG_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
+option(ENG_ENABLE_METAL "Enable optional Apple Metal GPU backend" OFF)
 
 if(ENG_ENABLE_SANITIZERS)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
@@ -27,6 +28,7 @@ add_library(eng STATIC
     src/model/tokenizer.cpp
     src/model/model.cpp
     src/runtime/kv_cache.cpp
+    src/runtime/json_grammar.cpp
     src/runtime/sampler.cpp
     src/runtime/thread_pool.cpp
     src/runtime/prefix_cache.cpp
@@ -35,6 +37,13 @@ add_library(eng STATIC
     src/api/engine.cpp
 )
 target_include_directories(eng PUBLIC include PRIVATE src)
+
+if(ENG_ENABLE_METAL AND APPLE)
+    enable_language(OBJCXX)
+    target_sources(eng PRIVATE src/backend/metal/metal_backend.mm)
+    target_compile_definitions(eng PRIVATE ENG_ENABLE_METAL=1)
+    target_link_libraries(eng PRIVATE "-framework Metal" "-framework Foundation")
+endif()
 
 add_executable(inspect tools/inspect.cpp)
 target_link_libraries(inspect PRIVATE eng)
