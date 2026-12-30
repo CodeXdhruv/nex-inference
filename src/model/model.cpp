@@ -276,7 +276,8 @@ bool Model::load(const char* path, std::string& err) {
         }
     }
 
-    backend = scalar_backend();
+    const BackendOps* neon = neon_backend();
+    backend = (neon != nullptr && neon->supported()) ? neon : scalar_backend();
     return true;
 }
 

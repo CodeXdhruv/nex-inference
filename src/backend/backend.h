@@ -65,4 +65,7 @@ size_t tensor_total_bytes(TensorType type, uint64_t cols, uint64_t rows);
 // Scalar backend operations.
 const BackendOps* scalar_backend();
 
+// ARM NEON backend operations (returns nullptr on non-ARM64 targets).
+const BackendOps* neon_backend();
+
 } // namespace eng
