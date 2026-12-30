@@ -83,6 +83,74 @@ static void test_prefix_cache() {
     CHECK(cache.match_prefix(model_key, max_ctx, prompt) == 0);
 }
 
+static void test_prefix_cache_disk() {
+    const char* cache_path = "/tmp/nex_prefix_cache_test.bin";
+    const uint32_t n_layers = 2;
+    const uint32_t max_ctx = 8;
+    const uint32_t n_kv_heads = 2;
+    const uint32_t head_dim = 4;
+    const size_t row_len = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
+
+    eng::KvCache kv;
+    CHECK(kv.init(n_layers, max_ctx, n_kv_heads, head_dim));
+
+    const uint64_t model_key = 0x123456789ABCDEF0ULL;
+    const std::vector<uint32_t> prompt = {10, 20, 30, 40};
+    std::vector<float> k_buf(row_len);
+    std::vector<float> v_buf(row_len);
+
+    for (uint32_t l = 0; l < n_layers; ++l) {
+        for (uint32_t p = 0; p < prompt.size(); ++p) {
+            for (size_t i = 0; i < row_len; ++i) {
+                k_buf[i] = static_cast<float>((l + 1) * 10 + p + 1) + static_cast<float>(i) * 0.25f;
+                v_buf[i] = static_cast<float>((l + 1) * -10 - static_cast<int>(p) - 1) - static_cast<float>(i) * 0.5f;
+            }
+            kv.store(l, p, k_buf.data(), v_buf.data());
+        }
+    }
+    kv.set_pos(static_cast<uint32_t>(prompt.size()));
+
+    std::vector<uint16_t> expected_k(n_layers * prompt.size() * row_len);
+    std::vector<uint16_t> expected_v(n_layers * prompt.size() * row_len);
+    for (uint32_t l = 0; l < n_layers; ++l) {
+        const size_t layer_elems = prompt.size() * row_len;
+        std::memcpy(expected_k.data() + l * layer_elems, kv.k_layer(l), layer_elems * sizeof(uint16_t));
+        std::memcpy(expected_v.data() + l * layer_elems, kv.v_layer(l), layer_elems * sizeof(uint16_t));
+    }
+
+    const std::vector<float> expected_logits = {0.5f, -1.25f, 3.0f, 2.5f};
+
+    eng::PrefixCache cache;
+    cache.save(model_key, max_ctx, prompt, kv, expected_logits);
+    CHECK(cache.save_to_file(cache_path));
+
+    eng::PrefixCache loaded;
+    CHECK(!loaded.load_from_file(cache_path, model_key + 1, max_ctx));
+    CHECK(!loaded.load_from_file(cache_path, model_key, max_ctx + 1));
+    CHECK(loaded.load_from_file(cache_path, model_key, max_ctx));
+    CHECK(loaded.match_prefix(model_key, max_ctx, prompt) == prompt.size());
+
+    eng::KvCache restored_kv;
+    CHECK(restored_kv.init(n_layers, max_ctx, n_kv_heads, head_dim));
+    std::vector<float> restored_logits;
+
+    CHECK(loaded.restore(prompt.size(), restored_kv, restored_logits));
+    CHECK(restored_kv.pos() == prompt.size());
+    CHECK(restored_logits.size() == expected_logits.size());
+    for (size_t i = 0; i < expected_logits.size(); ++i) {
+        CHECK(near(restored_logits[i], expected_logits[i]));
+    }
+    for (uint32_t l = 0; l < n_layers; ++l) {
+        const size_t layer_elems = prompt.size() * row_len;
+        CHECK(std::memcmp(restored_kv.k_layer(l), expected_k.data() + l * layer_elems,
+                          layer_elems * sizeof(uint16_t)) == 0);
+        CHECK(std::memcmp(restored_kv.v_layer(l), expected_v.data() + l * layer_elems,
+                          layer_elems * sizeof(uint16_t)) == 0);
+    }
+
+    std::remove(cache_path);
+}
+
 static void test_ngram_drafter() {
     const std::vector<uint32_t> history = {1, 2, 3, 4, 5, 1, 2, 3};
     std::vector<uint32_t> out;
@@ -155,6 +223,7 @@ static void test_c_api() {
 
 int main() {
     test_prefix_cache();
+    test_prefix_cache_disk();
     test_ngram_drafter();
     test_thread_pool();
     test_c_api();

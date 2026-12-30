@@ -23,6 +23,10 @@ public:
     // Restores `prefix_len` cached KV entries (and logits when prefix_len == tokens_.size()).
     bool restore(size_t prefix_len, KvCache& kv, std::vector<float>& logits) const;
 
+    // Atomically save/load the cache to disk (writes temp file then renames).
+    bool save_to_file(const char* path) const;
+    bool load_from_file(const char* path, uint64_t expected_model_key, uint32_t expected_n_ctx);
+
     void clear();
 
 private:

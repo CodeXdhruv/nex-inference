@@ -1,9 +1,70 @@
 #include "runtime/prefix_cache.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <limits>
+#include <string>
 
 namespace eng {
+
+namespace {
+
+constexpr char kCacheMagic[4] = {'N', 'E', 'X', 'K'};
+constexpr uint32_t kCacheVersion = 1;
+
+bool checked_mul(uint64_t a, uint64_t b, uint64_t& out) {
+    if (a != 0 && b > std::numeric_limits<uint64_t>::max() / a) {
+        return false;
+    }
+    out = a * b;
+    return true;
+}
+
+template <typename T>
+bool write_val(std::ofstream& out, const T& val) {
+    out.write(reinterpret_cast<const char*>(&val), static_cast<std::streamsize>(sizeof(T)));
+    return static_cast<bool>(out);
+}
+
+template <typename T>
+bool write_vec(std::ofstream& out, const std::vector<T>& vec) {
+    const uint64_t len = static_cast<uint64_t>(vec.size());
+    if (!write_val(out, len)) {
+        return false;
+    }
+    if (!vec.empty()) {
+        out.write(reinterpret_cast<const char*>(vec.data()),
+                  static_cast<std::streamsize>(vec.size() * sizeof(T)));
+    }
+    return static_cast<bool>(out);
+}
+
+template <typename T>
+bool read_val(std::ifstream& in, T& val) {
+    in.read(reinterpret_cast<char*>(&val), static_cast<std::streamsize>(sizeof(T)));
+    return static_cast<bool>(in);
+}
+
+template <typename T>
+bool read_vec_payload(std::ifstream& in, uint64_t len, std::vector<T>& out) {
+    uint64_t bytes = 0;
+    if (!checked_mul(len, static_cast<uint64_t>(sizeof(T)), bytes)) {
+        return false;
+    }
+    if (len > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) ||
+        bytes > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max())) {
+        return false;
+    }
+    out.resize(static_cast<size_t>(len));
+    if (bytes > 0) {
+        in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(bytes));
+    }
+    return static_cast<bool>(in);
+}
+
+} // namespace
 
 void PrefixCache::save(uint64_t model_key, uint32_t n_ctx,
                        const std::vector<uint32_t>& tokens,
@@ -90,6 +151,135 @@ bool PrefixCache::restore(size_t prefix_len, KvCache& kv, std::vector<float>& lo
         logits = last_logits_;
     }
 
+    return true;
+}
+
+bool PrefixCache::save_to_file(const char* path) const {
+    if (path == nullptr || path[0] == '\0' || tokens_.empty()) {
+        return false;
+    }
+
+    const std::string tmp_path = std::string(path) + ".tmp";
+    {
+        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) {
+            return false;
+        }
+
+        out.write(kCacheMagic, sizeof(kCacheMagic));
+        const bool ok =
+            static_cast<bool>(out) &&
+            write_val(out, kCacheVersion) &&
+            write_val(out, model_key_) &&
+            write_val(out, n_ctx_) &&
+            write_val(out, n_layers_) &&
+            write_val(out, n_kv_heads_) &&
+            write_val(out, head_dim_) &&
+            write_vec(out, tokens_) &&
+            write_vec(out, k_data_) &&
+            write_vec(out, v_data_) &&
+            write_vec(out, last_logits_);
+
+        out.flush();
+        const bool stream_ok = ok && static_cast<bool>(out);
+        out.close();
+        if (!stream_ok || out.fail()) {
+            std::remove(tmp_path.c_str());
+            return false;
+        }
+    }
+
+    if (std::rename(tmp_path.c_str(), path) != 0) {
+        std::remove(tmp_path.c_str());
+        return false;
+    }
+
+    return true;
+}
+
+bool PrefixCache::load_from_file(const char* path, uint64_t expected_model_key, uint32_t expected_n_ctx) {
+    if (path == nullptr || path[0] == '\0') {
+        return false;
+    }
+
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) {
+        return false;
+    }
+
+    char magic[4] = {};
+    uint32_t version = 0;
+    uint64_t model_key = 0;
+    uint32_t n_ctx = 0;
+    uint32_t n_layers = 0;
+    uint32_t n_kv_heads = 0;
+    uint32_t head_dim = 0;
+
+    in.read(magic, sizeof(magic));
+    if (!in ||
+        std::memcmp(magic, kCacheMagic, sizeof(kCacheMagic)) != 0 ||
+        !read_val(in, version) || version != kCacheVersion ||
+        !read_val(in, model_key) || model_key != expected_model_key ||
+        !read_val(in, n_ctx) || n_ctx != expected_n_ctx ||
+        !read_val(in, n_layers) || n_layers == 0 ||
+        !read_val(in, n_kv_heads) || n_kv_heads == 0 ||
+        !read_val(in, head_dim) || head_dim == 0) {
+        return false;
+    }
+
+    uint64_t n_tokens = 0;
+    if (!read_val(in, n_tokens) || n_tokens == 0 || n_tokens > n_ctx) {
+        return false;
+    }
+
+    uint64_t expected_kv = 0;
+    if (!checked_mul(n_layers, n_tokens, expected_kv) ||
+        !checked_mul(expected_kv, n_kv_heads, expected_kv) ||
+        !checked_mul(expected_kv, head_dim, expected_kv)) {
+        return false;
+    }
+
+    std::vector<uint32_t> tokens;
+    if (!read_vec_payload(in, n_tokens, tokens)) {
+        return false;
+    }
+
+    uint64_t k_len = 0;
+    if (!read_val(in, k_len) || k_len != expected_kv) {
+        return false;
+    }
+    std::vector<uint16_t> k_data;
+    if (!read_vec_payload(in, k_len, k_data)) {
+        return false;
+    }
+
+    uint64_t v_len = 0;
+    if (!read_val(in, v_len) || v_len != k_len) {
+        return false;
+    }
+    std::vector<uint16_t> v_data;
+    if (!read_vec_payload(in, v_len, v_data)) {
+        return false;
+    }
+
+    uint64_t logits_len = 0;
+    if (!read_val(in, logits_len)) {
+        return false;
+    }
+    std::vector<float> last_logits;
+    if (!read_vec_payload(in, logits_len, last_logits)) {
+        return false;
+    }
+
+    model_key_ = model_key;
+    n_ctx_ = n_ctx;
+    n_layers_ = n_layers;
+    n_kv_heads_ = n_kv_heads;
+    head_dim_ = head_dim;
+    tokens_.swap(tokens);
+    k_data_.swap(k_data);
+    v_data_.swap(v_data);
+    last_logits_.swap(last_logits);
     return true;
 }
 
