@@ -1,0 +1,163 @@
+#include "engine.h"
+#include "runtime/drafter.h"
+#include "runtime/kv_cache.h"
+#include "runtime/prefix_cache.h"
+#include "runtime/thread_pool.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
+
+static bool near(float a, float b, float tol = 1e-5f) {
+    return std::fabs(a - b) <= tol;
+}
+
+static void test_prefix_cache() {
+    const uint32_t n_layers = 2;
+    const uint32_t max_ctx = 8;
+    const uint32_t n_kv_heads = 2;
+    const uint32_t head_dim = 4;
+    const size_t row_len = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
+
+    eng::KvCache kv;
+    CHECK(kv.init(n_layers, max_ctx, n_kv_heads, head_dim));
+
+    const uint64_t model_key = 0x123456789ABCDEF0ULL;
+    const std::vector<uint32_t> prompt = {10, 20, 30, 40};
+    std::vector<float> k_buf(row_len);
+    std::vector<float> v_buf(row_len);
+
+    for (uint32_t l = 0; l < n_layers; ++l) {
+        for (uint32_t p = 0; p < prompt.size(); ++p) {
+            for (size_t i = 0; i < row_len; ++i) {
+                k_buf[i] = static_cast<float>((l + 1) * 10 + p + 1) + static_cast<float>(i) * 0.25f;
+                v_buf[i] = static_cast<float>((l + 1) * -10 - static_cast<int>(p) - 1) - static_cast<float>(i) * 0.5f;
+            }
+            kv.store(l, p, k_buf.data(), v_buf.data());
+        }
+    }
+    kv.set_pos(static_cast<uint32_t>(prompt.size()));
+
+    std::vector<uint16_t> expected_k(n_layers * prompt.size() * row_len);
+    std::vector<uint16_t> expected_v(n_layers * prompt.size() * row_len);
+    for (uint32_t l = 0; l < n_layers; ++l) {
+        const size_t layer_elems = prompt.size() * row_len;
+        std::memcpy(expected_k.data() + l * layer_elems, kv.k_layer(l), layer_elems * sizeof(uint16_t));
+        std::memcpy(expected_v.data() + l * layer_elems, kv.v_layer(l), layer_elems * sizeof(uint16_t));
+    }
+
+    const std::vector<float> expected_logits = {0.5f, -1.25f, 3.0f, 2.5f};
+
+    eng::PrefixCache cache;
+    cache.save(model_key, max_ctx, prompt, kv, expected_logits);
+
+    CHECK(cache.match_prefix(model_key + 1, max_ctx, prompt) == 0);
+    CHECK(cache.match_prefix(model_key, max_ctx + 1, prompt) == 0);
+    CHECK(cache.match_prefix(model_key, max_ctx, prompt) == 4);
+    CHECK(cache.match_prefix(model_key, max_ctx, {10, 20, 99}) == 2);
+
+    eng::KvCache restored_kv;
+    CHECK(restored_kv.init(n_layers, max_ctx, n_kv_heads, head_dim));
+    std::vector<float> restored_logits;
+
+    CHECK(cache.restore(4, restored_kv, restored_logits));
+    CHECK(restored_kv.pos() == 4);
+    CHECK(restored_logits.size() == expected_logits.size());
+    for (size_t i = 0; i < expected_logits.size(); ++i) {
+        CHECK(near(restored_logits[i], expected_logits[i]));
+    }
+    for (uint32_t l = 0; l < n_layers; ++l) {
+        const size_t layer_elems = prompt.size() * row_len;
+        CHECK(std::memcmp(restored_kv.k_layer(l), expected_k.data() + l * layer_elems,
+                          layer_elems * sizeof(uint16_t)) == 0);
+        CHECK(std::memcmp(restored_kv.v_layer(l), expected_v.data() + l * layer_elems,
+                          layer_elems * sizeof(uint16_t)) == 0);
+    }
+
+    cache.clear();
+    CHECK(cache.match_prefix(model_key, max_ctx, prompt) == 0);
+}
+
+static void test_ngram_drafter() {
+    const std::vector<uint32_t> history = {1, 2, 3, 4, 5, 1, 2, 3};
+    std::vector<uint32_t> out;
+
+    eng::NgramDrafter disabled(0, 3);
+    CHECK(!disabled.enabled());
+    disabled.propose(history, out);
+    CHECK(out.empty());
+
+    eng::NgramDrafter drafter(3, 3);
+    CHECK(drafter.enabled());
+    drafter.propose(history, out);
+    CHECK(out.size() == 2);
+    CHECK(out[0] == 4);
+    CHECK(out[1] == 5);
+
+    drafter.record_result(16, 2);
+    CHECK(!drafter.enabled());
+
+    drafter.reset(3);
+    CHECK(drafter.enabled());
+}
+
+static void test_thread_pool() {
+    const int total = 17;
+    const int expected_sum = total * (total + 1) / 2;
+
+    for (uint32_t n_threads : {1u, 4u}) {
+        eng::ThreadPool pool(n_threads);
+        CHECK(pool.size() == n_threads);
+
+        std::vector<int> values(static_cast<size_t>(total), 0);
+        pool.parallel_for(total, [&values](int begin, int end) {
+            for (int i = begin; i < end; ++i) {
+                values[static_cast<size_t>(i)] = i + 1;
+            }
+        });
+
+        int sum = 0;
+        for (int v : values) {
+            sum += v;
+        }
+        CHECK(sum == expected_sum);
+    }
+}
+
+static void test_c_api() {
+    eng_model* m = nullptr;
+    CHECK(eng_model_load(nullptr, &m) == ENG_BAD_ARG);
+    const char* err = eng_last_error();
+    CHECK(err != nullptr && err[0] != '\0');
+
+    CHECK(eng_model_load("/nonexistent.gguf", &m) != ENG_OK);
+    CHECK(m == nullptr);
+
+    CHECK(eng_generate(nullptr, "hi", nullptr, nullptr) == ENG_BAD_ARG);
+
+    eng_cancel(nullptr);
+    eng_session_free(nullptr);
+    eng_model_free(nullptr);
+
+    for (int i = 0; i < 1000; ++i) {
+        eng_params p = eng_default_params();
+        CHECK(p.struct_size == sizeof(eng_params));
+        eng_session* s = nullptr;
+        CHECK(eng_session_new(nullptr, &p, &s) == ENG_BAD_ARG);
+        CHECK(s == nullptr);
+    }
+}
+
+int main() {
+    test_prefix_cache();
+    test_ngram_drafter();
+    test_thread_pool();
+    test_c_api();
+    std::puts("test_runtime: PASS");
+    return 0;
+}

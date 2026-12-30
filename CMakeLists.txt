@@ -56,3 +56,8 @@ add_executable(test_scalar tests/test_scalar.cpp)
 target_link_libraries(test_scalar PRIVATE eng)
 target_include_directories(test_scalar PRIVATE src)
 add_test(NAME test_scalar COMMAND test_scalar)
+
+add_executable(test_runtime tests/test_runtime.cpp)
+target_link_libraries(test_runtime PRIVATE eng)
+target_include_directories(test_runtime PRIVATE src)
+add_test(NAME test_runtime COMMAND test_runtime)
