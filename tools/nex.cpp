@@ -28,12 +28,16 @@ struct ModelEntry {
 
 struct StreamState {
     size_t chunks = 0;
+    std::string* capture = nullptr;
 };
 
 int on_token(const char* text, size_t len, void* user) {
     auto* state = static_cast<StreamState*>(user);
     if (state) {
         state->chunks++;
+        if (state->capture) {
+            state->capture->append(text, len);
+        }
     }
     std::fwrite(text, 1, len, stdout);
     std::fflush(stdout);
@@ -381,7 +385,8 @@ int cmd_info(const std::string& query) {
 }
 
 int parse_common_flags(int argc, char** argv, int start_idx, eng_params& params,
-                       bool& show_stats, bool& raw_mode, std::vector<std::string>& positional) {
+                       bool& show_stats, bool& raw_mode, std::string& system_prompt,
+                       std::vector<std::string>& positional) {
     for (int i = start_idx; i < argc; ++i) {
         if (std::strcmp(argv[i], "--stats") == 0) {
             show_stats = true;
@@ -391,6 +396,18 @@ int parse_common_flags(int argc, char** argv, int start_idx, eng_params& params,
             params.n_threads = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--draft") == 0 && i + 1 < argc) {
             params.draft_max = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--temp") == 0 && i + 1 < argc) {
+            params.temperature = std::strtof(argv[++i], nullptr);
+        } else if (std::strcmp(argv[i], "--top-k") == 0 && i + 1 < argc) {
+            params.top_k = static_cast<int32_t>(std::strtol(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--top-p") == 0 && i + 1 < argc) {
+            params.top_p = std::strtof(argv[++i], nullptr);
+        } else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            params.seed = static_cast<uint64_t>(std::strtoull(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--max-tokens") == 0 && i + 1 < argc) {
+            params.max_tokens = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--system") == 0 && i + 1 < argc) {
+            system_prompt = argv[++i];
         } else {
             positional.emplace_back(argv[i]);
         }
@@ -417,14 +434,20 @@ bool uses_chatml(const fs::path& path) {
     return false;
 }
 
-std::string format_prompt(const std::string& prompt, bool use_chatml, bool raw_mode) {
+std::string format_prompt(const std::string& prompt, bool use_chatml, bool raw_mode,
+                          const std::string& system_prompt = "") {
     if (raw_mode || !use_chatml) {
         return prompt;
     }
     if (prompt.find("<|im_start|>") != std::string::npos) {
         return prompt;
     }
-    return "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
+    std::string out;
+    if (!system_prompt.empty()) {
+        out += "<|im_start|>system\n" + system_prompt + "<|im_end|>\n";
+    }
+    out += "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
+    return out;
 }
 
 int cmd_run(int argc, char** argv, int start_idx) {
@@ -432,11 +455,12 @@ int cmd_run(int argc, char** argv, int start_idx) {
     params.n_threads = 8;
     bool show_stats = false;
     bool raw_mode = false;
+    std::string system_prompt;
     std::vector<std::string> pos;
-    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, pos);
+    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, system_prompt, pos);
 
     if (pos.size() < 2) {
-        std::fprintf(stderr, "Usage: nex run [--threads N] [--draft N] [--stats] [--raw] <model> \"<prompt>\" [max_tokens]\n");
+        std::fprintf(stderr, "Usage: nex run [flags] <model> \"<prompt>\" [max_tokens]\n");
         return 1;
     }
     if (pos.size() >= 3) {
@@ -452,7 +476,7 @@ int cmd_run(int argc, char** argv, int start_idx) {
     }
 
     const bool chatml = uses_chatml(path);
-    const std::string prompt = format_prompt(pos[1], chatml, raw_mode);
+    const std::string prompt = format_prompt(pos[1], chatml, raw_mode, system_prompt);
 
     const auto t0 = std::chrono::steady_clock::now();
     eng_model* model = nullptr;
@@ -497,11 +521,12 @@ int cmd_load(int argc, char** argv, int start_idx) {
     params.n_threads = 8;
     bool show_stats = false;
     bool raw_mode = false;
+    std::string system_prompt;
     std::vector<std::string> pos;
-    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, pos);
+    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, system_prompt, pos);
 
     if (pos.empty()) {
-        std::fprintf(stderr, "Usage: nex load [--threads N] [--draft N] [--stats] [--raw] <model>\n");
+        std::fprintf(stderr, "Usage: nex load [flags] <model>\n");
         return 1;
     }
 
@@ -514,6 +539,7 @@ int cmd_load(int argc, char** argv, int start_idx) {
     }
 
     const bool chatml = uses_chatml(path);
+    const bool use_chat = chatml && !raw_mode;
 
     const auto t0 = std::chrono::steady_clock::now();
     eng_model* model = nullptr;
@@ -533,8 +559,17 @@ int cmd_load(int argc, char** argv, int start_idx) {
     }
 
     const double load_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    std::printf("Loaded %s in %.1f ms (threads=%u, chat=%s). Type a prompt, or 'exit' to quit.\n",
-                name.c_str(), load_ms, params.n_threads, (chatml && !raw_mode) ? "on" : "raw");
+    std::printf("Loaded %s in %.1f ms (threads=%u, chat=%s). Type a prompt, '/clear' to reset, or 'exit' to quit.\n",
+                name.c_str(), load_ms, params.n_threads, use_chat ? "on" : "raw");
+
+    auto init_conversation = [&]() {
+        std::string c;
+        if (use_chat && !system_prompt.empty()) {
+            c = "<|im_start|>system\n" + system_prompt + "<|im_end|>\n";
+        }
+        return c;
+    };
+    std::string conversation = init_conversation();
 
     std::string line;
     while (true) {
@@ -546,22 +581,44 @@ int cmd_load(int argc, char** argv, int start_idx) {
         if (line == "exit" || line == "quit" || line == "/bye") {
             break;
         }
+        if (line == "/clear") {
+            conversation = init_conversation();
+            std::puts("Conversation cleared.");
+            continue;
+        }
         if (line.empty()) {
             continue;
         }
-        const std::string prompt = format_prompt(line, chatml, raw_mode);
+        std::string reply;
         StreamState state{};
+        std::string prompt;
+        if (use_chat) {
+            prompt = conversation + "<|im_start|>user\n" + line + "<|im_end|>\n<|im_start|>assistant\n";
+            state.capture = &reply;
+        } else {
+            prompt = line;
+        }
         const auto g0 = std::chrono::steady_clock::now();
         st = eng_generate(session, prompt.c_str(), on_token, &state);
         const auto g1 = std::chrono::steady_clock::now();
         std::putchar('\n');
         if (st != ENG_OK) {
-            std::fprintf(stderr, "Error: %s\n", eng_last_error());
-        } else if (show_stats) {
-            const double gen_ms = std::chrono::duration<double, std::milli>(g1 - g0).count();
-            const double tok_s = gen_ms > 0.0 ? static_cast<double>(state.chunks) / (gen_ms / 1000.0) : 0.0;
-            std::fprintf(stderr, "stats: gen=%.1f ms, tokens=%zu, speed=%.2f tok/s\n",
-                         gen_ms, state.chunks, tok_s);
+            if (st == ENG_CONTEXT_FULL) {
+                std::fprintf(stderr, "Error: context is full (%s). Run /clear to reset the conversation.\n",
+                             eng_last_error());
+            } else {
+                std::fprintf(stderr, "Error: %s\n", eng_last_error());
+            }
+        } else {
+            if (use_chat) {
+                conversation = prompt + reply + "<|im_end|>\n";
+            }
+            if (show_stats) {
+                const double gen_ms = std::chrono::duration<double, std::milli>(g1 - g0).count();
+                const double tok_s = gen_ms > 0.0 ? static_cast<double>(state.chunks) / (gen_ms / 1000.0) : 0.0;
+                std::fprintf(stderr, "stats: gen=%.1f ms, tokens=%zu, speed=%.2f tok/s\n",
+                             gen_ms, state.chunks, tok_s);
+            }
         }
     }
 
@@ -578,15 +635,25 @@ void print_help() {
         "  nex list                                 List discovered local & Ollama models\n"
         "  nex scan                                 Deep-scan HOME for .gguf files\n"
         "  nex info <model>                         Show model metadata and tensor types\n"
-        "  nex load [flags] <model>                 Load model and start interactive prompt\n"
+        "  nex load [flags] <model>                 Load model and start interactive chat\n"
         "  nex run  [flags] <model> \"<prompt>\" [n]  Generate n tokens from a prompt\n"
         "  nex help                                 Show this help message\n"
         "\n"
         "Flags:\n"
-        "  --threads N   CPU threads to use (default: 8)\n"
-        "  --draft N     Enable greedy n-gram drafting (default: 0)\n"
-        "  --stats       Show load time and tok/s stats\n"
-        "  --raw         Skip automatic chat template wrapping\n"
+        "  --threads N      CPU threads to use (default: 8)\n"
+        "  --draft N        Enable greedy n-gram drafting (default: 0)\n"
+        "  --temp F         Sampling temperature\n"
+        "  --top-k N        Top-k sampling limit\n"
+        "  --top-p F        Nucleus (top-p) sampling threshold\n"
+        "  --seed N         RNG seed\n"
+        "  --max-tokens N   Maximum tokens to generate\n"
+        "  --system \"text\"  System prompt for ChatML models\n"
+        "  --stats          Show load time and tok/s stats\n"
+        "  --raw            Skip automatic chat template wrapping\n"
+        "\n"
+        "Interactive commands (in `nex load`):\n"
+        "  /clear           Reset conversation history\n"
+        "  exit, /bye       Quit the session\n"
         "\n"
         "Environment:\n"
         "  NEX_MODELS_DIR  Extra folder to search for .gguf models");
