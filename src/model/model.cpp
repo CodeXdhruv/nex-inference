@@ -74,13 +74,19 @@ bool bind_tensor_info(const platform::MappedFile& file, const GgufFile& gguf,
         return false;
     }
 
-    if (info->dims.empty() || info->dims.size() > 2) {
+    if (info->dims.empty() || info->dims.size() > 4) {
         err = "invalid tensor rank for tensor: " + info->name;
         return false;
     }
+    for (size_t d = 2; d < info->dims.size(); ++d) {
+        if (info->dims[d] != 1) {
+            err = "unsupported non-unit higher dimension for tensor: " + info->name;
+            return false;
+        }
+    }
 
     const uint64_t cols = info->dims[0];
-    const uint64_t rows = (info->dims.size() == 2) ? info->dims[1] : 1;
+    const uint64_t rows = (info->dims.size() >= 2) ? info->dims[1] : 1;
     if (cols == 0 || rows == 0) {
         err = "zero dimension for tensor: " + info->name;
         return false;
