@@ -132,18 +132,31 @@ int main(int argc, char **argv) {
 }
 ```
 
+## Backends
+
+- **ARM64 NEON (`src/backend/neon/`):** 8-bit quantized activations + `vdotq_s32` dotprod, 4-row tiled `Q4_K`/`Q6_K`, hardware FP16 attention.
+- **x86_64 AVX2 (`src/backend/avx2/`):** auto-enabled per file with `-mavx2 -mfma -mf16c` (runtime `__builtin_cpu_supports("avx2")` fallback), 8-bit activations via `_mm256_maddubs_epi16`, 4-row tiled `Q8_0`/`Q4_0`/`Q4_K`/`Q6_K`, and F16C attention.
+- **Apple Metal (`src/backend/metal/`, optional):** persistent cached `MTLBuffer` weights with `F32`, `Q8_0`, `Q4_0`, `Q4_K`, `Q6_K`, `rms_norm`, and `silu_mul` shaders (enable with `-DENG_ENABLE_METAL=ON`).
+- **Scalar (`src/backend/scalar/`):** portable C++17 fallback covering all 7 weight formats.
+
+## Mobile Bindings
+
+- **Android (Kotlin + JNI):** [`bindings/kotlin/NexEngine.kt`](bindings/kotlin/NexEngine.kt) and [`bindings/kotlin/eng_jni.cpp`](bindings/kotlin/eng_jni.cpp).
+- **iOS / macOS (Swift):** [`bindings/swift/NexEngine.swift`](bindings/swift/NexEngine.swift) and [`bindings/swift/Package.swift`](bindings/swift/Package.swift).
+
 ## Layout
 
 - `include/` — public C API header (`engine.h`).
 - `src/` — engine implementation:
-  - `api/` — C API wrapper.
-  - `backend/` — scalar and NEON compute kernels.
-  - `model/` — GGUF parser, tokenizer, and model loader.
-  - `platform/` — POSIX file mapping and platform helpers.
-  - `runtime/` — KV cache, prefix cache, sampler, drafter, thread pool, and session loop.
-- `tools/` — CLI executables (`nex`, `inspect`, and `eng_cli`).
-- `tests/` — unit tests run via CTest.
-- [`docs/`](docs/) — architecture and design documentation.
+  - `api/` — exception-safe C API wrapper.
+  - `backend/` — `scalar`, `neon`, `avx2`, and optional `metal` compute kernels.
+  - `model/` — GGUF parser, BPE + SentencePiece tokenizer, and Llama/Qwen2.5/Gemma loader.
+  - `platform/` — POSIX file mapping (`mmap`), timer, and CPU count.
+  - `runtime/` — `F16`/`Q8` KV cache, RAM + disk prefix cache, JSON grammar, sampler, drafter, spin-wait thread pool, and session loop.
+- `bindings/` — Swift and Kotlin/JNI wrappers.
+- `tools/` — CLI executables (`nex`, `nex_server`, `inspect`, and `eng_cli`).
+- `tests/` — unit tests run via CTest (`5/5` passing, ASan/UBSan clean).
+- [`docs/`](docs/) — architecture, product scope, and roadmap docs.
 
 ## License
 
