@@ -346,40 +346,70 @@ std::vector<uint32_t> Tokenizer::encode(const std::string& text, bool add_bos) c
     }
 
     const ByteTables& tables = get_byte_tables();
-    const std::vector<std::string> pieces = pre_tokenize(text);
     std::vector<uint32_t> piece_ids;
 
-    for (const auto& piece : pieces) {
-        std::vector<std::string> gpt2_syms;
-        gpt2_syms.reserve(piece.size());
-        for (char ch : piece) {
-            gpt2_syms.push_back(tables.byte_to_utf8[static_cast<uint8_t>(ch)]);
+    auto encode_segment = [&](const std::string& segment) {
+        if (segment.empty()) {
+            return;
         }
-
-        const std::vector<std::string> merged_gpt2 = bpe_merge(std::move(gpt2_syms), merge_rank_);
-        if (map_all_tokens(merged_gpt2, token_to_id_, piece_ids)) {
-            ids.insert(ids.end(), piece_ids.begin(), piece_ids.end());
-            continue;
-        }
-
-        // Graceful fallback for plain UTF-8 vocabs (e.g., simple unit tests).
-        const auto direct_it = token_to_id_.find(piece);
-        if (direct_it != token_to_id_.end()) {
-            ids.push_back(direct_it->second);
-            continue;
-        }
-
-        std::vector<std::string> raw_syms;
-        raw_syms.reserve(piece.size());
-        for (char ch : piece) {
-            raw_syms.emplace_back(1, ch);
-        }
-        const std::vector<std::string> merged_raw = bpe_merge(std::move(raw_syms), merge_rank_);
-        for (const auto& sym : merged_raw) {
-            const auto it = token_to_id_.find(sym);
-            if (it != token_to_id_.end()) {
-                ids.push_back(it->second);
+        const std::vector<std::string> pieces = pre_tokenize(segment);
+        for (const auto& piece : pieces) {
+            std::vector<std::string> gpt2_syms;
+            gpt2_syms.reserve(piece.size());
+            for (char ch : piece) {
+                gpt2_syms.push_back(tables.byte_to_utf8[static_cast<uint8_t>(ch)]);
             }
+
+            const std::vector<std::string> merged_gpt2 = bpe_merge(std::move(gpt2_syms), merge_rank_);
+            if (map_all_tokens(merged_gpt2, token_to_id_, piece_ids)) {
+                ids.insert(ids.end(), piece_ids.begin(), piece_ids.end());
+                continue;
+            }
+
+            // Graceful fallback for plain UTF-8 vocabs (e.g., simple unit tests).
+            const auto direct_it = token_to_id_.find(piece);
+            if (direct_it != token_to_id_.end()) {
+                ids.push_back(direct_it->second);
+                continue;
+            }
+
+            std::vector<std::string> raw_syms;
+            raw_syms.reserve(piece.size());
+            for (char ch : piece) {
+                raw_syms.emplace_back(1, ch);
+            }
+            const std::vector<std::string> merged_raw = bpe_merge(std::move(raw_syms), merge_rank_);
+            for (const auto& sym : merged_raw) {
+                const auto it = token_to_id_.find(sym);
+                if (it != token_to_id_.end()) {
+                    ids.push_back(it->second);
+                }
+            }
+        }
+    };
+
+    // Match special tokens like <|im_start|>, <|im_end|>, <|endoftext|> directly.
+    size_t cursor = 0;
+    while (cursor < text.size()) {
+        const size_t open = text.find("<|", cursor);
+        if (open == std::string::npos) {
+            encode_segment(text.substr(cursor));
+            break;
+        }
+        const size_t close = text.find("|>", open + 2);
+        if (close == std::string::npos) {
+            encode_segment(text.substr(cursor));
+            break;
+        }
+        const std::string candidate = text.substr(open, (close + 2) - open);
+        const auto sp_it = token_to_id_.find(candidate);
+        if (sp_it != token_to_id_.end()) {
+            encode_segment(text.substr(cursor, open - cursor));
+            ids.push_back(sp_it->second);
+            cursor = close + 2;
+        } else {
+            encode_segment(text.substr(cursor, (open + 2) - cursor));
+            cursor = open + 2;
         }
     }
 

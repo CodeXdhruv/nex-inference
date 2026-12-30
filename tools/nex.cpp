@@ -381,10 +381,12 @@ int cmd_info(const std::string& query) {
 }
 
 int parse_common_flags(int argc, char** argv, int start_idx, eng_params& params,
-                       bool& show_stats, std::vector<std::string>& positional) {
+                       bool& show_stats, bool& raw_mode, std::vector<std::string>& positional) {
     for (int i = start_idx; i < argc; ++i) {
         if (std::strcmp(argv[i], "--stats") == 0) {
             show_stats = true;
+        } else if (std::strcmp(argv[i], "--raw") == 0) {
+            raw_mode = true;
         } else if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
             params.n_threads = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--draft") == 0 && i + 1 < argc) {
@@ -396,15 +398,45 @@ int parse_common_flags(int argc, char** argv, int start_idx, eng_params& params,
     return 0;
 }
 
+bool uses_chatml(const fs::path& path) {
+    eng::platform::MappedFile file;
+    std::string err;
+    if (!eng::platform::map_file_readonly(path.c_str(), file, err)) {
+        return false;
+    }
+    eng::GgufFile gguf;
+    if (!eng::parse_gguf(file.data, file.size, gguf, err)) {
+        return false;
+    }
+    std::string tmpl;
+    if (const auto* v = gguf.get_kv("tokenizer.chat_template")) {
+        if (v->as_str(tmpl)) {
+            return tmpl.find("<|im_start|>") != std::string::npos;
+        }
+    }
+    return false;
+}
+
+std::string format_prompt(const std::string& prompt, bool use_chatml, bool raw_mode) {
+    if (raw_mode || !use_chatml) {
+        return prompt;
+    }
+    if (prompt.find("<|im_start|>") != std::string::npos) {
+        return prompt;
+    }
+    return "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
+}
+
 int cmd_run(int argc, char** argv, int start_idx) {
     eng_params params = eng_default_params();
     params.n_threads = 8;
     bool show_stats = false;
+    bool raw_mode = false;
     std::vector<std::string> pos;
-    parse_common_flags(argc, argv, start_idx, params, show_stats, pos);
+    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, pos);
 
     if (pos.size() < 2) {
-        std::fprintf(stderr, "Usage: nex run [--threads N] [--draft N] [--stats] <model> \"<prompt>\" [max_tokens]\n");
+        std::fprintf(stderr, "Usage: nex run [--threads N] [--draft N] [--stats] [--raw] <model> \"<prompt>\" [max_tokens]\n");
         return 1;
     }
     if (pos.size() >= 3) {
@@ -418,6 +450,9 @@ int cmd_run(int argc, char** argv, int start_idx) {
                      pos[0].c_str());
         return 1;
     }
+
+    const bool chatml = uses_chatml(path);
+    const std::string prompt = format_prompt(pos[1], chatml, raw_mode);
 
     const auto t0 = std::chrono::steady_clock::now();
     eng_model* model = nullptr;
@@ -438,7 +473,7 @@ int cmd_run(int argc, char** argv, int start_idx) {
 
     StreamState state{};
     const auto g0 = std::chrono::steady_clock::now();
-    st = eng_generate(session, pos[1].c_str(), on_token, &state);
+    st = eng_generate(session, prompt.c_str(), on_token, &state);
     const auto g1 = std::chrono::steady_clock::now();
     std::putchar('\n');
 
@@ -461,11 +496,12 @@ int cmd_load(int argc, char** argv, int start_idx) {
     eng_params params = eng_default_params();
     params.n_threads = 8;
     bool show_stats = false;
+    bool raw_mode = false;
     std::vector<std::string> pos;
-    parse_common_flags(argc, argv, start_idx, params, show_stats, pos);
+    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, pos);
 
     if (pos.empty()) {
-        std::fprintf(stderr, "Usage: nex load [--threads N] [--draft N] [--stats] <model>\n");
+        std::fprintf(stderr, "Usage: nex load [--threads N] [--draft N] [--stats] [--raw] <model>\n");
         return 1;
     }
 
@@ -476,6 +512,8 @@ int cmd_load(int argc, char** argv, int start_idx) {
                      pos[0].c_str());
         return 1;
     }
+
+    const bool chatml = uses_chatml(path);
 
     const auto t0 = std::chrono::steady_clock::now();
     eng_model* model = nullptr;
@@ -495,8 +533,8 @@ int cmd_load(int argc, char** argv, int start_idx) {
     }
 
     const double load_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    std::printf("Loaded %s in %.1f ms (threads=%u). Type a prompt, or 'exit' to quit.\n",
-                name.c_str(), load_ms, params.n_threads);
+    std::printf("Loaded %s in %.1f ms (threads=%u, chat=%s). Type a prompt, or 'exit' to quit.\n",
+                name.c_str(), load_ms, params.n_threads, (chatml && !raw_mode) ? "on" : "raw");
 
     std::string line;
     while (true) {
@@ -511,9 +549,10 @@ int cmd_load(int argc, char** argv, int start_idx) {
         if (line.empty()) {
             continue;
         }
+        const std::string prompt = format_prompt(line, chatml, raw_mode);
         StreamState state{};
         const auto g0 = std::chrono::steady_clock::now();
-        st = eng_generate(session, line.c_str(), on_token, &state);
+        st = eng_generate(session, prompt.c_str(), on_token, &state);
         const auto g1 = std::chrono::steady_clock::now();
         std::putchar('\n');
         if (st != ENG_OK) {
@@ -547,6 +586,7 @@ void print_help() {
         "  --threads N   CPU threads to use (default: 8)\n"
         "  --draft N     Enable greedy n-gram drafting (default: 0)\n"
         "  --stats       Show load time and tok/s stats\n"
+        "  --raw         Skip automatic chat template wrapping\n"
         "\n"
         "Environment:\n"
         "  NEX_MODELS_DIR  Extra folder to search for .gguf models");
