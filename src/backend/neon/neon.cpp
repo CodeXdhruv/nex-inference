@@ -247,13 +247,20 @@ inline float dot_q4_k_q8_block(const Q4KBlock& blk, const Q8Act* x, uint8x16_t m
 inline float dot_q6_k_q8_block(const Q6KBlock& blk, const Q8Act* x,
                                uint8x16_t mask0f, uint8x16_t mask03, int8x16_t offset32) {
     const float d = f16_to_f32_fast(blk.d);
-    float sum = 0.0f;
+    float sum0 = 0.0f;
+    float sum1 = 0.0f;
+    float sum2 = 0.0f;
+    float sum3 = 0.0f;
 
     for (int n = 0; n < 2; ++n) {
         const uint8_t* ql = blk.ql + n * 64;
         const uint8_t* qh = blk.qh + n * 32;
         const int8_t* sc = blk.scales + n * 8;
         const Q8Act* xb = x + n * 4;
+        const float dx0 = d * xb[0].scale;
+        const float dx1 = d * xb[1].scale;
+        const float dx2 = d * xb[2].scale;
+        const float dx3 = d * xb[3].scale;
 
         for (int is = 0; is < 2; ++is) {
             const int off = is * 16;
@@ -278,18 +285,18 @@ inline float dot_q6_k_q8_block(const Q6KBlock& blk, const Q8Act* x,
                                              vshlq_n_u8(vandq_u8(vshrq_n_u8(qhv, 6), mask03), 4))),
                 offset32);
 
-            sum += (d * static_cast<float>(sc[is + 0]) * xb[0].scale)
-                 * static_cast<float>(dot_s8_s8_16(q1, vld1q_s8(xb[0].qs + off)));
-            sum += (d * static_cast<float>(sc[is + 2]) * xb[1].scale)
-                 * static_cast<float>(dot_s8_s8_16(q2, vld1q_s8(xb[1].qs + off)));
-            sum += (d * static_cast<float>(sc[is + 4]) * xb[2].scale)
-                 * static_cast<float>(dot_s8_s8_16(q3, vld1q_s8(xb[2].qs + off)));
-            sum += (d * static_cast<float>(sc[is + 6]) * xb[3].scale)
-                 * static_cast<float>(dot_s8_s8_16(q4, vld1q_s8(xb[3].qs + off)));
+            sum0 += (dx0 * static_cast<float>(sc[is + 0]))
+                  * static_cast<float>(dot_s8_s8_16(q1, vld1q_s8(xb[0].qs + off)));
+            sum1 += (dx1 * static_cast<float>(sc[is + 2]))
+                  * static_cast<float>(dot_s8_s8_16(q2, vld1q_s8(xb[1].qs + off)));
+            sum2 += (dx2 * static_cast<float>(sc[is + 4]))
+                  * static_cast<float>(dot_s8_s8_16(q3, vld1q_s8(xb[2].qs + off)));
+            sum3 += (dx3 * static_cast<float>(sc[is + 6]))
+                  * static_cast<float>(dot_s8_s8_16(q4, vld1q_s8(xb[3].qs + off)));
         }
     }
 
-    return sum;
+    return (sum0 + sum1) + (sum2 + sum3);
 }
 
 void neon_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int row1) {
@@ -360,7 +367,21 @@ void neon_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
     } else if (w->type == TensorType::Q4_K) {
         const uint64_t n_super = w->cols / 256;
         const uint8x16_t mask0f = vdupq_n_u8(0x0Fu);
-        for (int r = row0; r < row1; ++r) {
+        int r = row0;
+        for (; r + 2 <= row1; r += 2) {
+            const Q4KBlock* b0 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r) * row_bytes);
+            const Q4KBlock* b1 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
+            float s0 = 0.0f;
+            float s1 = 0.0f;
+            for (uint64_t b = 0; b < n_super; ++b) {
+                const Q8Act* xb = x + b * 8;
+                s0 += dot_q4_k_q8_block(b0[b], xb, mask0f);
+                s1 += dot_q4_k_q8_block(b1[b], xb, mask0f);
+            }
+            out[r] = s0;
+            out[r + 1] = s1;
+        }
+        for (; r < row1; ++r) {
             const Q4KBlock* blocks = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r) * row_bytes);
             float sum = 0.0f;
             for (uint64_t b = 0; b < n_super; ++b) {
@@ -373,7 +394,21 @@ void neon_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
         const uint8x16_t mask0f = vdupq_n_u8(0x0Fu);
         const uint8x16_t mask03 = vdupq_n_u8(0x03u);
         const int8x16_t offset32 = vdupq_n_s8(32);
-        for (int r = row0; r < row1; ++r) {
+        int r = row0;
+        for (; r + 2 <= row1; r += 2) {
+            const Q6KBlock* b0 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r) * row_bytes);
+            const Q6KBlock* b1 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
+            float s0 = 0.0f;
+            float s1 = 0.0f;
+            for (uint64_t b = 0; b < n_super; ++b) {
+                const Q8Act* xb = x + b * 8;
+                s0 += dot_q6_k_q8_block(b0[b], xb, mask0f, mask03, offset32);
+                s1 += dot_q6_k_q8_block(b1[b], xb, mask0f, mask03, offset32);
+            }
+            out[r] = s0;
+            out[r + 1] = s1;
+        }
+        for (; r < row1; ++r) {
             const Q6KBlock* blocks = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r) * row_bytes);
             float sum = 0.0f;
             for (uint64_t b = 0; b < n_super; ++b) {

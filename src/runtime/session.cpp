@@ -526,7 +526,7 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
     ops->rms_norm(x.data(), static_cast<const float*>(model->output_norm.data),
                   cfg.rms_eps, xb.data(), n_embd);
     matmul_q8_par(&model->output, xb.data(), false, logits.data());
-    if (cfg.final_logit_softcap > 0.0f) {
+    if (cfg.final_logit_softcap > 0.0f && params.temperature > 0.0f) {
         const float cap = cfg.final_logit_softcap;
         const float inv_cap = 1.0f / cap;
         for (uint32_t i = 0; i < cfg.vocab_size; ++i) {
@@ -793,7 +793,7 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
     ops->rms_norm(x_last, static_cast<const float*>(model->output_norm.data),
                   cfg.rms_eps, xb.data(), n_embd);
     matmul_q8_par(&model->output, xb.data(), logits.data());
-    if (cfg.final_logit_softcap > 0.0f) {
+    if (cfg.final_logit_softcap > 0.0f && params.temperature > 0.0f) {
         const float cap = cfg.final_logit_softcap;
         const float inv_cap = 1.0f / cap;
         for (uint32_t i = 0; i < cfg.vocab_size; ++i) {
