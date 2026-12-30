@@ -1,19 +1,23 @@
 #include "runtime/thread_pool.h"
 
-#include <algorithm>
+#if defined(__aarch64__) || defined(__arm__)
+#define ENG_CPU_PAUSE() asm volatile("yield" ::: "memory")
+#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
+#define ENG_CPU_PAUSE() asm volatile("pause" ::: "memory")
+#else
+#define ENG_CPU_PAUSE() std::this_thread::yield()
+#endif
 
 namespace eng {
 
 ThreadPool::ThreadPool(uint32_t n_threads)
-    : n_threads_(n_threads <= 1 ? 1 : n_threads) {
+    : n_threads_(n_threads == 0 ? 1 : n_threads) {
     if (n_threads_ <= 1) {
         return;
     }
-
-    const uint32_t n_workers = n_threads_ - 1;
-    workers_.reserve(n_workers);
-    for (uint32_t i = 0; i < n_workers; ++i) {
-        workers_.emplace_back([this]() { worker_loop(); });
+    workers_.reserve(n_threads_ - 1);
+    for (uint32_t i = 1; i < n_threads_; ++i) {
+        workers_.emplace_back([this, i]() { worker_loop(i); });
     }
 }
 
@@ -21,17 +25,44 @@ ThreadPool::~ThreadPool() {
     if (workers_.empty()) {
         return;
     }
-
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        stopping_ = true;
-    }
-    cv_work_.notify_all();
-
-    for (std::thread& w : workers_) {
+    stopping_.store(true, std::memory_order_release);
+    generation_.fetch_add(1, std::memory_order_release);
+    for (auto& w : workers_) {
         if (w.joinable()) {
             w.join();
         }
+    }
+}
+
+void ThreadPool::worker_loop(uint32_t worker_idx) {
+    uint64_t local_gen = 0;
+    while (true) {
+        uint32_t spins = 0;
+        while (generation_.load(std::memory_order_acquire) == local_gen) {
+            if (++spins < 10000) {
+                ENG_CPU_PAUSE();
+            } else {
+                std::this_thread::yield();
+            }
+        }
+        local_gen = generation_.load(std::memory_order_acquire);
+        if (stopping_.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        const int total = total_;
+        const int n = static_cast<int>(n_threads_);
+        const int base = total / n;
+        const int rem = total % n;
+        const int idx = static_cast<int>(worker_idx);
+        const int begin = idx * base + (idx < rem ? idx : rem);
+        const int end = begin + base + (idx < rem ? 1 : 0);
+
+        if (begin < end && current_fn_ != nullptr) {
+            (*current_fn_)(begin, end);
+        }
+
+        workers_done_.fetch_add(1, std::memory_order_release);
     }
 }
 
@@ -39,88 +70,35 @@ void ThreadPool::parallel_for(int total, const std::function<void(int, int)>& fn
     if (total <= 0) {
         return;
     }
-
-    if (n_threads_ <= 1 || workers_.empty()) {
+    if (n_threads_ <= 1 || total == 1) {
         fn(0, total);
         return;
     }
 
-    const int n_workers = static_cast<int>(workers_.size());
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        total_ = total;
-        current_fn_ = &fn;
-        workers_done_ = 0;
-        ++generation_;
-    }
-    cv_work_.notify_all();
+    total_ = total;
+    current_fn_ = &fn;
+    workers_done_.store(0, std::memory_order_relaxed);
+    generation_.fetch_add(1, std::memory_order_release);
 
-    // Calling thread executes chunk 0 so all n_threads cores participate.
-    const int n_threads = static_cast<int>(n_threads_);
-    const int base = total / n_threads;
-    const int rem = total % n_threads;
+    // Calling thread runs chunk 0.
+    const int n = static_cast<int>(n_threads_);
+    const int base = total / n;
+    const int rem = total % n;
     const int end0 = base + (rem > 0 ? 1 : 0);
     if (end0 > 0) {
         fn(0, end0);
     }
 
-    std::unique_lock<std::mutex> lock(mu_);
-    cv_done_.wait(lock, [this, n_workers]() { return workers_done_ == n_workers; });
-    current_fn_ = nullptr;
-}
-
-void ThreadPool::worker_loop() {
-    uint64_t seen_gen = 0;
-    bool id_resolved = false;
-    int chunk_idx = 0;
-
-    for (;;) {
-        const std::function<void(int, int)>* fn = nullptr;
-        int total = 0;
-
-        {
-            std::unique_lock<std::mutex> lock(mu_);
-            cv_work_.wait(lock, [this, seen_gen]() {
-                return stopping_ || generation_ != seen_gen;
-            });
-            if (stopping_) {
-                return;
-            }
-            seen_gen = generation_;
-            fn = current_fn_;
-            total = total_;
-        }
-
-        if (!id_resolved) {
-            const std::thread::id self = std::this_thread::get_id();
-            for (size_t i = 0; i < workers_.size(); ++i) {
-                if (workers_[i].get_id() == self) {
-                    chunk_idx = static_cast<int>(i) + 1;
-                    id_resolved = true;
-                    break;
-                }
-            }
-        }
-
-        if (id_resolved && fn != nullptr) {
-            const int n_threads = static_cast<int>(n_threads_);
-            const int base = total / n_threads;
-            const int rem = total % n_threads;
-            const int begin = chunk_idx * base + std::min(chunk_idx, rem);
-            const int end = begin + base + (chunk_idx < rem ? 1 : 0);
-            if (begin < end) {
-                (*fn)(begin, end);
-            }
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            ++workers_done_;
-            if (workers_done_ == static_cast<int>(workers_.size())) {
-                cv_done_.notify_one();
-            }
+    const uint32_t expected = n_threads_ - 1;
+    uint32_t spins = 0;
+    while (workers_done_.load(std::memory_order_acquire) < expected) {
+        if (++spins < 10000) {
+            ENG_CPU_PAUSE();
+        } else {
+            std::this_thread::yield();
         }
     }
+    current_fn_ = nullptr;
 }
 
 } // namespace eng

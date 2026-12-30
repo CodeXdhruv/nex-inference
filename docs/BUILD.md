@@ -119,6 +119,10 @@ Method:
 | 2026-12-30 | M4+ | Apple M5 (`eng_cli` dotprod) | SmolLM2-135M Q8_0 | 4 | — | 110.13 tok/s (621 ms wall) | — |
 | 2026-12-30 | M4+ | Apple M5 (`eng_cli` dotprod) | Qwen2.5-0.5B Q8_0 | 4 | — | 43.53 tok/s (1575 ms wall) | — |
 | 2026-12-30 | M4+ | Apple M5 (`eng_cli` dotprod) | Qwen2.5-0.5B Q8_0 | 8 | — | 48.91 tok/s (1404 ms wall) | — |
+| 2026-12-30 | M4++ | Apple M5 (`eng_cli` spin+fused) | SmolLM2-135M Q8_0 | 8 | — | 143.78 tok/s (477 ms wall) | — |
+| 2026-12-30 | ref | Apple M5 (`llama.cpp` CPU) | SmolLM2-135M Q8_0 | auto | — | ~116 tok/s (552 ms wall) | — |
+| 2026-12-30 | M4++ | Apple M5 (`eng_cli` spin+fused) | Qwen2.5-0.5B Q4_K_M | 8 | — | 52.40 tok/s (1222 ms gen) | — |
+| 2026-12-30 | ref | Apple M5 (`llama.cpp` CPU) | Qwen2.5-0.5B Q4_K_M | auto | — | ~47 tok/s (1373 ms wall) | — |
 
 ### Merge gate
 Tests pass, sanitizers clean, no unexplained slowdown over 5%.

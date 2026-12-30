@@ -19,7 +19,7 @@ One small library with one C API that loads a model and generates text on common
 | F1 | Load GGUF v3 | Bad files return an error, never crash |
 | F2 | Byte-level BPE tokenizer | Token IDs match llama.cpp on the test set |
 | F3 | Llama-style and Qwen2.5 text models | Passes BUILD.md correctness |
-| F4 | F32, Q4_0, Q8_0 weights (F32 for debugging) | Same |
+| F4 | F32, Q4_0, Q4_1, Q8_0, Q4_K, Q6_K weights (F32 for debugging) | Same |
 | F5 | Greedy, temperature, top-k, top-p, fixed seed | Same seed, build, device and threads give same output |
 | F6 | Streaming and cancel | Cancel takes effect before the next token |
 | F7 | ARM NEON and x86 AVX2, with scalar fallback | Runs on a CPU without the extensions |
@@ -31,10 +31,10 @@ One small library with one C API that loads a model and generates text on common
 SLM (small language model) describes size, not architecture. The engine runs a small model if all of these are true:
 - Architecture is Llama-style or Qwen2.5 (`general.architecture` is `llama` or `qwen2`)
 - Tokenizer is byte-level BPE, with its pre-tokenizer implemented
-- Weights are F32, Q4_0 or Q8_0
+- Weights are F32, Q4_0, Q4_1, Q8_0, Q4_K, or Q6_K (including Q4_K_M files)
 - It fits in the device's memory
 
-Examples: SmolLM2 (135M, 360M, 1.7B), Qwen2.5 (0.5B, 1.5B), Llama 3.2 (1B, 3B).
+Examples: SmolLM2 (135M, 360M, 1.7B), Qwen2.5 (0.5B, 1.5B, 3B, 7B, 14B), Llama 3.2 (1B, 3B), Llama 3.1 (8B).
 Not in v1: Gemma, Phi, Qwen3, LFM2, and SentencePiece models such as TinyLlama.
 Adding a family after v1: graph, tokenizer support, tensor names, then correctness tests.
 
@@ -100,7 +100,7 @@ Read this at the start of each session. AI coding assistants must read it too.
 | 2 | GGUF only | Existing models, no converter to build | A needed model has no GGUF |
 | 3 | CPU before GPU | Widest reach, simpler to verify | v1 is released |
 | 4 | Llama-style and Qwen2.5 only | Keeps code small | v1 is released |
-| 5 | Q4_0 and Q8_0 | Simple layouts | Quality tests show a need |
+| 5 | Q4_0, Q4_1, Q8_0, Q4_K, Q6_K | Unlocks medium models (3B-14B) and Q4_K_M GGUF files | Quality tests show a need |
 | 6 | Governor and grammar after v1 | Focus is speed and portability | v1 is released |
 | 7 | llama.cpp is the reference | Mature, inspectable | Never for v1 |
 

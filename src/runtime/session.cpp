@@ -10,6 +10,16 @@ namespace eng {
 
 namespace {
 
+inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
+    if (j < 4) {
+        d = q[j] & 63;
+        m = q[j + 4] & 63;
+    } else {
+        d = static_cast<uint8_t>((q[j + 4] & 0x0Fu) | ((q[j - 4] >> 6) << 4));
+        m = static_cast<uint8_t>((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
+    }
+}
+
 void embed_token(const Tensor& embd, uint32_t token, float* out) {
     const size_t row_bytes = tensor_row_bytes(embd.type, embd.cols);
     const uint8_t* row = static_cast<const uint8_t*>(embd.data) + static_cast<size_t>(token) * row_bytes;
@@ -41,6 +51,96 @@ void embed_token(const Tensor& embd, uint32_t token, float* out) {
                 const uint8_t byte = blocks[b].qs[j];
                 dst[j] = d * static_cast<float>(static_cast<int>(byte & 0x0F) - 8);
                 dst[j + 16] = d * static_cast<float>(static_cast<int>(byte >> 4) - 8);
+            }
+        }
+        break;
+    }
+    case TensorType::Q4_1: {
+        const auto* blocks = reinterpret_cast<const Q4_1Block*>(row);
+        const uint64_t n_blocks = cols / 32;
+        for (uint64_t b = 0; b < n_blocks; ++b) {
+            const float d = f16_to_f32(blocks[b].scale);
+            const float m = f16_to_f32(blocks[b].min);
+            float* dst = out + b * 32;
+            for (int j = 0; j < 16; ++j) {
+                const uint8_t byte = blocks[b].qs[j];
+                dst[j] = d * static_cast<float>(byte & 0x0Fu) + m;
+                dst[j + 16] = d * static_cast<float>(byte >> 4) + m;
+            }
+        }
+        break;
+    }
+    case TensorType::Q5_0: {
+        const auto* blocks = reinterpret_cast<const Q5_0Block*>(row);
+        const uint64_t n_blocks = cols / 32;
+        for (uint64_t b = 0; b < n_blocks; ++b) {
+            const float d = f16_to_f32(blocks[b].scale);
+            uint32_t qh = 0;
+            std::memcpy(&qh, blocks[b].qh, sizeof(qh));
+            float* dst = out + b * 32;
+            for (int j = 0; j < 16; ++j) {
+                const uint8_t byte = blocks[b].qs[j];
+                const uint8_t xh0 = static_cast<uint8_t>(((qh >> j) << 4) & 0x10u);
+                const uint8_t xh1 = static_cast<uint8_t>((qh >> (j + 12)) & 0x10u);
+                dst[j] = d * static_cast<float>(static_cast<int>((byte & 0x0Fu) | xh0) - 16);
+                dst[j + 16] = d * static_cast<float>(static_cast<int>((byte >> 4) | xh1) - 16);
+            }
+        }
+        break;
+    }
+    case TensorType::Q4_K: {
+        const auto* blocks = reinterpret_cast<const Q4KBlock*>(row);
+        const uint64_t n_blocks = cols / 256;
+        for (uint64_t b = 0; b < n_blocks; ++b) {
+            const Q4KBlock& blk = blocks[b];
+            const float d = f16_to_f32(blk.d);
+            const float dmin = f16_to_f32(blk.dmin);
+            float* dst = out + b * 256;
+            for (int is = 0; is < 8; is += 2) {
+                uint8_t sc = 0;
+                uint8_t m = 0;
+                get_scale_min_k4(is, blk.scales, sc, m);
+                const float d1 = d * static_cast<float>(sc);
+                const float min1 = dmin * static_cast<float>(m);
+                get_scale_min_k4(is + 1, blk.scales, sc, m);
+                const float d2 = d * static_cast<float>(sc);
+                const float min2 = dmin * static_cast<float>(m);
+                const uint8_t* q = blk.qs + is * 16;
+                float* y = dst + is * 32;
+                for (int l = 0; l < 32; ++l) {
+                    y[l] = d1 * static_cast<float>(q[l] & 0x0Fu) - min1;
+                    y[l + 32] = d2 * static_cast<float>(q[l] >> 4) - min2;
+                }
+            }
+        }
+        break;
+    }
+    case TensorType::Q6_K: {
+        const auto* blocks = reinterpret_cast<const Q6KBlock*>(row);
+        const uint64_t n_blocks = cols / 256;
+        for (uint64_t b = 0; b < n_blocks; ++b) {
+            const Q6KBlock& blk = blocks[b];
+            const float d = f16_to_f32(blk.d);
+            const uint8_t* ql = blk.ql;
+            const uint8_t* qh = blk.qh;
+            const int8_t* sc = blk.scales;
+            float* dst = out + b * 256;
+            for (int n = 0; n < 256; n += 128) {
+                float* y = dst + n;
+                for (int l = 0; l < 32; ++l) {
+                    const int is = l / 16;
+                    const int q1 = static_cast<int>((ql[l + 0] & 0x0Fu) | (((qh[l] >> 0) & 3u) << 4)) - 32;
+                    const int q2 = static_cast<int>((ql[l + 32] & 0x0Fu) | (((qh[l] >> 2) & 3u) << 4)) - 32;
+                    const int q3 = static_cast<int>((ql[l + 0] >> 4) | (((qh[l] >> 4) & 3u) << 4)) - 32;
+                    const int q4 = static_cast<int>((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3u) << 4)) - 32;
+                    y[l + 0] = d * static_cast<float>(sc[is + 0]) * static_cast<float>(q1);
+                    y[l + 32] = d * static_cast<float>(sc[is + 2]) * static_cast<float>(q2);
+                    y[l + 64] = d * static_cast<float>(sc[is + 4]) * static_cast<float>(q3);
+                    y[l + 96] = d * static_cast<float>(sc[is + 6]) * static_cast<float>(q4);
+                }
+                ql += 64;
+                qh += 32;
+                sc += 8;
             }
         }
         break;
@@ -104,7 +204,8 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
     }
 
     const ModelConfig& cfg = m->cfg;
-    const uint32_t n_ctx = (p.n_ctx == 0) ? cfg.max_ctx : std::min(p.n_ctx, cfg.max_ctx);
+    const uint32_t default_ctx = std::min<uint32_t>(cfg.max_ctx, 4096);
+    const uint32_t n_ctx = (p.n_ctx == 0) ? default_ctx : std::min(p.n_ctx, cfg.max_ctx);
     if (n_ctx == 0 || cfg.n_layers == 0 || cfg.n_heads == 0 || cfg.n_kv_heads == 0 ||
         cfg.head_dim == 0 || cfg.n_embd == 0 || cfg.n_ff == 0 || cfg.vocab_size == 0) {
         err = "invalid model or context dimensions";
@@ -202,6 +303,19 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
         }
     };
 
+    const bool can_q8_embd = has_q8_mm && (cfg.n_embd % 32 == 0);
+
+    auto run_range = [&](const Tensor* w, bool use_q8, float* out, int r0, int r1) {
+        if (r0 >= r1) {
+            return;
+        }
+        if (use_q8) {
+            ops->matmul_q8(w, x_q8.data(), out, r0, r1);
+        } else {
+            ops->matmul(w, xb.data(), out, r0, r1);
+        }
+    };
+
     embed_token(model->token_embd, token, x.data());
 
     for (uint32_t l = 0; l < cfg.n_layers; ++l) {
@@ -211,16 +325,29 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
         ops->rms_norm(x.data(), static_cast<const float*>(layer.attn_norm.data),
                       cfg.rms_eps, xb.data(), n_embd);
 
-        // 2. Q, K, V projections (share one Q8 activation quantization).
-        if (has_q8_mm && (cfg.n_embd % 32 == 0)) {
-            ops->quantize_q8(xb.data(), x_q8.data(), cfg.n_embd);
-            matmul_q8_par(&layer.wq, xb.data(), true, q.data());
-            matmul_q8_par(&layer.wk, xb.data(), true, k.data());
-            matmul_q8_par(&layer.wv, xb.data(), true, v.data());
-        } else {
-            matmul_par(&layer.wq, xb.data(), q.data());
-            matmul_par(&layer.wk, xb.data(), k.data());
-            matmul_par(&layer.wv, xb.data(), v.data());
+        // 2. Q, K, V projections (share one Q8 activation quantization and one barrier).
+        {
+            const bool q_q8 = can_q8_embd && layer.wq.type != TensorType::F32;
+            const bool k_q8 = can_q8_embd && layer.wk.type != TensorType::F32;
+            const bool v_q8 = can_q8_embd && layer.wv.type != TensorType::F32;
+            if (q_q8 || k_q8 || v_q8) {
+                ops->quantize_q8(xb.data(), x_q8.data(), cfg.n_embd);
+            }
+            const int n_q = static_cast<int>(layer.wq.rows);
+            const int n_k = static_cast<int>(layer.wk.rows);
+            const int n_v = static_cast<int>(layer.wv.rows);
+            const int qkv_rows = n_q + n_k + n_v;
+            if (pool && pool->size() > 1 && qkv_rows >= 64) {
+                pool->parallel_for(qkv_rows, [&](int i0, int i1) {
+                    run_range(&layer.wq, q_q8, q.data(), std::max(i0, 0), std::min(i1, n_q));
+                    run_range(&layer.wk, k_q8, k.data(), std::max(i0 - n_q, 0), std::min(i1 - n_q, n_k));
+                    run_range(&layer.wv, v_q8, v.data(), std::max(i0 - n_q - n_k, 0), std::min(i1 - n_q - n_k, n_v));
+                });
+            } else {
+                run_range(&layer.wq, q_q8, q.data(), 0, n_q);
+                run_range(&layer.wk, k_q8, k.data(), 0, n_k);
+                run_range(&layer.wv, v_q8, v.data(), 0, n_v);
+            }
         }
 
         // 3. Optional Qwen2 Q, K, V biases.
@@ -260,14 +387,25 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
         ops->rms_norm(x.data(), static_cast<const float*>(layer.ffn_norm.data),
                       cfg.rms_eps, xb.data(), n_embd);
 
-        // 9. Gate and Up projections (share one Q8 activation quantization).
-        if (has_q8_mm && (cfg.n_embd % 32 == 0)) {
-            ops->quantize_q8(xb.data(), x_q8.data(), cfg.n_embd);
-            matmul_q8_par(&layer.w_gate, xb.data(), true, gate.data());
-            matmul_q8_par(&layer.w_up, xb.data(), true, up.data());
-        } else {
-            matmul_par(&layer.w_gate, xb.data(), gate.data());
-            matmul_par(&layer.w_up, xb.data(), up.data());
+        // 9. Gate and Up projections (share one Q8 activation quantization and one barrier).
+        {
+            const bool g_q8 = can_q8_embd && layer.w_gate.type != TensorType::F32;
+            const bool u_q8 = can_q8_embd && layer.w_up.type != TensorType::F32;
+            if (g_q8 || u_q8) {
+                ops->quantize_q8(xb.data(), x_q8.data(), cfg.n_embd);
+            }
+            const int n_g = static_cast<int>(layer.w_gate.rows);
+            const int n_u = static_cast<int>(layer.w_up.rows);
+            const int gu_rows = n_g + n_u;
+            if (pool && pool->size() > 1 && gu_rows >= 64) {
+                pool->parallel_for(gu_rows, [&](int i0, int i1) {
+                    run_range(&layer.w_gate, g_q8, gate.data(), std::max(i0, 0), std::min(i1, n_g));
+                    run_range(&layer.w_up, u_q8, up.data(), std::max(i0 - n_g, 0), std::min(i1 - n_g, n_u));
+                });
+            } else {
+                run_range(&layer.w_gate, g_q8, gate.data(), 0, n_g);
+                run_range(&layer.w_up, u_q8, up.data(), 0, n_u);
+            }
         }
 
         // 10. SwiGLU activation.

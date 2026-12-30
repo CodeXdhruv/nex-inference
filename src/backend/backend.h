@@ -8,7 +8,11 @@ namespace eng {
 enum class TensorType : uint32_t {
     F32 = 0,
     Q4_0 = 2,
+    Q4_1 = 3,
+    Q5_0 = 6,
     Q8_0 = 8,
+    Q4_K = 12,
+    Q6_K = 14,
 };
 
 struct Tensor {
@@ -26,6 +30,34 @@ struct Q8Block {
 struct Q4Block {
     uint16_t scale; // IEEE 754 binary16
     uint8_t qs[16]; // low nibble: j, high nibble: j + 16
+};
+
+struct Q4_1Block {
+    uint16_t scale; // IEEE 754 binary16
+    uint16_t min;   // IEEE 754 binary16
+    uint8_t qs[16]; // low nibble: j, high nibble: j + 16
+};
+
+struct Q5_0Block {
+    uint16_t scale; // IEEE 754 binary16
+    uint8_t qh[4];  // 5th bit of each weight
+    uint8_t qs[16]; // low 4 bits: low nibble j, high nibble j + 16
+};
+
+// K-quant super-block: 256 weights.
+struct Q4KBlock {
+    uint16_t d;           // super-block scale (f16)
+    uint16_t dmin;        // super-block min (f16)
+    uint8_t scales[12];   // 8 packed 6-bit scales and 6-bit mins
+    uint8_t qs[128];      // 4-bit quantized weights
+};
+
+// K-quant super-block: 256 weights.
+struct Q6KBlock {
+    uint8_t ql[128];      // lower 4 bits of quants
+    uint8_t qh[64];       // upper 2 bits of quants
+    int8_t scales[16];    // 8-bit sub-block scales
+    uint16_t d;           // super-block scale (f16)
 };
 
 struct Q8Act {

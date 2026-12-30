@@ -21,6 +21,16 @@ inline uint32_t f32_to_bits(float f) {
     return bits;
 }
 
+inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
+    if (j < 4) {
+        d = q[j] & 63;
+        m = q[j + 4] & 63;
+    } else {
+        d = static_cast<uint8_t>((q[j + 4] & 0x0Fu) | ((q[j - 4] >> 6) << 4));
+        m = static_cast<uint8_t>((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
+    }
+}
+
 int scalar_supported() {
     return 1;
 }
@@ -78,6 +88,123 @@ void scalar_matmul(const Tensor* w, const void* x, float* out, int row0, int row
                     bsum += lo * xp[j] + hi * xp[j + 16];
                 }
                 sum += scale * bsum;
+            }
+            out[r] = sum;
+        }
+        break;
+    }
+
+    case TensorType::Q4_1: {
+        const uint64_t n_blocks = cols / 32;
+        for (int r = row0; r < row1; ++r) {
+            const Q4_1Block* blocks = reinterpret_cast<const Q4_1Block*>(base + static_cast<size_t>(r) * row_bytes);
+            float sum = 0.0f;
+            for (uint64_t b = 0; b < n_blocks; ++b) {
+                const float scale = f16_to_f32(blocks[b].scale);
+                const float min_val = f16_to_f32(blocks[b].min);
+                const float* xp = xf + b * 32;
+                float bsum = 0.0f;
+                for (int j = 0; j < 16; ++j) {
+                    const uint8_t byte = blocks[b].qs[j];
+                    const float lo = scale * static_cast<float>(byte & 0x0Fu) + min_val;
+                    const float hi = scale * static_cast<float>(byte >> 4) + min_val;
+                    bsum += lo * xp[j] + hi * xp[j + 16];
+                }
+                sum += bsum;
+            }
+            out[r] = sum;
+        }
+        break;
+    }
+
+    case TensorType::Q5_0: {
+        const uint64_t n_blocks = cols / 32;
+        for (int r = row0; r < row1; ++r) {
+            const Q5_0Block* blocks = reinterpret_cast<const Q5_0Block*>(base + static_cast<size_t>(r) * row_bytes);
+            float sum = 0.0f;
+            for (uint64_t b = 0; b < n_blocks; ++b) {
+                const float scale = f16_to_f32(blocks[b].scale);
+                uint32_t qh = 0;
+                std::memcpy(&qh, blocks[b].qh, sizeof(qh));
+                const float* xp = xf + b * 32;
+                float bsum = 0.0f;
+                for (int j = 0; j < 16; ++j) {
+                    const uint8_t byte = blocks[b].qs[j];
+                    const uint8_t xh0 = static_cast<uint8_t>(((qh >> j) << 4) & 0x10u);
+                    const uint8_t xh1 = static_cast<uint8_t>((qh >> (j + 12)) & 0x10u);
+                    const float q0 = static_cast<float>(static_cast<int>((byte & 0x0Fu) | xh0) - 16);
+                    const float q1 = static_cast<float>(static_cast<int>((byte >> 4) | xh1) - 16);
+                    bsum += q0 * xp[j] + q1 * xp[j + 16];
+                }
+                sum += scale * bsum;
+            }
+            out[r] = sum;
+        }
+        break;
+    }
+
+    case TensorType::Q4_K: {
+        const uint64_t n_blocks = cols / 256;
+        for (int r = row0; r < row1; ++r) {
+            const Q4KBlock* blocks = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r) * row_bytes);
+            float sum = 0.0f;
+            for (uint64_t b = 0; b < n_blocks; ++b) {
+                const Q4KBlock& blk = blocks[b];
+                const float d = f16_to_f32(blk.d);
+                const float dmin = f16_to_f32(blk.dmin);
+                const float* xb = xf + b * 256;
+                for (int is = 0; is < 8; is += 2) {
+                    uint8_t sc = 0;
+                    uint8_t m = 0;
+                    get_scale_min_k4(is, blk.scales, sc, m);
+                    const float d1 = d * static_cast<float>(sc);
+                    const float min1 = dmin * static_cast<float>(m);
+                    get_scale_min_k4(is + 1, blk.scales, sc, m);
+                    const float d2 = d * static_cast<float>(sc);
+                    const float min2 = dmin * static_cast<float>(m);
+                    const uint8_t* q = blk.qs + is * 16;
+                    const float* xp = xb + is * 32;
+                    for (int l = 0; l < 32; ++l) {
+                        const float y0 = d1 * static_cast<float>(q[l] & 0x0Fu) - min1;
+                        const float y1 = d2 * static_cast<float>(q[l] >> 4) - min2;
+                        sum += y0 * xp[l] + y1 * xp[l + 32];
+                    }
+                }
+            }
+            out[r] = sum;
+        }
+        break;
+    }
+
+    case TensorType::Q6_K: {
+        const uint64_t n_blocks = cols / 256;
+        for (int r = row0; r < row1; ++r) {
+            const Q6KBlock* blocks = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r) * row_bytes);
+            float sum = 0.0f;
+            for (uint64_t b = 0; b < n_blocks; ++b) {
+                const Q6KBlock& blk = blocks[b];
+                const float d = f16_to_f32(blk.d);
+                const uint8_t* ql = blk.ql;
+                const uint8_t* qh = blk.qh;
+                const int8_t* sc = blk.scales;
+                const float* xb = xf + b * 256;
+                for (int n = 0; n < 256; n += 128) {
+                    const float* xp = xb + n;
+                    for (int l = 0; l < 32; ++l) {
+                        const int is = l / 16;
+                        const int q1 = static_cast<int>((ql[l + 0] & 0x0Fu) | (((qh[l] >> 0) & 3u) << 4)) - 32;
+                        const int q2 = static_cast<int>((ql[l + 32] & 0x0Fu) | (((qh[l] >> 2) & 3u) << 4)) - 32;
+                        const int q3 = static_cast<int>((ql[l + 0] >> 4) | (((qh[l] >> 4) & 3u) << 4)) - 32;
+                        const int q4 = static_cast<int>((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3u) << 4)) - 32;
+                        sum += d * static_cast<float>(sc[is + 0]) * static_cast<float>(q1) * xp[l + 0];
+                        sum += d * static_cast<float>(sc[is + 2]) * static_cast<float>(q2) * xp[l + 32];
+                        sum += d * static_cast<float>(sc[is + 4]) * static_cast<float>(q3) * xp[l + 64];
+                        sum += d * static_cast<float>(sc[is + 6]) * static_cast<float>(q4) * xp[l + 96];
+                    }
+                    ql += 64;
+                    qh += 32;
+                    sc += 8;
+                }
             }
             out[r] = sum;
         }
@@ -270,6 +397,22 @@ size_t tensor_row_bytes(TensorType type, uint64_t cols) {
             return 0;
         }
         return static_cast<size_t>((cols / 32) * 18);
+    case TensorType::Q4_1:
+        if (cols % 32 != 0) {
+            return 0;
+        }
+        if (cols / 32 > max_sz / 20) {
+            return 0;
+        }
+        return static_cast<size_t>((cols / 32) * 20);
+    case TensorType::Q5_0:
+        if (cols % 32 != 0) {
+            return 0;
+        }
+        if (cols / 32 > max_sz / 22) {
+            return 0;
+        }
+        return static_cast<size_t>((cols / 32) * 22);
     case TensorType::Q8_0:
         if (cols % 32 != 0) {
             return 0;
@@ -278,6 +421,22 @@ size_t tensor_row_bytes(TensorType type, uint64_t cols) {
             return 0;
         }
         return static_cast<size_t>((cols / 32) * 34);
+    case TensorType::Q4_K:
+        if (cols % 256 != 0) {
+            return 0;
+        }
+        if (cols / 256 > max_sz / 144) {
+            return 0;
+        }
+        return static_cast<size_t>((cols / 256) * 144);
+    case TensorType::Q6_K:
+        if (cols % 256 != 0) {
+            return 0;
+        }
+        if (cols / 256 > max_sz / 210) {
+            return 0;
+        }
+        return static_cast<size_t>((cols / 256) * 210);
     }
     return 0;
 }

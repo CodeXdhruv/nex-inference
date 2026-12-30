@@ -1,15 +1,15 @@
 #pragma once
 
-#include <condition_variable>
+#include <atomic>
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <thread>
 #include <vector>
 
 namespace eng {
 
-// Simple fixed-size thread pool for splitting work rows across CPU cores.
+// Low-latency fixed-size thread pool using a spin-wait atomic barrier.
+// Avoids OS mutex/condition_variable wake-ups across the dozens of matmuls per token.
 // When n_threads <= 1, work runs directly on the calling thread with zero overhead.
 class ThreadPool {
 public:
@@ -25,18 +25,15 @@ public:
     void parallel_for(int total, const std::function<void(int, int)>& fn);
 
 private:
-    void worker_loop();
+    void worker_loop(uint32_t worker_idx);
 
     uint32_t n_threads_ = 1;
     std::vector<std::thread> workers_;
 
-    std::mutex mu_;
-    std::condition_variable cv_work_;
-    std::condition_variable cv_done_;
-    bool stopping_ = false;
-    uint64_t generation_ = 0;
+    std::atomic<bool> stopping_{false};
+    std::atomic<uint64_t> generation_{0};
+    std::atomic<uint32_t> workers_done_{0};
     int total_ = 0;
-    int workers_done_ = 0;
     const std::function<void(int, int)>* current_fn_ = nullptr;
 };
 

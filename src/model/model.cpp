@@ -16,8 +16,20 @@ bool is_supported_type(uint32_t raw_type, TensorType& out) {
     case static_cast<uint32_t>(TensorType::Q4_0):
         out = TensorType::Q4_0;
         return true;
+    case static_cast<uint32_t>(TensorType::Q4_1):
+        out = TensorType::Q4_1;
+        return true;
+    case static_cast<uint32_t>(TensorType::Q5_0):
+        out = TensorType::Q5_0;
+        return true;
     case static_cast<uint32_t>(TensorType::Q8_0):
         out = TensorType::Q8_0;
+        return true;
+    case static_cast<uint32_t>(TensorType::Q4_K):
+        out = TensorType::Q4_K;
+        return true;
+    case static_cast<uint32_t>(TensorType::Q6_K):
+        out = TensorType::Q6_K;
         return true;
     default:
         return false;
