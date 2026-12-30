@@ -160,6 +160,16 @@ void add_bias(float* dst, const Tensor& bias, uint64_t n) {
     }
 }
 
+void gelu_mul(const float* gate, const float* up, float* out, int n) {
+    constexpr float kSqrt2OverPi = 0.7978845608f;
+    constexpr float kCoeff = 0.044715f;
+    for (int i = 0; i < n; ++i) {
+        const float g = gate[i];
+        const float inner = kSqrt2OverPi * (g + kCoeff * g * g * g);
+        out[i] = 0.5f * g * (1.0f + std::tanh(inner)) * up[i];
+    }
+}
+
 // Returns the length of the longest prefix of `s` ending on a complete UTF-8 codepoint.
 size_t complete_utf8_prefix(const std::string& s) {
     const size_t n = s.size();
@@ -387,6 +397,12 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
     };
 
     embed_token(model->token_embd, token, x.data());
+    if (cfg.arch == Arch::Gemma) {
+        const float emb_scale = std::sqrt(static_cast<float>(n_embd));
+        for (int i = 0; i < n_embd; ++i) {
+            x[static_cast<size_t>(i)] *= emb_scale;
+        }
+    }
 
     for (uint32_t l = 0; l < cfg.n_layers; ++l) {
         const LayerWeights& layer = model->layers[l];
@@ -484,8 +500,12 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
             }
         }
 
-        // 10. SwiGLU activation.
-        ops->silu_mul(gate.data(), up.data(), gate.data(), n_ff);
+        // 10. SwiGLU (Llama/Qwen2) or GeGLU (Gemma) activation.
+        if (cfg.arch == Arch::Gemma) {
+            gelu_mul(gate.data(), up.data(), gate.data(), n_ff);
+        } else {
+            ops->silu_mul(gate.data(), up.data(), gate.data(), n_ff);
+        }
 
         // 11. Down projection + residual.
         matmul_q8_par(&layer.w_down, gate.data(), false, xb2.data());
@@ -579,8 +599,16 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
     };
 
     // Embed all tokens in the batch.
+    const bool is_gemma = (cfg.arch == Arch::Gemma);
+    const float emb_scale = is_gemma ? std::sqrt(static_cast<float>(n_embd)) : 1.0f;
     for (size_t t = 0; t < count; ++t) {
-        embed_token(model->token_embd, tokens[t], x_batch.data() + t * embd_sz);
+        float* xt = x_batch.data() + t * embd_sz;
+        embed_token(model->token_embd, tokens[t], xt);
+        if (is_gemma) {
+            for (int i = 0; i < n_embd; ++i) {
+                xt[i] *= emb_scale;
+            }
+        }
     }
 
     // Layer-first loop keeps each layer's weights hot in CPU cache across the batch.
@@ -715,10 +743,15 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
             }
         }
 
-        // 10. SwiGLU activation.
+        // 10. SwiGLU (Llama/Qwen2) or GeGLU (Gemma) activation.
         for (size_t t = 0; t < count; ++t) {
             float* g_t = gate_batch.data() + t * ff_sz;
-            ops->silu_mul(g_t, up_batch.data() + t * ff_sz, g_t, n_ff);
+            const float* u_t = up_batch.data() + t * ff_sz;
+            if (is_gemma) {
+                gelu_mul(g_t, u_t, g_t, n_ff);
+            } else {
+                ops->silu_mul(g_t, u_t, g_t, n_ff);
+            }
         }
 
         // 11. Down projection + residual.

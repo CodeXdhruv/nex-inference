@@ -17,8 +17,8 @@ One small library with one C API that loads a model and generates text on common
 | ID | Requirement | Accepted when |
 |---|---|---|
 | F1 | Load GGUF v3 | Bad files return an error, never crash |
-| F2 | Byte-level BPE tokenizer | Token IDs match llama.cpp on the test set |
-| F3 | Llama-style and Qwen2.5 text models | Passes BUILD.md correctness |
+| F2 | Byte-level BPE and SentencePiece (`llama`) tokenizer | Token IDs match llama.cpp on the test set |
+| F3 | Llama-style, Qwen2.5, and Gemma text models | Passes BUILD.md correctness |
 | F4 | F32, Q4_0, Q4_1, Q8_0, Q4_K, Q6_K weights (F32 for debugging) | Same |
 | F5 | Greedy, temperature, top-k, top-p, fixed seed | Same seed, build, device and threads give same output |
 | F6 | Streaming and cancel | Cancel takes effect before the next token |
@@ -29,8 +29,8 @@ One small library with one C API that loads a model and generates text on common
 
 ### Which models run in v1
 SLM (small language model) describes size, not architecture. The engine runs a small model if all of these are true:
-- Architecture is Llama-style or Qwen2.5 (`general.architecture` is `llama` or `qwen2`)
-- Tokenizer is byte-level BPE, with its pre-tokenizer implemented
+- Architecture is Llama-style, Qwen2.5, or Gemma (`general.architecture` is `llama`, `qwen2`, `gemma`, or `gemma2`)
+- Tokenizer is byte-level BPE (`gpt2`) or SentencePiece (`llama`), with its pre-tokenizer implemented
 - Weights are F32, Q4_0, Q4_1, Q8_0, Q4_K, or Q6_K (including Q4_K_M files)
 - It fits in the device's memory
 

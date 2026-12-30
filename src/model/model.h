@@ -14,6 +14,7 @@ namespace eng {
 enum class Arch {
     Llama,
     Qwen2,
+    Gemma,
 };
 
 struct ModelConfig {

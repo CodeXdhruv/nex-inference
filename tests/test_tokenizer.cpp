@@ -45,6 +45,24 @@ int main() {
     // Out-of-range decode returns empty string
     CHECK(tok.decode_token(999999).empty());
 
+    // SentencePiece ("llama") mode used by Gemma
+    {
+        eng::Tokenizer spm;
+        std::vector<std::string> spm_vocab = {
+            "<bos>", "<eos>", "<start_of_turn>", "<end_of_turn>",
+            "\xE2\x96\x81", "h", "i", "hi", "\xE2\x96\x81hi", "<0x21>"
+        };
+        std::vector<float> spm_scores = {
+            0.0f, 0.0f, 0.0f, 0.0f,
+            -1.0f, -2.0f, -2.0f, 5.0f, 10.0f, -3.0f
+        };
+        spm.init_vocab(spm_vocab, {}, 0, 1, "default", true, spm_scores);
+        CHECK(spm.is_spm());
+        auto spm_ids = spm.encode(" hi!", false);
+        CHECK(spm_ids.size() == 2 && spm_ids[0] == 8 && spm_ids[1] == 9);
+        CHECK(spm.decode(spm_ids) == " hi!");
+    }
+
     std::puts("test_tokenizer: PASS");
     return 0;
 }

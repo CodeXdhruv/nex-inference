@@ -168,6 +168,9 @@ bool Model::load(const char* path, std::string& err) {
     } else if (arch_name == "qwen2") {
         cfg.arch = Arch::Qwen2;
         cfg.rope_neox = true;
+    } else if (arch_name == "gemma" || arch_name == "gemma2") {
+        cfg.arch = Arch::Gemma;
+        cfg.rope_neox = true;
     } else {
         err = "unsupported architecture: " + arch_name;
         return false;

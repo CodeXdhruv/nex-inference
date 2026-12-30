@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -236,6 +238,121 @@ bool map_all_tokens(const std::vector<std::string>& symbols,
     return true;
 }
 
+constexpr const char* kSpmSpace = "\xE2\x96\x81";
+constexpr size_t kSpmSpaceLen = 3;
+
+int hex_digit(char c) {
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'A' && c <= 'F') {
+        return 10 + (c - 'A');
+    }
+    if (c >= 'a' && c <= 'f') {
+        return 10 + (c - 'a');
+    }
+    return -1;
+}
+
+std::string format_byte_token(uint8_t b) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string tok = "<0x00>";
+    tok[3] = kHex[b >> 4];
+    tok[4] = kHex[b & 0x0F];
+    return tok;
+}
+
+bool parse_byte_token(const std::string& tok, uint8_t& out) {
+    if (tok.size() != 6 || tok[0] != '<' || tok[1] != '0' || tok[2] != 'x' || tok[5] != '>') {
+        return false;
+    }
+    const int hi = hex_digit(tok[3]);
+    const int lo = hex_digit(tok[4]);
+    if (hi < 0 || lo < 0) {
+        return false;
+    }
+    out = static_cast<uint8_t>((hi << 4) | lo);
+    return true;
+}
+
+void encode_spm_segment(const std::string& segment,
+                        const std::unordered_map<std::string, uint32_t>& token_to_id,
+                        const std::vector<float>& scores,
+                        std::vector<uint32_t>& ids) {
+    if (segment.empty()) {
+        return;
+    }
+
+    // Replace ASCII spaces with SentencePiece marker (U+2581).
+    std::string norm;
+    norm.reserve(segment.size() + 8);
+    for (char c : segment) {
+        if (c == ' ') {
+            norm.append(kSpmSpace, kSpmSpaceLen);
+        } else {
+            norm.push_back(c);
+        }
+    }
+
+    // Split into initial UTF-8 codepoints, falling back to <0xXX> byte tokens.
+    std::vector<std::string> syms;
+    syms.reserve(norm.size());
+    size_t pos = 0;
+    while (pos < norm.size()) {
+        const size_t start = pos;
+        uint32_t cp = 0;
+        if (decode_utf8(norm, pos, cp)) {
+            std::string unit = norm.substr(start, pos - start);
+            if (token_to_id.find(unit) != token_to_id.end()) {
+                syms.push_back(std::move(unit));
+            } else {
+                for (size_t k = start; k < pos; ++k) {
+                    syms.push_back(format_byte_token(static_cast<uint8_t>(norm[k])));
+                }
+            }
+        } else {
+            syms.push_back(format_byte_token(static_cast<uint8_t>(norm[pos])));
+            ++pos;
+        }
+    }
+
+    // Greedily merge adjacent pairs by highest merged token score.
+    std::string candidate;
+    while (syms.size() > 1) {
+        bool found = false;
+        float best_score = -std::numeric_limits<float>::infinity();
+        size_t best_idx = 0;
+
+        for (size_t i = 0; i + 1 < syms.size(); ++i) {
+            candidate.assign(syms[i]);
+            candidate.append(syms[i + 1]);
+            const auto it = token_to_id.find(candidate);
+            if (it != token_to_id.end()) {
+                const float sc = (it->second < scores.size()) ? scores[it->second] : 0.0f;
+                if (!found || sc > best_score) {
+                    found = true;
+                    best_score = sc;
+                    best_idx = i;
+                }
+            }
+        }
+
+        if (!found) {
+            break;
+        }
+
+        syms[best_idx] += syms[best_idx + 1];
+        syms.erase(syms.begin() + static_cast<std::ptrdiff_t>(best_idx + 1));
+    }
+
+    for (const auto& sym : syms) {
+        const auto it = token_to_id.find(sym);
+        if (it != token_to_id.end()) {
+            ids.push_back(it->second);
+        }
+    }
+}
+
 } // namespace
 
 bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
@@ -245,7 +362,8 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
         err = "Missing or invalid tokenizer.ggml.model";
         return false;
     }
-    if (model != "gpt2") {
+    const bool is_spm = (model == "llama");
+    if (model != "gpt2" && !is_spm) {
         err = "Unsupported tokenizer.ggml.model: " + model;
         return false;
     }
@@ -307,7 +425,32 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
         }
     }
 
-    init_vocab(tokens_arr.strings, std::move(merges), bos_id, eos_id, std::move(pre));
+    std::vector<float> scores;
+    if (is_spm) {
+        if (const GgufValue* scores_val = gguf.get_kv("tokenizer.ggml.scores")) {
+            if (scores_val->type != GgufType::Array) {
+                err = "Invalid tokenizer.ggml.scores";
+                return false;
+            }
+            const auto& scores_arr = std::get<GgufArray>(scores_val->data);
+            if (scores_arr.elem_type != GgufType::F32) {
+                err = "tokenizer.ggml.scores must be an F32 array";
+                return false;
+            }
+            if (scores_arr.count != tokens_arr.strings.size() ||
+                scores_arr.raw.size() < scores_arr.count * sizeof(float)) {
+                err = "tokenizer.ggml.scores length mismatch with tokens";
+                return false;
+            }
+            scores.resize(static_cast<size_t>(scores_arr.count));
+            std::memcpy(scores.data(), scores_arr.raw.data(), scores.size() * sizeof(float));
+        } else {
+            scores.assign(tokens_arr.strings.size(), 0.0f);
+        }
+    }
+
+    init_vocab(tokens_arr.strings, std::move(merges), bos_id, eos_id, std::move(pre),
+               is_spm, std::move(scores));
     return true;
 }
 
@@ -315,7 +458,9 @@ void Tokenizer::init_vocab(std::vector<std::string> tokens,
                            std::vector<std::pair<std::string, std::string>> merges,
                            uint32_t bos_id,
                            uint32_t eos_id,
-                           std::string pre) {
+                           std::string pre,
+                           bool is_spm,
+                           std::vector<float> scores) {
     tokens_ = std::move(tokens);
 
     token_to_id_.clear();
@@ -334,6 +479,8 @@ void Tokenizer::init_vocab(std::vector<std::string> tokens,
     bos_id_ = bos_id;
     eos_id_ = eos_id;
     pre_type_ = std::move(pre);
+    is_spm_ = is_spm;
+    scores_ = std::move(scores);
 }
 
 std::vector<uint32_t> Tokenizer::encode(const std::string& text, bool add_bos) const {
@@ -342,6 +489,65 @@ std::vector<uint32_t> Tokenizer::encode(const std::string& text, bool add_bos) c
         ids.push_back(bos_id_);
     }
     if (text.empty()) {
+        return ids;
+    }
+
+    if (is_spm_) {
+        static constexpr std::array<const char*, 2> kFixedSpecials = {
+            "<start_of_turn>",
+            "<end_of_turn>",
+        };
+
+        size_t cursor = 0;
+        while (cursor < text.size()) {
+            size_t best_pos = std::string::npos;
+            size_t best_len = 0;
+            uint32_t best_id = 0;
+
+            for (const char* sp : kFixedSpecials) {
+                const auto sp_it = token_to_id_.find(sp);
+                if (sp_it == token_to_id_.end()) {
+                    continue;
+                }
+                const size_t pos = text.find(sp, cursor);
+                if (pos != std::string::npos && pos < best_pos) {
+                    best_pos = pos;
+                    best_len = std::strlen(sp);
+                    best_id = sp_it->second;
+                }
+            }
+
+            size_t search = cursor;
+            while (search < text.size() && (best_pos == std::string::npos || search < best_pos)) {
+                const size_t open = text.find("<|", search);
+                if (open == std::string::npos || (best_pos != std::string::npos && open >= best_pos)) {
+                    break;
+                }
+                const size_t close = text.find("|>", open + 2);
+                if (close == std::string::npos) {
+                    break;
+                }
+                const size_t len = (close + 2) - open;
+                const auto sp_it = token_to_id_.find(text.substr(open, len));
+                if (sp_it != token_to_id_.end()) {
+                    best_pos = open;
+                    best_len = len;
+                    best_id = sp_it->second;
+                    break;
+                }
+                search = open + 2;
+            }
+
+            if (best_pos == std::string::npos) {
+                encode_spm_segment(text.substr(cursor), token_to_id_, scores_, ids);
+                break;
+            }
+
+            encode_spm_segment(text.substr(cursor, best_pos - cursor), token_to_id_, scores_, ids);
+            ids.push_back(best_id);
+            cursor = best_pos + best_len;
+        }
+
         return ids;
     }
 
@@ -422,6 +628,27 @@ std::string Tokenizer::decode_token(uint32_t id) const {
     }
 
     const std::string& tok = tokens_[id];
+    if (is_spm_) {
+        uint8_t byte_val = 0;
+        if (parse_byte_token(tok, byte_val)) {
+            return std::string(1, static_cast<char>(byte_val));
+        }
+        std::string decoded;
+        decoded.reserve(tok.size());
+        size_t pos = 0;
+        while (pos < tok.size()) {
+            const size_t hit = tok.find(kSpmSpace, pos, kSpmSpaceLen);
+            if (hit == std::string::npos) {
+                decoded.append(tok, pos, tok.size() - pos);
+                break;
+            }
+            decoded.append(tok, pos, hit - pos);
+            decoded.push_back(' ');
+            pos = hit + kSpmSpaceLen;
+        }
+        return decoded;
+    }
+
     const ByteTables& tables = get_byte_tables();
 
     std::string decoded;

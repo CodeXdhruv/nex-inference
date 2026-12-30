@@ -18,7 +18,9 @@ public:
                     std::vector<std::pair<std::string, std::string>> merges,
                     uint32_t bos_id = UINT32_MAX,
                     uint32_t eos_id = UINT32_MAX,
-                    std::string pre = "default");
+                    std::string pre = "default",
+                    bool is_spm = false,
+                    std::vector<float> scores = {});
 
     std::vector<uint32_t> encode(const std::string& text, bool add_bos = false) const;
     std::string decode_token(uint32_t id) const;
@@ -28,12 +30,15 @@ public:
     uint32_t bos_id() const { return bos_id_; }
     uint32_t eos_id() const { return eos_id_; }
     const std::string& pre_type() const { return pre_type_; }
+    bool is_spm() const { return is_spm_; }
 
 private:
     std::vector<std::string> tokens_;
+    std::vector<float> scores_;
     std::unordered_map<std::string, uint32_t> token_to_id_;
     std::unordered_map<std::string, uint32_t> merge_rank_;
     std::string pre_type_;
+    bool is_spm_ = false;
     uint32_t bos_id_ = UINT32_MAX;
     uint32_t eos_id_ = UINT32_MAX;
 };
