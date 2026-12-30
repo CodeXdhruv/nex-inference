@@ -42,8 +42,20 @@ struct Session {
     std::vector<uint32_t> history;
     std::vector<uint32_t> draft_buf;
 
+    // Pre-allocated batch scratch buffers for prompt prefill.
+    std::vector<float> x_batch;
+    std::vector<float> xb_batch;
+    std::vector<float> xb2_batch;
+    std::vector<float> q_batch;
+    std::vector<float> k_batch;
+    std::vector<float> v_batch;
+    std::vector<float> attn_batch;
+    std::vector<float> gate_batch;
+    std::vector<float> up_batch;
+
     bool init(const Model* m, const eng_params& p, std::string& err);
     void forward_token(uint32_t token, uint32_t pos);
+    void forward_batch(const uint32_t* tokens, size_t count, uint32_t start_pos);
     eng_status generate(const char* prompt, eng_token_cb cb, void* user, std::string& err);
 };
 

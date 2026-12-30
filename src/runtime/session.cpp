@@ -245,6 +245,17 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
     const size_t max_cols = std::max<size_t>({cfg.n_embd, cfg.n_ff, q_dim});
     x_q8.assign((max_cols + 31) / 32, Q8Act{});
 
+    constexpr size_t kPrefillBatch = 32;
+    x_batch.assign(kPrefillBatch * static_cast<size_t>(cfg.n_embd), 0.0f);
+    xb_batch.assign(kPrefillBatch * static_cast<size_t>(cfg.n_embd), 0.0f);
+    xb2_batch.assign(kPrefillBatch * static_cast<size_t>(cfg.n_embd), 0.0f);
+    q_batch.assign(kPrefillBatch * q_dim, 0.0f);
+    k_batch.assign(kPrefillBatch * kv_dim, 0.0f);
+    v_batch.assign(kPrefillBatch * kv_dim, 0.0f);
+    attn_batch.assign(kPrefillBatch * q_dim, 0.0f);
+    gate_batch.assign(kPrefillBatch * static_cast<size_t>(cfg.n_ff), 0.0f);
+    up_batch.assign(kPrefillBatch * static_cast<size_t>(cfg.n_ff), 0.0f);
+
     const uint32_t n_threads = (p.n_threads == 0) ? 1 : p.n_threads;
     pool = std::make_unique<ThreadPool>(n_threads);
     drafter.reset(p.draft_max);
@@ -424,6 +435,237 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
     matmul_q8_par(&model->output, xb.data(), false, logits.data());
 }
 
+void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start_pos) {
+    if (count == 0) {
+        return;
+    }
+
+    const ModelConfig& cfg = model->cfg;
+    const BackendOps* ops = model->backend;
+
+    const int n_embd = static_cast<int>(cfg.n_embd);
+    const int n_ff = static_cast<int>(cfg.n_ff);
+    const int n_heads = static_cast<int>(cfg.n_heads);
+    const int n_kv_heads = static_cast<int>(cfg.n_kv_heads);
+    const int head_dim = static_cast<int>(cfg.head_dim);
+    const int max_ctx = static_cast<int>(kv.max_ctx());
+    const float attn_scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+    const float* freqs = model->rope_freqs.data();
+
+    const size_t embd_sz = static_cast<size_t>(cfg.n_embd);
+    const size_t ff_sz = static_cast<size_t>(cfg.n_ff);
+    const size_t q_dim = static_cast<size_t>(cfg.n_heads) * static_cast<size_t>(cfg.head_dim);
+    const size_t kv_dim = static_cast<size_t>(cfg.n_kv_heads) * static_cast<size_t>(cfg.head_dim);
+
+    auto ensure_size = [](std::vector<float>& buf, size_t needed) {
+        if (buf.size() < needed) {
+            buf.resize(needed);
+        }
+    };
+    ensure_size(x_batch, count * embd_sz);
+    ensure_size(xb_batch, count * embd_sz);
+    ensure_size(xb2_batch, count * embd_sz);
+    ensure_size(q_batch, count * q_dim);
+    ensure_size(k_batch, count * kv_dim);
+    ensure_size(v_batch, count * kv_dim);
+    ensure_size(attn_batch, count * q_dim);
+    ensure_size(gate_batch, count * ff_sz);
+    ensure_size(up_batch, count * ff_sz);
+
+    const bool has_q8_mm = (ops->quantize_q8 != nullptr && ops->matmul_q8 != nullptr);
+    const bool can_q8_embd = has_q8_mm && (cfg.n_embd % 32 == 0);
+
+    auto matmul_par = [&](const Tensor* w, const float* in, float* out) {
+        const int rows = static_cast<int>(w->rows);
+        if (pool && pool->size() > 1 && rows >= 64) {
+            pool->parallel_for(rows, [&](int r0, int r1) {
+                ops->matmul(w, in, out, r0, r1);
+            });
+        } else {
+            ops->matmul(w, in, out, 0, rows);
+        }
+    };
+
+    auto matmul_q8_par = [&](const Tensor* w, const float* in, float* out) {
+        if (!has_q8_mm || w->type == TensorType::F32 || (w->cols % 32 != 0)) {
+            matmul_par(w, in, out);
+            return;
+        }
+        ops->quantize_q8(in, x_q8.data(), w->cols);
+        const int rows = static_cast<int>(w->rows);
+        if (pool && pool->size() > 1 && rows >= 64) {
+            pool->parallel_for(rows, [&](int r0, int r1) {
+                ops->matmul_q8(w, x_q8.data(), out, r0, r1);
+            });
+        } else {
+            ops->matmul_q8(w, x_q8.data(), out, 0, rows);
+        }
+    };
+
+    auto run_range = [&](const Tensor* w, bool use_q8, const float* in, float* out, int r0, int r1) {
+        if (r0 >= r1) {
+            return;
+        }
+        if (use_q8) {
+            ops->matmul_q8(w, x_q8.data(), out, r0, r1);
+        } else {
+            ops->matmul(w, in, out, r0, r1);
+        }
+    };
+
+    // Embed all tokens in the batch.
+    for (size_t t = 0; t < count; ++t) {
+        embed_token(model->token_embd, tokens[t], x_batch.data() + t * embd_sz);
+    }
+
+    // Layer-first loop keeps each layer's weights hot in CPU cache across the batch.
+    for (uint32_t l = 0; l < cfg.n_layers; ++l) {
+        const LayerWeights& layer = model->layers[l];
+
+        // 1. Attention RMSNorm.
+        const float* attn_norm_w = static_cast<const float*>(layer.attn_norm.data);
+        for (size_t t = 0; t < count; ++t) {
+            ops->rms_norm(x_batch.data() + t * embd_sz, attn_norm_w,
+                          cfg.rms_eps, xb_batch.data() + t * embd_sz, n_embd);
+        }
+
+        // 2. Q, K, V projections.
+        {
+            const bool q_q8 = can_q8_embd && layer.wq.type != TensorType::F32;
+            const bool k_q8 = can_q8_embd && layer.wk.type != TensorType::F32;
+            const bool v_q8 = can_q8_embd && layer.wv.type != TensorType::F32;
+            const int n_q = static_cast<int>(layer.wq.rows);
+            const int n_k = static_cast<int>(layer.wk.rows);
+            const int n_v = static_cast<int>(layer.wv.rows);
+            const int qkv_rows = n_q + n_k + n_v;
+            const bool use_par = (pool && pool->size() > 1 && qkv_rows >= 64);
+            for (size_t t = 0; t < count; ++t) {
+                const float* xb_t = xb_batch.data() + t * embd_sz;
+                float* q_t = q_batch.data() + t * q_dim;
+                float* k_t = k_batch.data() + t * kv_dim;
+                float* v_t = v_batch.data() + t * kv_dim;
+                if (q_q8 || k_q8 || v_q8) {
+                    ops->quantize_q8(xb_t, x_q8.data(), cfg.n_embd);
+                }
+                if (use_par) {
+                    pool->parallel_for(qkv_rows, [&](int i0, int i1) {
+                        run_range(&layer.wq, q_q8, xb_t, q_t, std::max(i0, 0), std::min(i1, n_q));
+                        run_range(&layer.wk, k_q8, xb_t, k_t, std::max(i0 - n_q, 0), std::min(i1 - n_q, n_k));
+                        run_range(&layer.wv, v_q8, xb_t, v_t, std::max(i0 - n_q - n_k, 0), std::min(i1 - n_q - n_k, n_v));
+                    });
+                } else {
+                    run_range(&layer.wq, q_q8, xb_t, q_t, 0, n_q);
+                    run_range(&layer.wk, k_q8, xb_t, k_t, 0, n_k);
+                    run_range(&layer.wv, v_q8, xb_t, v_t, 0, n_v);
+                }
+            }
+        }
+
+        // 3. Optional Qwen2 Q, K, V biases.
+        for (size_t t = 0; t < count; ++t) {
+            add_bias(q_batch.data() + t * q_dim, layer.bq, q_dim);
+            add_bias(k_batch.data() + t * kv_dim, layer.bk, kv_dim);
+            add_bias(v_batch.data() + t * kv_dim, layer.bv, kv_dim);
+        }
+
+        // 4. Rotary position embeddings.
+        for (size_t t = 0; t < count; ++t) {
+            const int pos = static_cast<int>(start_pos + static_cast<uint32_t>(t));
+            ops->rope(q_batch.data() + t * q_dim, n_heads, head_dim, pos, freqs, cfg.rope_neox);
+            ops->rope(k_batch.data() + t * kv_dim, n_kv_heads, head_dim, pos, freqs, cfg.rope_neox);
+        }
+
+        // 5. Store K/V in cache.
+        for (size_t t = 0; t < count; ++t) {
+            const uint32_t pos = start_pos + static_cast<uint32_t>(t);
+            kv.store(l, pos, k_batch.data() + t * kv_dim, v_batch.data() + t * kv_dim);
+        }
+
+        // 6. Causal attention.
+        for (size_t t = 0; t < count; ++t) {
+            AttnArgs args{};
+            args.q = q_batch.data() + t * q_dim;
+            args.k_cache = kv.k_layer(l);
+            args.v_cache = kv.v_layer(l);
+            args.out = attn_batch.data() + t * q_dim;
+            args.scores = attn_scores.data();
+            args.n_heads = n_heads;
+            args.n_kv_heads = n_kv_heads;
+            args.head_dim = head_dim;
+            args.seq_len = static_cast<int>(start_pos + static_cast<uint32_t>(t) + 1);
+            args.max_ctx = max_ctx;
+            args.scale = attn_scale;
+            ops->attention(&args, 0, n_heads);
+        }
+
+        // 7. Output projection + residual.
+        for (size_t t = 0; t < count; ++t) {
+            float* xb2_t = xb2_batch.data() + t * embd_sz;
+            float* x_t = x_batch.data() + t * embd_sz;
+            matmul_q8_par(&layer.wo, attn_batch.data() + t * q_dim, xb2_t);
+            for (int i = 0; i < n_embd; ++i) {
+                x_t[static_cast<size_t>(i)] += xb2_t[static_cast<size_t>(i)];
+            }
+        }
+
+        // 8. FFN RMSNorm.
+        const float* ffn_norm_w = static_cast<const float*>(layer.ffn_norm.data);
+        for (size_t t = 0; t < count; ++t) {
+            ops->rms_norm(x_batch.data() + t * embd_sz, ffn_norm_w,
+                          cfg.rms_eps, xb_batch.data() + t * embd_sz, n_embd);
+        }
+
+        // 9. Gate and Up projections.
+        {
+            const bool g_q8 = can_q8_embd && layer.w_gate.type != TensorType::F32;
+            const bool u_q8 = can_q8_embd && layer.w_up.type != TensorType::F32;
+            const int n_g = static_cast<int>(layer.w_gate.rows);
+            const int n_u = static_cast<int>(layer.w_up.rows);
+            const int gu_rows = n_g + n_u;
+            const bool use_par = (pool && pool->size() > 1 && gu_rows >= 64);
+            for (size_t t = 0; t < count; ++t) {
+                const float* xb_t = xb_batch.data() + t * embd_sz;
+                float* g_t = gate_batch.data() + t * ff_sz;
+                float* u_t = up_batch.data() + t * ff_sz;
+                if (g_q8 || u_q8) {
+                    ops->quantize_q8(xb_t, x_q8.data(), cfg.n_embd);
+                }
+                if (use_par) {
+                    pool->parallel_for(gu_rows, [&](int i0, int i1) {
+                        run_range(&layer.w_gate, g_q8, xb_t, g_t, std::max(i0, 0), std::min(i1, n_g));
+                        run_range(&layer.w_up, u_q8, xb_t, u_t, std::max(i0 - n_g, 0), std::min(i1 - n_g, n_u));
+                    });
+                } else {
+                    run_range(&layer.w_gate, g_q8, xb_t, g_t, 0, n_g);
+                    run_range(&layer.w_up, u_q8, xb_t, u_t, 0, n_u);
+                }
+            }
+        }
+
+        // 10. SwiGLU activation.
+        for (size_t t = 0; t < count; ++t) {
+            float* g_t = gate_batch.data() + t * ff_sz;
+            ops->silu_mul(g_t, up_batch.data() + t * ff_sz, g_t, n_ff);
+        }
+
+        // 11. Down projection + residual.
+        for (size_t t = 0; t < count; ++t) {
+            float* xb2_t = xb2_batch.data() + t * embd_sz;
+            float* x_t = x_batch.data() + t * embd_sz;
+            matmul_q8_par(&layer.w_down, gate_batch.data() + t * ff_sz, xb2_t);
+            for (int i = 0; i < n_embd; ++i) {
+                x_t[static_cast<size_t>(i)] += xb2_t[static_cast<size_t>(i)];
+            }
+        }
+    }
+
+    // Final RMSNorm and logits projection only for the last token of the batch.
+    const float* x_last = x_batch.data() + (count - 1) * embd_sz;
+    ops->rms_norm(x_last, static_cast<const float*>(model->output_norm.data),
+                  cfg.rms_eps, xb.data(), n_embd);
+    matmul_q8_par(&model->output, xb.data(), logits.data());
+}
+
 eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, std::string& err) {
     if (prompt == nullptr) {
         err = "prompt is null";
@@ -460,13 +702,16 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
         start_pos = prompt_tokens.size() - 1;
     }
 
-    // Prefill remaining prompt tokens.
-    for (size_t i = start_pos; i < prompt_tokens.size(); ++i) {
+    // Prefill remaining prompt tokens in batches.
+    constexpr size_t kPrefillBatch = 32;
+    for (size_t i = start_pos; i < prompt_tokens.size(); ) {
         if (cancelled.load(std::memory_order_relaxed)) {
             err = "generation cancelled";
             return ENG_CANCELLED;
         }
-        forward_token(prompt_tokens[i], static_cast<uint32_t>(i));
+        const size_t chunk = std::min(kPrefillBatch, prompt_tokens.size() - i);
+        forward_batch(prompt_tokens.data() + i, chunk, static_cast<uint32_t>(i));
+        i += chunk;
     }
 
     uint32_t pos = static_cast<uint32_t>(prompt_tokens.size());

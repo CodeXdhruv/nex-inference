@@ -15,9 +15,46 @@ namespace eng {
 
 namespace {
 
-const char* kMatvecF32Source = R"MSL(
+const char* kMatvecSource = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
+
+struct Q8_0Block {
+    half scale;
+    char qs[32];
+};
+
+struct Q4_0Block {
+    half scale;
+    uchar qs[16];
+};
+
+struct Q4_KBlock {
+    half d;
+    half dmin;
+    uchar scales[12];
+    uchar qs[128];
+};
+
+struct Q6_KBlock {
+    uchar ql[128];
+    uchar qh[64];
+    char scales[16];
+    half d;
+};
+
+static inline void get_scale_min_k4(int j,
+                                    device const uchar* q,
+                                    thread uchar& d,
+                                    thread uchar& m) {
+    if (j < 4) {
+        d = q[j] & 63u;
+        m = q[j + 4] & 63u;
+    } else {
+        d = (q[j + 4] & 0x0Fu) | ((q[j - 4] >> 6) << 4);
+        m = (q[j + 4] >> 4)    | ((q[j]     >> 6) << 4);
+    }
+}
 
 kernel void matvec_f32(
     device const float* w   [[buffer(0)]],
@@ -37,6 +74,145 @@ kernel void matvec_f32(
     }
     out[gid] = acc;
 }
+
+kernel void matvec_q8_0(
+    device const Q8_0Block* w [[buffer(0)]],
+    device const float* x     [[buffer(1)]],
+    device float* out         [[buffer(2)]],
+    constant uint& cols       [[buffer(3)]],
+    constant uint& n_rows     [[buffer(4)]],
+    uint gid                  [[thread_position_in_grid]])
+{
+    if (gid >= n_rows) {
+        return;
+    }
+    const ulong n_blocks = ulong(cols) / 32ul;
+    device const Q8_0Block* row = w + ulong(gid) * n_blocks;
+    float acc = 0.0f;
+    for (ulong b = 0; b < n_blocks; ++b) {
+        const float s = float(row[b].scale);
+        device const char* qs = row[b].qs;
+        device const float* xb = x + b * 32ul;
+        float sum = 0.0f;
+        for (uint j = 0; j < 32u; ++j) {
+            sum = fma(float(qs[j]), xb[j], sum);
+        }
+        acc = fma(s, sum, acc);
+    }
+    out[gid] = acc;
+}
+
+kernel void matvec_q4_0(
+    device const Q4_0Block* w [[buffer(0)]],
+    device const float* x     [[buffer(1)]],
+    device float* out         [[buffer(2)]],
+    constant uint& cols       [[buffer(3)]],
+    constant uint& n_rows     [[buffer(4)]],
+    uint gid                  [[thread_position_in_grid]])
+{
+    if (gid >= n_rows) {
+        return;
+    }
+    const ulong n_blocks = ulong(cols) / 32ul;
+    device const Q4_0Block* row = w + ulong(gid) * n_blocks;
+    float acc = 0.0f;
+    for (ulong b = 0; b < n_blocks; ++b) {
+        const float s = float(row[b].scale);
+        device const uchar* qs = row[b].qs;
+        device const float* xb = x + b * 32ul;
+        float sum = 0.0f;
+        for (uint j = 0; j < 16u; ++j) {
+            const uchar q = qs[j];
+            const float v0 = float(int(q & 0x0Fu) - 8);
+            const float v1 = float(int(q >> 4) - 8);
+            sum = fma(v0, xb[j], sum);
+            sum = fma(v1, xb[j + 16u], sum);
+        }
+        acc = fma(s, sum, acc);
+    }
+    out[gid] = acc;
+}
+
+kernel void matvec_q4_k(
+    device const Q4_KBlock* w [[buffer(0)]],
+    device const float* x     [[buffer(1)]],
+    device float* out         [[buffer(2)]],
+    constant uint& cols       [[buffer(3)]],
+    constant uint& n_rows     [[buffer(4)]],
+    uint gid                  [[thread_position_in_grid]])
+{
+    if (gid >= n_rows) {
+        return;
+    }
+    const ulong n_blocks = ulong(cols) / 256ul;
+    device const Q4_KBlock* row = w + ulong(gid) * n_blocks;
+    float acc = 0.0f;
+    for (ulong b = 0; b < n_blocks; ++b) {
+        const float d = float(row[b].d);
+        const float dmin = float(row[b].dmin);
+        device const uchar* q = row[b].qs;
+        device const float* xb = x + b * 256ul;
+        int is = 0;
+        for (int j = 0; j < 256; j += 64) {
+            uchar sc1, m1, sc2, m2;
+            get_scale_min_k4(is + 0, row[b].scales, sc1, m1);
+            get_scale_min_k4(is + 1, row[b].scales, sc2, m2);
+            const float d1 = d * float(sc1);
+            const float min1 = dmin * float(m1);
+            const float d2 = d * float(sc2);
+            const float min2 = dmin * float(m2);
+            for (int l = 0; l < 32; ++l) {
+                const float w0 = fma(d1, float(q[l] & 0x0Fu), -min1);
+                const float w1 = fma(d2, float(q[l] >> 4),    -min2);
+                acc = fma(w0, xb[j + l],      acc);
+                acc = fma(w1, xb[j + 32 + l], acc);
+            }
+            q += 32;
+            is += 2;
+        }
+    }
+    out[gid] = acc;
+}
+
+kernel void matvec_q6_k(
+    device const Q6_KBlock* w [[buffer(0)]],
+    device const float* x     [[buffer(1)]],
+    device float* out         [[buffer(2)]],
+    constant uint& cols       [[buffer(3)]],
+    constant uint& n_rows     [[buffer(4)]],
+    uint gid                  [[thread_position_in_grid]])
+{
+    if (gid >= n_rows) {
+        return;
+    }
+    const ulong n_blocks = ulong(cols) / 256ul;
+    device const Q6_KBlock* row = w + ulong(gid) * n_blocks;
+    float acc = 0.0f;
+    for (ulong b = 0; b < n_blocks; ++b) {
+        const float d = float(row[b].d);
+        device const uchar* ql = row[b].ql;
+        device const uchar* qh = row[b].qh;
+        device const char* sc = row[b].scales;
+        device const float* xb = x + b * 256ul;
+        for (int n = 0; n < 256; n += 128) {
+            for (int l = 0; l < 32; ++l) {
+                const int is = l / 16;
+                const int q1 = int((ql[l +  0] & 0x0Fu) | (((qh[l] >> 0) & 0x03u) << 4)) - 32;
+                const int q2 = int((ql[l + 32] & 0x0Fu) | (((qh[l] >> 2) & 0x03u) << 4)) - 32;
+                const int q3 = int((ql[l +  0] >> 4)    | (((qh[l] >> 4) & 0x03u) << 4)) - 32;
+                const int q4 = int((ql[l + 32] >> 4)    | (((qh[l] >> 6) & 0x03u) << 4)) - 32;
+                acc = fma(d * float(sc[is + 0]) * float(q1), xb[n + l +  0], acc);
+                acc = fma(d * float(sc[is + 2]) * float(q2), xb[n + l + 32], acc);
+                acc = fma(d * float(sc[is + 4]) * float(q3), xb[n + l + 64], acc);
+                acc = fma(d * float(sc[is + 6]) * float(q4), xb[n + l + 96], acc);
+            }
+            ql += 64;
+            qh += 32;
+            sc += 8;
+        }
+    }
+    out[gid] = acc;
+}
 )MSL";
 
 inline const BackendOps* fallback_backend() {
@@ -44,10 +220,30 @@ inline const BackendOps* fallback_backend() {
     return neon ? neon : scalar_backend();
 }
 
+id<MTLComputePipelineState> compile_pipeline(id<MTLDevice> device,
+                                             id<MTLLibrary> lib,
+                                             NSString* name,
+                                             NSError** error) {
+    id<MTLFunction> fn = [lib newFunctionWithName:name];
+    if (!fn) {
+        return nil;
+    }
+    id<MTLComputePipelineState> pipeline =
+        [device newComputePipelineStateWithFunction:fn error:error];
+#if !__has_feature(objc_arc)
+    [fn release];
+#endif
+    return pipeline;
+}
+
 struct MetalContext {
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
     id<MTLComputePipelineState> matvec_f32_pipeline = nil;
+    id<MTLComputePipelineState> matvec_q8_0_pipeline = nil;
+    id<MTLComputePipelineState> matvec_q4_0_pipeline = nil;
+    id<MTLComputePipelineState> matvec_q4_k_pipeline = nil;
+    id<MTLComputePipelineState> matvec_q6_k_pipeline = nil;
     std::once_flag init_once;
 
     bool ensure_ready() {
@@ -61,7 +257,7 @@ struct MetalContext {
                 if (!queue) {
                     return;
                 }
-                NSString* src = [NSString stringWithUTF8String:kMatvecF32Source];
+                NSString* src = [NSString stringWithUTF8String:kMatvecSource];
                 NSError* error = nil;
                 id<MTLLibrary> lib = [device newLibraryWithSource:src
                                                           options:nil
@@ -69,22 +265,39 @@ struct MetalContext {
                 if (!lib) {
                     return;
                 }
-                id<MTLFunction> fn = [lib newFunctionWithName:@"matvec_f32"];
-                if (!fn) {
+                matvec_f32_pipeline =
+                    compile_pipeline(device, lib, @"matvec_f32", &error);
+                matvec_q8_0_pipeline =
+                    compile_pipeline(device, lib, @"matvec_q8_0", &error);
+                matvec_q4_0_pipeline =
+                    compile_pipeline(device, lib, @"matvec_q4_0", &error);
+                matvec_q4_k_pipeline =
+                    compile_pipeline(device, lib, @"matvec_q4_k", &error);
+                matvec_q6_k_pipeline =
+                    compile_pipeline(device, lib, @"matvec_q6_k", &error);
 #if !__has_feature(objc_arc)
-                    [lib release];
-#endif
-                    return;
-                }
-                matvec_f32_pipeline = [device newComputePipelineStateWithFunction:fn
-                                                                            error:&error];
-#if !__has_feature(objc_arc)
-                [fn release];
                 [lib release];
 #endif
             }
         });
-        return device != nil && queue != nil && matvec_f32_pipeline != nil;
+        return device != nil &&
+               queue != nil &&
+               matvec_f32_pipeline != nil &&
+               matvec_q8_0_pipeline != nil &&
+               matvec_q4_0_pipeline != nil &&
+               matvec_q4_k_pipeline != nil &&
+               matvec_q6_k_pipeline != nil;
+    }
+
+    id<MTLComputePipelineState> pipeline_for(TensorType type) const {
+        switch (type) {
+            case TensorType::F32:  return matvec_f32_pipeline;
+            case TensorType::Q8_0: return matvec_q8_0_pipeline;
+            case TensorType::Q4_0: return matvec_q4_0_pipeline;
+            case TensorType::Q4_K: return matvec_q4_k_pipeline;
+            case TensorType::Q6_K: return matvec_q6_k_pipeline;
+            default:               return nil;
+        }
     }
 };
 
@@ -108,15 +321,46 @@ void metal_matmul(const Tensor* w, const void* x, float* out, int row0, int row1
     if (!w || !x || !out || row1 <= row0) {
         return;
     }
-    if (w->type != TensorType::F32) {
+
+    bool supported_type = false;
+    uint64_t block_align = 1;
+    switch (w->type) {
+        case TensorType::F32:
+            supported_type = true;
+            block_align = 1;
+            break;
+        case TensorType::Q8_0:
+        case TensorType::Q4_0:
+            supported_type = true;
+            block_align = 32;
+            break;
+        case TensorType::Q4_K:
+        case TensorType::Q6_K:
+            supported_type = true;
+            block_align = 256;
+            break;
+        default:
+            break;
+    }
+    if (!supported_type) {
         fallback_backend()->matmul(w, x, out, row0, row1);
         return;
     }
 
     const uint64_t n_rows_u64 = static_cast<uint64_t>(row1 - row0);
     if (w->cols == 0 ||
+        (w->cols % block_align) != 0 ||
         w->cols > std::numeric_limits<uint32_t>::max() ||
         n_rows_u64 > std::numeric_limits<uint32_t>::max()) {
+        fallback_backend()->matmul(w, x, out, row0, row1);
+        return;
+    }
+
+    const size_t row_bytes = tensor_row_bytes(w->type, w->cols);
+    if (row_bytes == 0 ||
+        n_rows_u64 > std::numeric_limits<size_t>::max() / row_bytes ||
+        w->cols > std::numeric_limits<size_t>::max() / sizeof(float) ||
+        n_rows_u64 > std::numeric_limits<size_t>::max() / sizeof(float)) {
         fallback_backend()->matmul(w, x, out, row0, row1);
         return;
     }
@@ -127,11 +371,16 @@ void metal_matmul(const Tensor* w, const void* x, float* out, int row0, int row1
         return;
     }
 
+    id<MTLComputePipelineState> pipeline = ctx.pipeline_for(w->type);
+    if (!pipeline) {
+        fallback_backend()->matmul(w, x, out, row0, row1);
+        return;
+    }
+
     const uint32_t cols = static_cast<uint32_t>(w->cols);
     const uint32_t n_rows = static_cast<uint32_t>(n_rows_u64);
-    const size_t row_bytes = static_cast<size_t>(cols) * sizeof(float);
     const size_t w_bytes = static_cast<size_t>(n_rows) * row_bytes;
-    const size_t x_bytes = row_bytes;
+    const size_t x_bytes = static_cast<size_t>(cols) * sizeof(float);
     const size_t out_bytes = static_cast<size_t>(n_rows) * sizeof(float);
 
     const uint8_t* w_src = static_cast<const uint8_t*>(w->data) +
@@ -151,14 +400,14 @@ void metal_matmul(const Tensor* w, const void* x, float* out, int row0, int row1
         id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
 
         if (w_buf && x_buf && out_buf && cmd && enc) {
-            [enc setComputePipelineState:ctx.matvec_f32_pipeline];
+            [enc setComputePipelineState:pipeline];
             [enc setBuffer:w_buf offset:0 atIndex:0];
             [enc setBuffer:x_buf offset:0 atIndex:1];
             [enc setBuffer:out_buf offset:0 atIndex:2];
             [enc setBytes:&cols length:sizeof(cols) atIndex:3];
             [enc setBytes:&n_rows length:sizeof(n_rows) atIndex:4];
 
-            const NSUInteger max_tg = ctx.matvec_f32_pipeline.maxTotalThreadsPerThreadgroup;
+            const NSUInteger max_tg = pipeline.maxTotalThreadsPerThreadgroup;
             const NSUInteger tg_width = (max_tg < 64) ? max_tg : 64;
             const MTLSize grid_size = MTLSizeMake(static_cast<NSUInteger>(n_rows), 1, 1);
             const MTLSize tg_size = MTLSizeMake(
