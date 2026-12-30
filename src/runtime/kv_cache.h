@@ -20,6 +20,7 @@ public:
     uint32_t pos() const { return pos_; }
     void set_pos(uint32_t p) { pos_ = p; }
     uint32_t max_ctx() const { return max_ctx_; }
+    uint32_t n_layers() const { return n_layers_; }
     uint32_t n_kv_heads() const { return n_kv_heads_; }
     uint32_t head_dim() const { return head_dim_; }
 

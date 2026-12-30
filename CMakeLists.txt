@@ -17,11 +17,15 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 add_library(eng STATIC
     src/platform/posix/platform_posix.cpp
     src/backend/scalar/scalar.cpp
+    src/backend/neon/neon.cpp
     src/model/gguf.cpp
     src/model/tokenizer.cpp
     src/model/model.cpp
     src/runtime/kv_cache.cpp
     src/runtime/sampler.cpp
+    src/runtime/thread_pool.cpp
+    src/runtime/prefix_cache.cpp
+    src/runtime/drafter.cpp
     src/runtime/session.cpp
     src/api/engine.cpp
 )

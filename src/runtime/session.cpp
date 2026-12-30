@@ -142,6 +142,16 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
     up.assign(cfg.n_ff, 0.0f);
     logits.assign(cfg.vocab_size, 0.0f);
 
+    const uint32_t n_threads = (p.n_threads == 0) ? 1 : p.n_threads;
+    pool = std::make_unique<ThreadPool>(n_threads);
+    drafter.reset(p.draft_max);
+    prefix_cache.clear();
+
+    history.clear();
+    history.reserve(n_ctx);
+    draft_buf.clear();
+    draft_buf.reserve(std::max<uint32_t>(p.draft_max, 1));
+
     cancelled.store(false, std::memory_order_relaxed);
     return true;
 }
@@ -159,6 +169,17 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
     const float attn_scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
     const float* freqs = model->rope_freqs.data();
 
+    auto matmul_par = [&](const Tensor* w, const float* in, float* out) {
+        const int rows = static_cast<int>(w->rows);
+        if (pool && pool->size() > 1 && rows >= 64) {
+            pool->parallel_for(rows, [&](int r0, int r1) {
+                ops->matmul(w, in, out, r0, r1);
+            });
+        } else {
+            ops->matmul(w, in, out, 0, rows);
+        }
+    };
+
     embed_token(model->token_embd, token, x.data());
 
     for (uint32_t l = 0; l < cfg.n_layers; ++l) {
@@ -169,9 +190,9 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
                       cfg.rms_eps, xb.data(), n_embd);
 
         // 2. Q, K, V projections.
-        ops->matmul(&layer.wq, xb.data(), q.data(), 0, static_cast<int>(layer.wq.rows));
-        ops->matmul(&layer.wk, xb.data(), k.data(), 0, static_cast<int>(layer.wk.rows));
-        ops->matmul(&layer.wv, xb.data(), v.data(), 0, static_cast<int>(layer.wv.rows));
+        matmul_par(&layer.wq, xb.data(), q.data());
+        matmul_par(&layer.wk, xb.data(), k.data());
+        matmul_par(&layer.wv, xb.data(), v.data());
 
         // 3. Optional Qwen2 Q, K, V biases.
         add_bias(q.data(), layer.bq, q.size());
@@ -201,7 +222,7 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
         ops->attention(&args, 0, n_heads);
 
         // 7. Output projection + residual.
-        ops->matmul(&layer.wo, attn_out.data(), xb2.data(), 0, static_cast<int>(layer.wo.rows));
+        matmul_par(&layer.wo, attn_out.data(), xb2.data());
         for (int i = 0; i < n_embd; ++i) {
             x[static_cast<size_t>(i)] += xb2[static_cast<size_t>(i)];
         }
@@ -211,14 +232,14 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
                       cfg.rms_eps, xb.data(), n_embd);
 
         // 9. Gate and Up projections.
-        ops->matmul(&layer.w_gate, xb.data(), gate.data(), 0, static_cast<int>(layer.w_gate.rows));
-        ops->matmul(&layer.w_up, xb.data(), up.data(), 0, static_cast<int>(layer.w_up.rows));
+        matmul_par(&layer.w_gate, xb.data(), gate.data());
+        matmul_par(&layer.w_up, xb.data(), up.data());
 
         // 10. SwiGLU activation.
         ops->silu_mul(gate.data(), up.data(), gate.data(), n_ff);
 
         // 11. Down projection + residual.
-        ops->matmul(&layer.w_down, gate.data(), xb2.data(), 0, static_cast<int>(layer.w_down.rows));
+        matmul_par(&layer.w_down, gate.data(), xb2.data());
         for (int i = 0; i < n_embd; ++i) {
             x[static_cast<size_t>(i)] += xb2[static_cast<size_t>(i)];
         }
@@ -227,7 +248,7 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
     // Final RMSNorm and logits projection.
     ops->rms_norm(x.data(), static_cast<const float*>(model->output_norm.data),
                   cfg.rms_eps, xb.data(), n_embd);
-    ops->matmul(&model->output, xb.data(), logits.data(), 0, static_cast<int>(model->output.rows));
+    matmul_par(&model->output, xb.data(), logits.data());
 }
 
 eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, std::string& err) {
@@ -249,8 +270,25 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
         return ENG_CONTEXT_FULL;
     }
 
-    // Prefill.
-    for (size_t i = 0; i < prompt_tokens.size(); ++i) {
+    // Key the in-memory prefix cache on the model handle and context size.
+    const uint64_t model_key = reinterpret_cast<uintptr_t>(model);
+    size_t start_pos = prefix_cache.match_prefix(model_key, kv.max_ctx(), prompt_tokens);
+    bool have_logits = false;
+    if (start_pos > 0) {
+        if (prefix_cache.restore(start_pos, kv, logits)) {
+            have_logits = (start_pos == prompt_tokens.size());
+        } else {
+            start_pos = 0;
+        }
+    }
+
+    // Recompute the last prompt token if we restored a full prefix without logits.
+    if (start_pos == prompt_tokens.size() && !have_logits) {
+        start_pos = prompt_tokens.size() - 1;
+    }
+
+    // Prefill remaining prompt tokens.
+    for (size_t i = start_pos; i < prompt_tokens.size(); ++i) {
         if (cancelled.load(std::memory_order_relaxed)) {
             err = "generation cancelled";
             return ENG_CANCELLED;
@@ -261,11 +299,35 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
     uint32_t pos = static_cast<uint32_t>(prompt_tokens.size());
     kv.set_pos(pos);
 
+    // Save prompt prefix state so repeated prompts skip prefill.
+    prefix_cache.save(model_key, kv.max_ctx(), prompt_tokens, kv, logits);
+
+    history = prompt_tokens;
+    const bool use_draft = (params.draft_max > 0 && params.temperature <= 0.0f);
+    drafter.reset(use_draft ? params.draft_max : 0);
+
     const uint32_t eos_id = model->tokenizer.eos_id();
     std::string utf8_buf;
 
+    auto emit_token = [&](uint32_t tok) -> bool {
+        if (cb == nullptr) {
+            return true;
+        }
+        utf8_buf += model->tokenizer.decode_token(tok);
+        const size_t emit_len = complete_utf8_prefix(utf8_buf);
+        if (emit_len > 0) {
+            if (cb(utf8_buf.data(), emit_len, user) != 0) {
+                err = "generation cancelled by callback";
+                return false;
+            }
+            utf8_buf.erase(0, emit_len);
+        }
+        return true;
+    };
+
     // Decode loop.
-    for (uint32_t step = 0; step < params.max_tokens; ++step) {
+    uint32_t step = 0;
+    while (step < params.max_tokens) {
         if (cancelled.load(std::memory_order_relaxed)) {
             err = "generation cancelled";
             return ENG_CANCELLED;
@@ -275,19 +337,15 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
         if (next == eos_id) {
             break;
         }
-
-        if (cb != nullptr) {
-            utf8_buf += model->tokenizer.decode_token(next);
-            const size_t emit_len = complete_utf8_prefix(utf8_buf);
-            if (emit_len > 0) {
-                if (cb(utf8_buf.data(), emit_len, user) != 0) {
-                    err = "generation cancelled by callback";
-                    return ENG_CANCELLED;
-                }
-                utf8_buf.erase(0, emit_len);
-            }
+        if (!emit_token(next)) {
+            return ENG_CANCELLED;
         }
+        history.push_back(next);
+        ++step;
 
+        if (step >= params.max_tokens) {
+            break;
+        }
         if (pos + 1 >= kv.max_ctx()) {
             err = "context full";
             return ENG_CONTEXT_FULL;
@@ -296,6 +354,37 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
         forward_token(next, pos);
         ++pos;
         kv.set_pos(pos);
+
+        // Optional greedy n-gram drafting: verify proposed tokens one by one while they match.
+        if (use_draft && drafter.enabled()) {
+            drafter.propose(history, draft_buf);
+            if (!draft_buf.empty()) {
+                size_t accepted = 0;
+                for (size_t d = 0; d < draft_buf.size() && step < params.max_tokens; ++d) {
+                    if (cancelled.load(std::memory_order_relaxed)) {
+                        err = "generation cancelled";
+                        return ENG_CANCELLED;
+                    }
+                    const uint32_t model_tok = sampler.sample(logits.data(), model->cfg.vocab_size);
+                    if (model_tok != draft_buf[d] || model_tok == eos_id) {
+                        break;
+                    }
+                    if (!emit_token(model_tok)) {
+                        return ENG_CANCELLED;
+                    }
+                    history.push_back(model_tok);
+                    ++accepted;
+                    ++step;
+                    if (step >= params.max_tokens || pos + 1 >= kv.max_ctx()) {
+                        break;
+                    }
+                    forward_token(model_tok, pos);
+                    ++pos;
+                    kv.set_pos(pos);
+                }
+                drafter.record_result(draft_buf.size(), accepted);
+            }
+        }
     }
 
     return ENG_OK;
