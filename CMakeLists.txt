@@ -42,6 +42,10 @@ target_include_directories(inspect PRIVATE src)
 add_executable(eng_cli tools/cli.cpp)
 target_link_libraries(eng_cli PRIVATE eng)
 
+add_executable(nex tools/nex.cpp)
+target_link_libraries(nex PRIVATE eng)
+target_include_directories(nex PRIVATE src)
+
 enable_testing()
 
 add_test(NAME inspect_help COMMAND inspect --help)
