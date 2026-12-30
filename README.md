@@ -22,6 +22,20 @@ ctest --test-dir build --output-on-failure
 
 ## CLI Usage
 
+Use the `nex` command (built at `./build/nex`; symlink it into `~/.local/bin/nex` to run it from anywhere):
+
+```sh
+nex list                                 # List local, Ollama, LM Studio, and HF models
+nex scan                                 # Deep-scan HOME for .gguf files
+nex info <model>                         # Show model metadata and tensor types
+nex load [--threads N] [--stats] <model> # Load a model and start an interactive prompt
+nex run  [--threads N] [--stats] <model> "<prompt>" [max_tokens]
+```
+
+`nex` accepts either a file path or a short name from `nex list` (for example `nex load qwen2.5-coder:7b`). Set `NEX_MODELS_DIR=/path/to/models` to add another default search folder.
+
+Low-level tools are also available:
+
 Inspect GGUF metadata and tensor layout:
 
 ```sh
@@ -103,7 +117,7 @@ int main(int argc, char **argv) {
   - `model/` — GGUF parser, tokenizer, and model loader.
   - `platform/` — POSIX file mapping and platform helpers.
   - `runtime/` — KV cache, prefix cache, sampler, drafter, thread pool, and session loop.
-- `tools/` — CLI executables (`inspect` and `eng_cli`).
+- `tools/` — CLI executables (`nex`, `inspect`, and `eng_cli`).
 - `tests/` — unit tests run via CTest.
 - [`docs/`](docs/) — architecture and design documentation.
 
