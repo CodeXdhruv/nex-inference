@@ -252,7 +252,7 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
     }
 
     const ModelConfig& cfg = m->cfg;
-    const uint32_t default_ctx = std::min<uint32_t>(cfg.max_ctx, 4096);
+    const uint32_t default_ctx = std::min<uint32_t>(cfg.max_ctx, 8192);
     const uint32_t n_ctx = (p.n_ctx == 0) ? default_ctx : std::min(p.n_ctx, cfg.max_ctx);
     if (n_ctx == 0 || cfg.n_layers == 0 || cfg.n_heads == 0 || cfg.n_kv_heads == 0 ||
         cfg.head_dim == 0 || cfg.n_embd == 0 || cfg.n_ff == 0 || cfg.vocab_size == 0) {

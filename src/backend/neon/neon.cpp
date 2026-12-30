@@ -647,6 +647,10 @@ void neon_attention(const AttnArgs* a, int head0, int head1) {
             float32x4_t acc = vdupq_n_f32(0.0f);
             int d = 0;
             for (; d + 4 <= head_dim; d += 4) {
+#if defined(__ARM_FP16_FORMAT_IEEE) || defined(__aarch64__)
+                const float32x4_t kv = vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(k + d)));
+                acc = fma_f32(acc, vld1q_f32(qh + d), kv);
+#else
                 const float kf[4] = {
                     f16_to_f32(k[d + 0]),
                     f16_to_f32(k[d + 1]),
@@ -654,10 +658,11 @@ void neon_attention(const AttnArgs* a, int head0, int head1) {
                     f16_to_f32(k[d + 3]),
                 };
                 acc = fma_f32(acc, vld1q_f32(qh + d), vld1q_f32(kf));
+#endif
             }
             float dot = hsum_f32(acc);
             for (; d < head_dim; ++d) {
-                dot += qh[d] * f16_to_f32(k[d]);
+                dot += qh[d] * f16_to_f32_fast(k[d]);
             }
             const float s = dot * a->scale;
             a->scores[t] = s;
@@ -690,6 +695,10 @@ void neon_attention(const AttnArgs* a, int head0, int head1) {
             const uint16_t* v = a->v_cache + static_cast<size_t>(t) * kv_stride + kv_head * head_dim;
             d = 0;
             for (; d + 4 <= head_dim; d += 4) {
+#if defined(__ARM_FP16_FORMAT_IEEE) || defined(__aarch64__)
+                const float32x4_t vv = vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(v + d)));
+                vst1q_f32(oh + d, fma_f32(vld1q_f32(oh + d), wv, vv));
+#else
                 const float vf[4] = {
                     f16_to_f32(v[d + 0]),
                     f16_to_f32(v[d + 1]),
@@ -697,9 +706,10 @@ void neon_attention(const AttnArgs* a, int head0, int head1) {
                     f16_to_f32(v[d + 3]),
                 };
                 vst1q_f32(oh + d, fma_f32(vld1q_f32(oh + d), wv, vld1q_f32(vf)));
+#endif
             }
             for (; d < head_dim; ++d) {
-                oh[d] += w * f16_to_f32(v[d]);
+                oh[d] += w * f16_to_f32_fast(v[d]);
             }
         }
     }

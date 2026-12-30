@@ -386,12 +386,14 @@ int cmd_info(const std::string& query) {
 
 int parse_common_flags(int argc, char** argv, int start_idx, eng_params& params,
                        bool& show_stats, bool& raw_mode, std::string& system_prompt,
-                       std::vector<std::string>& positional) {
+                       std::string& prompt_file, std::vector<std::string>& positional) {
     for (int i = start_idx; i < argc; ++i) {
         if (std::strcmp(argv[i], "--stats") == 0) {
             show_stats = true;
         } else if (std::strcmp(argv[i], "--raw") == 0) {
             raw_mode = true;
+        } else if (std::strcmp(argv[i], "--ctx") == 0 && i + 1 < argc) {
+            params.n_ctx = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
             params.n_threads = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--draft") == 0 && i + 1 < argc) {
@@ -421,6 +423,8 @@ int parse_common_flags(int argc, char** argv, int start_idx, eng_params& params,
             params.json_mode = 1;
         } else if (std::strcmp(argv[i], "--system") == 0 && i + 1 < argc) {
             system_prompt = argv[++i];
+        } else if (std::strcmp(argv[i], "--prompt-file") == 0 && i + 1 < argc) {
+            prompt_file = argv[++i];
         } else {
             positional.emplace_back(argv[i]);
         }
@@ -537,15 +541,34 @@ int cmd_run(int argc, char** argv, int start_idx) {
     bool show_stats = false;
     bool raw_mode = false;
     std::string system_prompt;
+    std::string prompt_file;
     std::vector<std::string> pos;
-    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, system_prompt, pos);
+    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, system_prompt, prompt_file, pos);
 
-    if (pos.size() < 2) {
-        std::fprintf(stderr, "Usage: nex run [flags] <model> \"<prompt>\" [max_tokens]\n");
+    const bool has_prompt_file = !prompt_file.empty();
+    if (pos.empty() || (!has_prompt_file && pos.size() < 2)) {
+        std::fprintf(stderr, "Usage: nex run [flags] <model> \"<prompt>\" [max_tokens]\n"
+                             "       nex run [flags] --prompt-file <path> <model> [max_tokens]\n");
         return 1;
     }
-    if (pos.size() >= 3) {
-        params.max_tokens = static_cast<uint32_t>(std::strtoul(pos[2].c_str(), nullptr, 10));
+
+    std::string raw_prompt;
+    if (has_prompt_file) {
+        std::ifstream f(prompt_file, std::ios::binary);
+        if (!f) {
+            std::fprintf(stderr, "Failed to open prompt file: %s\n", prompt_file.c_str());
+            return 1;
+        }
+        raw_prompt.assign((std::istreambuf_iterator<char>(f)),
+                          std::istreambuf_iterator<char>());
+        if (pos.size() >= 2) {
+            params.max_tokens = static_cast<uint32_t>(std::strtoul(pos[1].c_str(), nullptr, 10));
+        }
+    } else {
+        raw_prompt = pos[1];
+        if (pos.size() >= 3) {
+            params.max_tokens = static_cast<uint32_t>(std::strtoul(pos[2].c_str(), nullptr, 10));
+        }
     }
 
     fs::path path;
@@ -557,7 +580,7 @@ int cmd_run(int argc, char** argv, int start_idx) {
     }
 
     const ChatTemplate tmpl = detect_chat_template(path);
-    const std::string prompt = format_prompt(pos[1], tmpl, raw_mode, system_prompt);
+    const std::string prompt = format_prompt(raw_prompt, tmpl, raw_mode, system_prompt);
 
     const auto t0 = std::chrono::steady_clock::now();
     eng_model* model = nullptr;
@@ -603,8 +626,9 @@ int cmd_load(int argc, char** argv, int start_idx) {
     bool show_stats = false;
     bool raw_mode = false;
     std::string system_prompt;
+    std::string prompt_file;
     std::vector<std::string> pos;
-    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, system_prompt, pos);
+    parse_common_flags(argc, argv, start_idx, params, show_stats, raw_mode, system_prompt, prompt_file, pos);
 
     if (pos.empty()) {
         std::fprintf(stderr, "Usage: nex load [flags] <model>\n");
@@ -722,19 +746,21 @@ void print_help() {
         "  nex help                                 Show this help message\n"
         "\n"
         "Flags:\n"
-        "  --threads N      CPU threads to use (default: 8)\n"
-        "  --draft N        Enable greedy n-gram drafting (default: 0)\n"
-        "  --temp F         Sampling temperature\n"
-        "  --top-k N        Top-k sampling limit\n"
-        "  --top-p F        Nucleus (top-p) sampling threshold\n"
-        "  --seed N         RNG seed\n"
-        "  --max-tokens N   Maximum tokens to generate\n"
-        "  --gpu            Enable GPU acceleration (if built with Metal)\n"
-        "  --kv q8|f16      KV cache precision (default: f16)\n"
-        "  --json           Enforce valid JSON output\n"
-        "  --system \"text\"  System prompt for chat models\n"
-        "  --stats          Show load time and tok/s stats\n"
-        "  --raw            Skip automatic chat template wrapping\n"
+        "  --ctx N              Context window size (tokens)\n"
+        "  --prompt-file <path> Read prompt text from a file (for `nex run`)\n"
+        "  --threads N          CPU threads to use (default: 8)\n"
+        "  --draft N            Enable greedy n-gram drafting (default: 0)\n"
+        "  --temp F             Sampling temperature\n"
+        "  --top-k N            Top-k sampling limit\n"
+        "  --top-p F            Nucleus (top-p) sampling threshold\n"
+        "  --seed N             RNG seed\n"
+        "  --max-tokens N       Maximum tokens to generate\n"
+        "  --gpu                Enable GPU acceleration (if built with Metal)\n"
+        "  --kv q8|f16          KV cache precision (default: f16)\n"
+        "  --json               Enforce valid JSON output\n"
+        "  --system \"text\"      System prompt for chat models\n"
+        "  --stats              Show load time and tok/s stats\n"
+        "  --raw                Skip automatic chat template wrapping\n"
         "\n"
         "Interactive commands (in `nex load`):\n"
         "  /clear           Reset conversation history\n"

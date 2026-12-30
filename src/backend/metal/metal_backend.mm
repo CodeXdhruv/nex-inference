@@ -214,6 +214,54 @@ kernel void matvec_q6_k(
     }
     out[gid] = acc;
 }
+
+kernel void rms_norm(
+    device const float* in   [[buffer(0)]],
+    device const float* w    [[buffer(1)]],
+    device float* out        [[buffer(2)]],
+    constant uint& n         [[buffer(3)]],
+    constant float& eps      [[buffer(4)]],
+    uint tid                 [[thread_position_in_threadgroup]],
+    uint tg_size             [[threads_per_threadgroup]])
+{
+    if (n == 0u) {
+        return;
+    }
+    threadgroup float partial[256];
+    float local_sum = 0.0f;
+    for (uint i = tid; i < n; i += tg_size) {
+        const float v = in[i];
+        local_sum = fma(v, v, local_sum);
+    }
+    partial[tid] = local_sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint stride = tg_size >> 1; stride > 0; stride >>= 1) {
+        if (tid < stride) {
+            partial[tid] += partial[tid + stride];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    const float inv_rms = rsqrt(partial[0] / float(n) + eps);
+    for (uint i = tid; i < n; i += tg_size) {
+        out[i] = in[i] * inv_rms * w[i];
+    }
+}
+
+kernel void silu_mul(
+    device const float* gate [[buffer(0)]],
+    device const float* up   [[buffer(1)]],
+    device float* out        [[buffer(2)]],
+    constant uint& n         [[buffer(3)]],
+    uint gid                 [[thread_position_in_grid]])
+{
+    if (gid >= n) {
+        return;
+    }
+    const float g = gate[gid];
+    out[gid] = (g / (1.0f + exp(-g))) * up[gid];
+}
 )MSL";
 
 inline const BackendOps* fallback_backend() {
@@ -245,6 +293,8 @@ struct MetalContext {
     id<MTLComputePipelineState> matvec_q4_0_pipeline = nil;
     id<MTLComputePipelineState> matvec_q4_k_pipeline = nil;
     id<MTLComputePipelineState> matvec_q6_k_pipeline = nil;
+    id<MTLComputePipelineState> rms_norm_pipeline = nil;
+    id<MTLComputePipelineState> silu_mul_pipeline = nil;
     std::once_flag init_once;
     std::mutex cache_mu;
     std::unordered_map<const void*, id<MTLBuffer>> weight_cache;
@@ -273,6 +323,8 @@ struct MetalContext {
         [matvec_q4_0_pipeline release];
         [matvec_q4_k_pipeline release];
         [matvec_q6_k_pipeline release];
+        [rms_norm_pipeline release];
+        [silu_mul_pipeline release];
         [queue release];
         [device release];
 #endif
@@ -362,6 +414,10 @@ struct MetalContext {
                     compile_pipeline(device, lib, @"matvec_q4_k", &error);
                 matvec_q6_k_pipeline =
                     compile_pipeline(device, lib, @"matvec_q6_k", &error);
+                rms_norm_pipeline =
+                    compile_pipeline(device, lib, @"rms_norm", &error);
+                silu_mul_pipeline =
+                    compile_pipeline(device, lib, @"silu_mul", &error);
 #if !__has_feature(objc_arc)
                 [lib release];
 #endif
@@ -373,7 +429,9 @@ struct MetalContext {
                matvec_q8_0_pipeline != nil &&
                matvec_q4_0_pipeline != nil &&
                matvec_q4_k_pipeline != nil &&
-               matvec_q6_k_pipeline != nil;
+               matvec_q6_k_pipeline != nil &&
+               rms_norm_pipeline != nil &&
+               silu_mul_pipeline != nil;
     }
 
     id<MTLComputePipelineState> pipeline_for(TensorType type) const {
@@ -529,8 +587,96 @@ void metal_attention(const AttnArgs* a, int head0, int head1) {
     fallback_backend()->attention(a, head0, head1);
 }
 
+constexpr int kMetalElementwiseThreshold = 256;
+
+bool pack_two_input_sizes(int n, size_t& vec_bytes, size_t& second_offset, size_t& x_bytes) {
+    if (n <= 0 ||
+        static_cast<uint64_t>(n) > std::numeric_limits<uint32_t>::max() ||
+        static_cast<size_t>(n) > std::numeric_limits<size_t>::max() / sizeof(float)) {
+        return false;
+    }
+    vec_bytes = static_cast<size_t>(n) * sizeof(float);
+    if (vec_bytes > std::numeric_limits<size_t>::max() - 255u) {
+        return false;
+    }
+    second_offset = (vec_bytes + 255u) & ~static_cast<size_t>(255u);
+    if (second_offset > std::numeric_limits<size_t>::max() - vec_bytes) {
+        return false;
+    }
+    x_bytes = second_offset + vec_bytes;
+    return true;
+}
+
 void metal_rms_norm(const float* in, const float* w, float eps, float* out, int n) {
-    fallback_backend()->rms_norm(in, w, eps, out, n);
+    if (!in || !w || !out || n <= 0) {
+        return;
+    }
+    if (n < kMetalElementwiseThreshold) {
+        fallback_backend()->rms_norm(in, w, eps, out, n);
+        return;
+    }
+
+    size_t vec_bytes = 0;
+    size_t second_offset = 0;
+    size_t x_bytes = 0;
+    if (!pack_two_input_sizes(n, vec_bytes, second_offset, x_bytes)) {
+        fallback_backend()->rms_norm(in, w, eps, out, n);
+        return;
+    }
+
+    MetalContext& ctx = metal_context();
+    if (!ctx.ensure_ready() || !ctx.rms_norm_pipeline) {
+        fallback_backend()->rms_norm(in, w, eps, out, n);
+        return;
+    }
+
+    const uint32_t count = static_cast<uint32_t>(n);
+    bool completed = false;
+    {
+        std::lock_guard<std::mutex> lock(ctx.scratch_mu);
+        if (ctx.ensure_scratch_locked(x_bytes, vec_bytes)) {
+            uint8_t* x_ptr = static_cast<uint8_t*>(ctx.x_buf.contents);
+            std::memcpy(x_ptr, in, vec_bytes);
+            std::memcpy(x_ptr + second_offset, w, vec_bytes);
+            @autoreleasepool {
+                id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
+
+                if (cmd && enc) {
+                    [enc setComputePipelineState:ctx.rms_norm_pipeline];
+                    [enc setBuffer:ctx.x_buf offset:0 atIndex:0];
+                    [enc setBuffer:ctx.x_buf
+                            offset:static_cast<NSUInteger>(second_offset)
+                           atIndex:1];
+                    [enc setBuffer:ctx.out_buf offset:0 atIndex:2];
+                    [enc setBytes:&count length:sizeof(count) atIndex:3];
+                    [enc setBytes:&eps length:sizeof(eps) atIndex:4];
+
+                    const NSUInteger max_tg =
+                        ctx.rms_norm_pipeline.maxTotalThreadsPerThreadgroup;
+                    NSUInteger tg_width = 256;
+                    while (tg_width > max_tg && tg_width > 1) {
+                        tg_width >>= 1;
+                    }
+                    [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+                        threadsPerThreadgroup:MTLSizeMake(tg_width, 1, 1)];
+                    [enc endEncoding];
+
+                    [cmd commit];
+                    [cmd waitUntilCompleted];
+
+                    if (cmd.status == MTLCommandBufferStatusCompleted) {
+                        std::memcpy(out, ctx.out_buf.contents, vec_bytes);
+                        completed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!completed) {
+        fallback_backend()->rms_norm(in, w, eps, out, n);
+    }
 }
 
 void metal_rope(float* x, int n_heads, int head_dim, int pos,
@@ -539,7 +685,76 @@ void metal_rope(float* x, int n_heads, int head_dim, int pos,
 }
 
 void metal_silu_mul(const float* gate, const float* up, float* out, int n) {
-    fallback_backend()->silu_mul(gate, up, out, n);
+    if (!gate || !up || !out || n <= 0) {
+        return;
+    }
+    if (n < kMetalElementwiseThreshold) {
+        fallback_backend()->silu_mul(gate, up, out, n);
+        return;
+    }
+
+    size_t vec_bytes = 0;
+    size_t second_offset = 0;
+    size_t x_bytes = 0;
+    if (!pack_two_input_sizes(n, vec_bytes, second_offset, x_bytes)) {
+        fallback_backend()->silu_mul(gate, up, out, n);
+        return;
+    }
+
+    MetalContext& ctx = metal_context();
+    if (!ctx.ensure_ready() || !ctx.silu_mul_pipeline) {
+        fallback_backend()->silu_mul(gate, up, out, n);
+        return;
+    }
+
+    const uint32_t count = static_cast<uint32_t>(n);
+    bool completed = false;
+    {
+        std::lock_guard<std::mutex> lock(ctx.scratch_mu);
+        if (ctx.ensure_scratch_locked(x_bytes, vec_bytes)) {
+            uint8_t* x_ptr = static_cast<uint8_t*>(ctx.x_buf.contents);
+            std::memcpy(x_ptr, gate, vec_bytes);
+            std::memcpy(x_ptr + second_offset, up, vec_bytes);
+            @autoreleasepool {
+                id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
+
+                if (cmd && enc) {
+                    [enc setComputePipelineState:ctx.silu_mul_pipeline];
+                    [enc setBuffer:ctx.x_buf offset:0 atIndex:0];
+                    [enc setBuffer:ctx.x_buf
+                            offset:static_cast<NSUInteger>(second_offset)
+                           atIndex:1];
+                    [enc setBuffer:ctx.out_buf offset:0 atIndex:2];
+                    [enc setBytes:&count length:sizeof(count) atIndex:3];
+
+                    const NSUInteger max_tg =
+                        ctx.silu_mul_pipeline.maxTotalThreadsPerThreadgroup;
+                    const NSUInteger tg_width = (max_tg < 64) ? max_tg : 64;
+                    const MTLSize grid_size = MTLSizeMake(static_cast<NSUInteger>(count), 1, 1);
+                    const MTLSize tg_size = MTLSizeMake(
+                        (static_cast<NSUInteger>(count) < tg_width)
+                            ? static_cast<NSUInteger>(count)
+                            : tg_width,
+                        1, 1);
+                    [enc dispatchThreads:grid_size threadsPerThreadgroup:tg_size];
+                    [enc endEncoding];
+
+                    [cmd commit];
+                    [cmd waitUntilCompleted];
+
+                    if (cmd.status == MTLCommandBufferStatusCompleted) {
+                        std::memcpy(out, ctx.out_buf.contents, vec_bytes);
+                        completed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!completed) {
+        fallback_backend()->silu_mul(gate, up, out, n);
+    }
 }
 
 void metal_quantize_q8(const float* x, Q8Act* out, uint64_t cols) {
