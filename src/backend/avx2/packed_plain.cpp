@@ -22,6 +22,7 @@ namespace {
 constexpr int kRows = 8;
 constexpr int kPanel = 32;  // rows that share one rearranged copy of the inputs
 constexpr int kChunk = 256; // input blocks (32 values of one token) rearranged at once, 10 KB
+constexpr int kAhead = 1536; // bytes to prefetch: a single token mostly waits for memory
 
 // One block of 32 columns for each of the eight rows.
 struct Q8x8 {
@@ -281,6 +282,11 @@ void tile(const Block* w, const Inputs<T>& in, int n, __m256* sums) {
         acc[t] = sums[t];
     }
     for (int b = 0; b < n; ++b) {
+        if constexpr (T == 1) {
+            for (size_t line = 0; line < sizeof(Block); line += 64) {
+                _mm_prefetch(reinterpret_cast<const char*>(w + b) + kAhead + line, _MM_HINT_T0);
+            }
+        }
         __m256i d[T];
         dot<T>(w[b], in.q[b], in.sum[b], d);
         const __m256 scale = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w[b].scale)));
