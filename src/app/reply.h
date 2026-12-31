@@ -24,7 +24,8 @@ private:
 
     enum class Stage { Start, Reasoning, Between, Answer } stage_ = Stage::Start;
     const Marks* marks_ = nullptr;
-    std::string held_; // could be the start of a mark
+    bool began_ = false; // some reasoning has been given out
+    std::string held_;   // could be the start of a mark
 };
 
 // An answer as eng_chat_format wants it in the history.

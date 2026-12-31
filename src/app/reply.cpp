@@ -71,7 +71,7 @@ void ReplySplitter::add(std::string_view text) {
         }
     }
     if (stage_ == Stage::Reasoning) {
-        if (reasoning.empty()) {
+        if (!began_) {
             held_ = std::string(skip_space(held_));
         }
         const size_t end = held_.find(marks_->close);
@@ -87,6 +87,7 @@ void ReplySplitter::add(std::string_view text) {
         }
         certain = drop_space(std::string_view(held_).substr(0, certain)).size();
         reasoning.append(held_, 0, certain);
+        began_ = began_ || certain != 0;
         if (end == held_.npos) {
             held_.erase(0, certain);
             return;

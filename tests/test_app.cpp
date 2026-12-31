@@ -162,12 +162,22 @@ void test_options() {
 void split(const char* prompt, const std::string& text, const char* reasoning, const char* answer) {
     for (size_t size = 1; size <= text.size(); ++size) {
         ReplySplitter s(prompt);
+        std::string all_reasoning;
+        std::string all_answer;
+        const auto take = [&] {
+            all_reasoning += s.reasoning;
+            all_answer += s.answer;
+            s.reasoning.clear();
+            s.answer.clear();
+        };
         for (size_t i = 0; i < text.size(); i += size) {
             s.add(std::string_view(text).substr(i, size));
+            take();
         }
         s.finish();
-        expect(s.reasoning, reasoning);
-        expect(s.answer, answer);
+        take();
+        expect(all_reasoning, reasoning);
+        expect(all_answer, answer);
     }
 }
 
@@ -178,7 +188,7 @@ void test_splitter() {
     split("", "<think>\na < b </thin\n</think>\n\nHello\n", "a < b </thin", "Hello\n");
     split("", "<think>\n\n</think>\n\nHello", "", "Hello");
     split("", "<think>\nnot done", "not done", "");
-    split("x<think>\n", "why\n\nso</think>Hello", "why\n\nso", "Hello");
+    split("x<think>\n", "why\n\nso it is</think>Hello you", "why\n\nso it is", "Hello you");
     split("x<think>\n\n</think>\n\n", "Hello", "", "Hello");
     split("", "[THINK]a[/THINK]b", "a", "b");
     split("", "<|channel>thought\na<channel|>b", "a", "b");
