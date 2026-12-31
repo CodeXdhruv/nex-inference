@@ -12,6 +12,9 @@ namespace eng {
 
 namespace {
 
+// Rows of `gate` and `up` that are finished before the next ones begin.
+constexpr int kBlock = 4 * kRowAlign;
+
 float gelu(float x) {
     constexpr float kSqrt2OverPi = 0.7978845608f;
     constexpr float kCoeff = 0.044715f;
@@ -67,7 +70,7 @@ Scratch Mlp::scratch(const Limits& limits) const {
     const size_t n = limits.batch;
     Scratch s;
     s.shared = scratch_bytes<float>(n * down.t.cols); // int8 needs less
-    s.local = 2 * scratch_bytes<float>(n * kRowAlign);
+    s.local = 2 * scratch_bytes<float>(n * kBlock);
     return s;
 }
 
@@ -81,13 +84,12 @@ void Mlp::forward(Pass& p, const Input& in) const {
 
     // Everything up to the rounded input of `down` happens on a few rows at a time, and only that input is
     // kept for the whole batch. It has a quarter of the size of the floats.
-    constexpr int block = kRowAlign;
-    constexpr size_t stride = kRowAlign;
+    constexpr size_t stride = kBlock;
     float* g = p.local<float>(n * stride);
     float* u = p.local<float>(n * stride);
     p.each(hidden, p.row_grain(gate ? 2 * in.cols : in.cols), [&](int begin, int end) {
-        for (int row = begin; row < end; row += block) {
-            const int m = std::min(block, end - row);
+        for (int row = begin; row < end; row += kBlock) {
+            const int m = std::min(kBlock, end - row);
             p.mul(up, in, row, row + m, u, stride);
             if (gate) {
                 p.mul(gate, in, row, row + m, g, stride);
