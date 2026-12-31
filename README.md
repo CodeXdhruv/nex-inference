@@ -27,7 +27,7 @@ nex bench qwen2.5:0.5b               # tokens per second
 nex info qwen2.5:0.5b                # what is in the file
 ```
 
-A model is a file, a name from `nex list`, or a part of a name that fits only one. `nex list` finds the models of Ollama
+A model is a file, a name from `nex list`, or a part of a name that fits only one file. `nex list` finds the models of Ollama
 (`OLLAMA_MODELS`, `~/.ollama/models`, `/usr/share/ollama/.ollama/models`) and GGUF files in `NEX_MODELS_DIR`, `.`, `models`,
 `~/models`, `~/Downloads` and the directories of LM Studio and Hugging Face. `nex scan DIRECTORY` adds the files below another one. The
 list says which architectures are not supported.
@@ -62,22 +62,29 @@ curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user"
 ```
 
 - It understands `messages` (text only), `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `min_p`,
-  `repeat_penalty`, `seed`, `stop`, `stream`, `stream_options.include_usage`, `response_format` (`text`, or `json_object` for an answer that is one valid JSON value),
-  `reasoning_effort` (only `none` or not) and `chat_template_kwargs.enable_thinking`. Tools, `logprobs` and `n` above 1 are refused. Other
-  fields are ignored.
+  `repeat_penalty`, `seed`, `stop`, `stream`, `stream_options.include_usage`, `response_format` (`text`, or `json_object` for an
+  answer that is one valid JSON value, not always an object), `reasoning_effort` (only `none` or not) and
+  `chat_template_kwargs.enable_thinking`. Tools, `logprobs` and `n` above 1 are refused. Other fields are ignored.
 - The reasoning of a model comes as `reasoning_content`, apart from `content`.
 - One answer is generated at a time; others wait in the order in which they came. Hanging up cancels an answer.
 - It listens on 127.0.0.1 only. `--host 0.0.0.0` opens it to the network, but it has neither passwords nor encryption.
 
 ## Models
 
-A model family is one row of the table in [src/model/arch.cpp](src/model/arch.cpp), among them Llama, Mistral, Qwen 2, 2.5 and 3,
-Gemma 1 to 3, Phi 2 and 3, Granite, OLMo 2 and SmolLM3. Checked token by token against llama.cpp with real models: `llama`, `qwen2`,
-`qwen3`, `gemma3`. The others were compared with llama.cpp on small models with random weights only.
+A model family is one row of the table in [src/model/arch.cpp](src/model/arch.cpp), which has almost 80, among them:
 
-Weights can be F32, F16, Q4_0, Q4_1, Q5_0, Q8_0, Q4_K and Q6_K, in any mixture.
+- Llama 2 to 4, Mistral and Mixtral, Qwen 2 to 3.5, Gemma 1 to 4, Phi 2 and 3, DeepSeek 1 to 3, gpt-oss, GLM 4, Granite, OLMo 2, SmolLM3,
+  Falcon, GPT-2;
+- mixture-of-experts variants of these;
+- models that replace some of the attention layers with short convolutions (LFM 2 and 3) or gated delta nets (Qwen 3.5).
 
-There are kernels for AVX2 and NEON, and plain C++ for everything else. AVX2 is used if the CPU has it. Metal is optional (`--gpu`).
+Checked token by token against llama.cpp with real models: `llama`, `qwen2`, `qwen3`, `qwen35`, `gemma3`, `lfm3`. The others were
+compared with llama.cpp on small models with random weights only. Text only: the image and audio parts of a model are not used.
+
+Weights can be F32, F16, Q4_0, Q4_1, Q5_0, Q8_0, Q4_K, Q5_K and Q6_K, in any mixture.
+
+There are kernels for AVX2 and NEON, and plain C++ for everything else. AVX2 is used if the CPU has it. Metal is optional (`--gpu`). The
+NEON and Metal code was adapted to this version without a machine to compile it on.
 
 ## Benchmarks
 

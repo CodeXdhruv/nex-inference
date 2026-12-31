@@ -52,8 +52,14 @@ programs, except for the JSON code, `nex info` and `nex bench`.
 
 ### With drafting
 The drafter looks for the last few tokens earlier in the history and proposes what followed. The model evaluates
-the proposals in one batch. They are accepted while each one equals the token that is picked anyway, so the text is the same as without drafting, and the state
-is rolled back past the rest. With `ENG_DRAFT_AUTO` it is done only while it pays off.
+the proposals in one batch. They are accepted while each one equals the token that is picked anyway, so the text is the same as
+without drafting, and the state is rolled back past the rest. With `ENG_DRAFT_AUTO` it is done only while it pays off: the session measures
+what a batch costs and how often proposals are right.
+
+### Earlier texts
+A new prompt goes on from the live state as far as both texts are the same. The states of other conversations are kept in the prefix cache
+(`cache_mb`), so changing between them does not start again. Keys and values can be cut at any token. The state of a
+convolution or a gated delta net cannot, so for such models a copy is kept at the end of the last message, where the next prompt will differ.
 
 ### Ownership and threads
 - Model: read-only after load, shared by many sessions.
@@ -71,7 +77,8 @@ ordinary layer needs five meeting points. Threads sleep when there is nothing to
 The result does not depend on the number of threads or on how tokens are grouped into batches, down to the last bit.
 
 ### Memory
-- Weights: memory-mapped. Repacked weights are extra private memory, so measure both.
+- Weights: memory-mapped. Repacked weights are private memory; the pages of the file they came from are given back. Only as many are
+  repacked as fit into the free memory.
 - KV cache with F16: `2 x layers x context x kv_heads x head_dim x 2` bytes at most; pages are used as the text grows.
   Layers with a sliding window hold about two windows instead of the whole context.
   Example: 16 layers, 4096 context, 8 KV heads, head_dim 64 = 128 MiB.
@@ -108,13 +115,14 @@ KV entry: string key, u32 type, value. A string is u64 length plus bytes, no ter
 Value types: 0 u8, 1 i8, 2 u16, 3 i16, 4 u32, 5 i32, 6 f32, 7 bool, 8 string, 9 array (u32 element type, u64 count), 10 u64, 11 i64, 12 f64.
 Tensor info: string name, u32 n_dims, u64 dims[n_dims], u32 type, u64 offset.
 Data starts at the next multiple of `general.alignment` (default 32). Offsets are relative to it. dims[0] is the contiguous (row) length.
-Tensor types used: 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0, 8 Q8_0, 12 Q4_K, 14 Q6_K.
+Tensor types used: 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0, 8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K.
 
 Check every length, count, offset and multiplication against file size and overflow.
 
 ### Metadata needed
 `general.architecture`, then `<arch>.` plus: block_count, context_length, embedding_length, feed_forward_length, attention.head_count, attention.head_count_kv, attention.layer_norm_rms_epsilon, rope.freq_base, rope.dimension_count.
-Tokenizer: `tokenizer.ggml.` model (`gpt2` = byte-level BPE), pre, tokens, token_type, merges, eos_token_id.
+Tokenizer: `tokenizer.ggml.` model (`gpt2` = byte-level BPE, `gemma4` = BPE on UTF-8, `llama` = SentencePiece), pre, tokens, scores, token_type,
+merges, bos_token_id, eos_token_id and the ids of other special tokens.
 The rules for splitting text differ per `pre` value. `tokenizer.chat_template` is the Jinja source, `general.sampling.*` suggests settings.
 
 ### Quantization
@@ -155,7 +163,9 @@ may keep a private, rearranged copy of a weight (`pack`).
 keeps working. The callback receives only complete UTF-8. Returning non-zero stops the answer.
 
 ### Prefix cache key
-Model file hash, engine state version, context settings, quantization and the exact token IDs. Any mismatch means recompute. Write to a temp file, then rename. Saved state contains user text, so let the app choose the folder and delete it.
+The states can be kept in a file between runs (`cache_file`). It is refused as a whole unless its checksum is right and it was made with the
+same model file (size and a checksum of 64 of its pages), context size, precision of the KV cache and kernels. Each state belongs to exact token ids. The file
+contains what users wrote, so the app chooses where it is and deletes it.
 
 ### RoPE scaling
 Llama 3.1 and later use scaled RoPE frequencies. If the file has a `rope_freqs.weight` tensor, use it instead of deriving frequencies from `rope.freq_base`.

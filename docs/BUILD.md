@@ -34,7 +34,10 @@ The tests need no model files: they write small models with random weights. Run 
 |---|---|
 | `test_gguf`, `test_model` | loading, also of broken files; the forward pass; rollback |
 | `test_scalar` | kernels against plain C++ |
+| `test_moe`, `test_latent_attention`, `test_recurrent` | the kinds of layers that are not plain attention or feed-forward |
+| `test_packed`, `test_plain_kernels` | kernels for repacked weights |
 | `test_tokenizer`, `test_runtime` | tokenizer; sampler, caches, drafting, JSON grammar |
+| `test_session` | whole answers: drafting, earlier texts, stop strings and JSON do not change what they should not |
 | `test_json`, `test_jinja`, `test_chat_template` | JSON; the template language against Python's Jinja2; messages to prompts |
 | `test_app`, `test_http`, `test_server` | options and model search; requests and replies; the whole server on a socket |
 
