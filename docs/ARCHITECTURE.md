@@ -1,10 +1,9 @@
-# Architecture and technical spec
-
-## Architecture
+# Architecture
 
 ### Layers
-    Bindings   Swift, Kotlin (later Rust, JS)
+    Programs   nex, nex_server            Bindings   Swift, Kotlin
     C API      include/engine.h
+    Text       chat templates, JSON
     Runtime    executor, thread pool, sequence state, session loop, sampler, prefix cache, drafter
     Model      GGUF parser, checked loader, architecture table, tokenizer
     Ops        attention, feed-forward, norms, RoPE
@@ -12,15 +11,17 @@
     Platform   threads, file mapping, CPU detection, timers
 
 A layer calls only layers below it, with one exception: the code that loads a block sits next to the code that runs it, so
-ops use the loader of the model layer, and the state and thread pool of the runtime. Bindings use only the C API.
+ops use the loader of the model layer, and the state and thread pool of the runtime. Bindings use only the C API, and so do the
+programs, except for the JSON code, `nex info` and `nex bench`.
 
 ### Layout
     include/engine.h
-    src/api/  src/runtime/  src/model/  src/ops/
-    src/backend/{scalar,neon,avx2}/
-    src/platform/{posix,windows}/
+    src/api/  src/text/  src/runtime/  src/model/  src/ops/
+    src/backend/{scalar,neon,avx2,metal}/
+    src/platform/posix/
+    src/app/                what nex and nex_server share: finding models, options, the HTTP server
     bindings/{swift,kotlin}/
-    tools/  tests/  bench/  docs/
+    tools/  tests/  docs/
 
 ### What each part does
 | Part | Job | Must not |
@@ -34,6 +35,7 @@ ops use the loader of the model layer, and the state and thread pool of the runt
 | Backend | Kernels | Know about tokens or sessions |
 | Sequence state | Keep what each layer remembers; go back, save, restore | Allocate while generating |
 | Sampler | Turn logits into a token | Change the KV cache |
+| Chat template | Turn messages into a prompt, with the template of the file | Reach anything but its input; run without limits |
 | Prefix cache | Save and restore state by token prefix | Restore state from another model or config |
 | Drafter | Propose tokens from history | Decide what is accepted |
 | Platform | Hide OS differences | Contain model logic |
@@ -42,14 +44,16 @@ ops use the loader of the model layer, and the state and thread pool of the runt
 1. Load: map the file, find the table row of its architecture, read metadata, and build a list of layers. Every tensor
    passes one check of type and shape, and a tensor that nothing uses is an error.
 2. Session: allocate sequence state, scratch memory and thread pool.
-3. Tokenize the prompt.
+3. Chat: render the messages with the template of the file. Then tokenize the prompt.
 4. Find the longest saved prefix and restore it.
 5. Prefill the remaining tokens in batches.
 6. Decode: the same forward pass with one token, sampler, callback.
 7. Stop on end token, limit, full context or cancel.
 
 ### With drafting
-The drafter looks for the last few tokens earlier in the history and proposes what followed. The model evaluates the proposals in one batch. Accept while each proposal equals the token the model picks, then roll the KV position back past the rest. v1 allows this with greedy sampling only. Turn it off for the session when acceptance stays low.
+The drafter looks for the last few tokens earlier in the history and proposes what followed. The model evaluates
+the proposals in one batch. They are accepted while each one equals the token that is picked anyway, so the text is the same as without drafting, and the state
+is rolled back past the rest. With `ENG_DRAFT_AUTO` it is done only while it pays off.
 
 ### Ownership and threads
 - Model: read-only after load, shared by many sessions.
@@ -77,6 +81,25 @@ The result does not depend on the number of threads or on how tokens are grouped
 New chip: add a backend folder. New OS: add a platform folder. New transformer: add a row to `src/model/arch.cpp`.
 New kind of layer: add a file in `src/ops/` that implements `Mixer` or `Ffn` and its loader (`src/model/layer.h`).
 
+### Chat templates
+`src/text/` has an interpreter for the part of Jinja that templates use: `if`, `for`, `set`, `macro`, `namespace`, filters, tests, slices,
+and the methods of strings and lists. `tests/test_jinja.cpp` compares it with what Python prints. A template comes with the model file, so it is
+not trusted: nesting, steps, memory and output are limited, and it sees nothing but the messages and the clock.
+
+Some templates refuse system messages, or lose them without a word, or want content in parts. `chat_prompt` notices this and tries again with
+the messages rewritten: the system message goes in front of the next one of the user. If the template cannot be used at all, the format of the
+family it belongs to is used (ChatML, Llama 3, Gemma, Mistral, Phi, Zephyr), and `eng_last_error` says so. If the tokenizer adds BOS,
+the one of the template is left out.
+
+An answer goes into the history with its reasoning in `<think>` tags. The template gets it as `reasoning_content` and decides
+whether the model should see it again.
+
+### Server
+Every connection has a thread (64 at most) with time limits for reading and writing. It parses the request, renders the prompt and
+puts a job in a queue. One thread owns the only session and takes the jobs in order, so the prefix cache serves all conversations. The text goes into
+the job, and the connection sends it at the speed of its client: a slow client holds up nobody. While it waits, the connection looks five times a second whether
+the client has hung up, and then takes the job back or cancels it.
+
 ## Technical spec
 
 ### GGUF v3 (little-endian)
@@ -92,7 +115,7 @@ Check every length, count, offset and multiplication against file size and overf
 ### Metadata needed
 `general.architecture`, then `<arch>.` plus: block_count, context_length, embedding_length, feed_forward_length, attention.head_count, attention.head_count_kv, attention.layer_norm_rms_epsilon, rope.freq_base, rope.dimension_count.
 Tokenizer: `tokenizer.ggml.` model (`gpt2` = byte-level BPE), pre, tokens, token_type, merges, eos_token_id.
-The pre-tokenizer splitting rules differ per `pre` value. Implement only those of your test models.
+The rules for splitting text differ per `pre` value. `tokenizer.chat_template` is the Jinja source, `general.sampling.*` suggests settings.
 
 ### Quantization
 | Type | Block | Value |
@@ -127,19 +150,9 @@ Per layer `blk.N.`: attn_norm, attn_q, attn_k, attn_v, attn_output, ffn_norm, ff
 `BackendOps` in `src/backend/backend.h`. For quantized weights, activations are first quantized to 8-bit blocks. A backend
 may keep a private, rearranged copy of a weight (`pack`).
 
-### C API (draft)
-    eng_status eng_model_load(const char *path, eng_model **out);
-    eng_status eng_session_new(eng_model *m, const eng_params *p, eng_session **out);
-    eng_status eng_generate(eng_session *s, const char *prompt,
-                            eng_token_cb cb, void *user);
-    void       eng_cancel(eng_session *s);
-    void       eng_session_free(eng_session *s);
-    void       eng_model_free(eng_model *m);
-    const char *eng_last_error(void);   /* per thread */
-
-eng_params: struct_size, n_ctx, n_threads, max_tokens, temperature, top_k, top_p, seed, draft_max.
-Status: OK, BAD_ARG, IO, BAD_MODEL, UNSUPPORTED, NO_MEMORY, CONTEXT_FULL, CANCELLED.
-The callback receives only complete UTF-8. Returning non-zero stops generation.
+### C API
+`include/engine.h` is the description. It only grows: `eng_params` and `eng_stats` start with their size, so a program built against an older header
+keeps working. The callback receives only complete UTF-8. Returning non-zero stops the answer.
 
 ### Prefix cache key
 Model file hash, engine state version, context settings, quantization and the exact token IDs. Any mismatch means recompute. Write to a temp file, then rename. Saved state contains user text, so let the app choose the folder and delete it.
