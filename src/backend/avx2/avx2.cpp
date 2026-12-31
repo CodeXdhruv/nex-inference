@@ -5,6 +5,9 @@
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__AVX2__)
 
 #include <immintrin.h>
+#if defined(__GNUC__) || defined(__clang__)
+#include <cpuid.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -315,8 +318,16 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
 
 int avx2_supported() {
 #if defined(__GNUC__) || defined(__clang__)
-    // Everything this file is compiled with.
-    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c") ? 1 : 0;
+    // Everything this file is compiled with, and a system that saves the upper halves of the registers. The
+    // same question to __builtin_cpu_supports links 5 KB of names of processors.
+    constexpr unsigned kNeeded = bit_FMA | bit_F16C | bit_AVX | bit_OSXSAVE;
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (__get_cpuid(1, &a, &b, &c, &d) == 0 || (c & kNeeded) != kNeeded) {
+        return 0;
+    }
+    unsigned saved = 0;
+    __asm__("xgetbv" : "=a"(saved), "=d"(d) : "c"(0));
+    return (saved & 6) == 6 && __get_cpuid_count(7, 0, &a, &b, &c, &d) != 0 && (b & bit_AVX2) != 0 ? 1 : 0;
 #elif defined(_MSC_VER)
     return 1;
 #else
