@@ -5,13 +5,14 @@
 #include "runtime/prefix_cache.h"
 #include "runtime/thread_pool.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
@@ -202,6 +203,35 @@ static void test_thread_pool() {
     }
 }
 
+// Steps start only when the one before them is complete, whatever their size, and pieces are aligned.
+static void test_parallel_steps() {
+    eng::ThreadPool pool(4);
+    std::vector<int> a(1000), b(1000);
+    for (int round = 0; round < 200; ++round) {
+        int total = 0;
+        pool.run([&](eng::Worker& w) {
+            w.each(1000, 16, [&](int begin, int end) {
+                CHECK(begin % 16 == 0 && (end % 16 == 0 || end == 1000));
+                for (int i = begin; i < end; ++i) a[static_cast<size_t>(i)] = i + round;
+            });
+            w.each(1000, 8, [&](int begin, int end) {
+                for (int i = begin; i < end; ++i) b[static_cast<size_t>(i)] = a[static_cast<size_t>(999 - i)];
+            });
+            w.each(1, 1, [&](int, int) {
+                for (int v : b) total += v - round;
+            });
+            w.each(1, 1, [&](int, int) { total *= 2; });
+            w.each(1000, 64, [&](int begin, int end) {
+                for (int i = begin; i < end; ++i) a[static_cast<size_t>(i)] = total;
+            });
+        });
+        CHECK(a.front() == 999000 && a.back() == 999000);
+        if (round % 50 == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2)); // let the workers fall asleep
+        }
+    }
+}
+
 static void test_c_api() {
     eng_model* m = nullptr;
     CHECK(eng_model_load(nullptr, &m) == ENG_BAD_ARG);
@@ -265,6 +295,7 @@ int main() {
     test_json_grammar();
     test_ngram_drafter();
     test_thread_pool();
+    test_parallel_steps();
     test_c_api();
     std::puts("test_runtime: PASS");
     return 0;
