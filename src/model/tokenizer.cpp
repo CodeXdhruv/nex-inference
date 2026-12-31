@@ -1,704 +1,381 @@
-#include "tokenizer.h"
+#include "model/tokenizer.h"
 
-#include "gguf.h"
+#include "model/pretokenizer.h"
+#include "model/unicode.h"
 
+#include <algorithm>
 #include <array>
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
-#include <limits>
-#include <string>
-#include <unordered_map>
-#include <utility>
-#include <variant>
-#include <vector>
+#include <cstdlib>
+#include <functional>
 
 namespace eng {
 
 namespace {
 
-std::string make_merge_key(const std::string& a, const std::string& b) {
-    std::string key;
-    key.reserve(a.size() + 1 + b.size());
-    key.append(a);
-    key.push_back('\0');
-    key.append(b);
-    return key;
+constexpr std::string_view kMetaSpace = "\xE2\x96\x81"; // U+2581, a space in SentencePiece vocabularies
+
+// An entry of Tokenizer::pairs_ is the ids of both parts, 21 bits each, and the rank of their merge.
+constexpr int kRankBits = 22;
+constexpr uint64_t kRankMask = (uint64_t{1} << kRankBits) - 1;
+
+constexpr uint64_t pair_key(uint32_t left, uint32_t right) {
+    return static_cast<uint64_t>(left) << 21 | right;
 }
 
-void append_utf8(std::string& out, uint32_t cp) {
-    if (cp <= 0x7F) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp <= 0x7FF) {
-        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp <= 0xFFFF) {
-        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp <= 0x10FFFF) {
-        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    }
+constexpr uint64_t pair_hash(uint64_t key) {
+    key *= 0x9E3779B97F4A7C15u;
+    return key ^ key >> 32;
 }
 
-bool decode_utf8(const std::string& s, size_t& pos, uint32_t& cp) {
-    if (pos >= s.size()) {
-        return false;
-    }
-    const auto b0 = static_cast<uint8_t>(s[pos]);
-    if (b0 < 0x80) {
-        cp = b0;
-        ++pos;
-        return true;
-    }
-    if ((b0 & 0xE0) == 0xC0 && pos + 1 < s.size()) {
-        const auto b1 = static_cast<uint8_t>(s[pos + 1]);
-        if ((b1 & 0xC0) != 0x80) {
-            return false;
-        }
-        cp = ((static_cast<uint32_t>(b0 & 0x1F) << 6) |
-              static_cast<uint32_t>(b1 & 0x3F));
-        pos += 2;
-        return cp >= 0x80;
-    }
-    if ((b0 & 0xF0) == 0xE0 && pos + 2 < s.size()) {
-        const auto b1 = static_cast<uint8_t>(s[pos + 1]);
-        const auto b2 = static_cast<uint8_t>(s[pos + 2]);
-        if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) {
-            return false;
-        }
-        cp = ((static_cast<uint32_t>(b0 & 0x0F) << 12) |
-              (static_cast<uint32_t>(b1 & 0x3F) << 6) |
-              static_cast<uint32_t>(b2 & 0x3F));
-        pos += 3;
-        return cp >= 0x800;
-    }
-    if ((b0 & 0xF8) == 0xF0 && pos + 3 < s.size()) {
-        const auto b1 = static_cast<uint8_t>(s[pos + 1]);
-        const auto b2 = static_cast<uint8_t>(s[pos + 2]);
-        const auto b3 = static_cast<uint8_t>(s[pos + 3]);
-        if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
-            return false;
-        }
-        cp = ((static_cast<uint32_t>(b0 & 0x07) << 18) |
-              (static_cast<uint32_t>(b1 & 0x3F) << 12) |
-              (static_cast<uint32_t>(b2 & 0x3F) << 6) |
-              static_cast<uint32_t>(b3 & 0x3F));
-        pos += 4;
-        return cp >= 0x10000 && cp <= 0x10FFFF;
-    }
-    return false;
+// GPT-2's alphabet: every byte has a printable character.
+constexpr uint32_t char_of_byte(uint8_t b) {
+    return b < 33 ? 256u + b : b >= 127 && b < 161 ? 162u + b : b == 173 ? 323u : b;
 }
 
-struct ByteTables {
-    std::array<std::string, 256> byte_to_utf8;
-    std::unordered_map<uint32_t, uint8_t> cp_to_byte;
-
-    ByteTables() {
-        cp_to_byte.reserve(256);
-        uint32_t next_cp = 256;
-        for (int i = 0; i < 256; ++i) {
-            const bool direct = (i >= 33 && i <= 126) ||
-                                (i >= 161 && i <= 172) ||
-                                (i >= 174 && i <= 255);
-            const uint32_t cp = direct ? static_cast<uint32_t>(i) : next_cp++;
-            append_utf8(byte_to_utf8[static_cast<size_t>(i)], cp);
-            cp_to_byte[cp] = static_cast<uint8_t>(i);
-        }
-    }
-};
-
-const ByteTables& get_byte_tables() {
-    static const ByteTables tables;
-    return tables;
+// The byte, or -1 if the character is not in the alphabet.
+int byte_of_char(uint32_t code) {
+    const uint32_t b = code < 256 ? code : code < 289 ? code - 256 : code < 323 ? code - 162 : 173;
+    return code < 324 && char_of_byte(static_cast<uint8_t>(b)) == code ? static_cast<int>(b) : -1;
 }
 
-bool is_newline(uint8_t c) {
-    return c == '\n' || c == '\r';
-}
-
-bool is_horiz_space(uint8_t c) {
-    return c == ' ' || c == '\t';
-}
-
-bool is_ascii_digit(uint8_t c) {
-    return c >= '0' && c <= '9';
-}
-
-bool is_word_byte(uint8_t c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80;
-}
-
-// Simple regex-free pre-tokenizer approximating GPT-2 splitting.
-// Every byte of input is emitted in exactly one piece, in order.
-std::vector<std::string> pre_tokenize(const std::string& text) {
-    std::vector<std::string> pieces;
-    const size_t n = text.size();
-    size_t i = 0;
-
-    while (i < n) {
-        const auto c = static_cast<uint8_t>(text[i]);
-
-        if (is_newline(c)) {
-            const size_t start = i;
-            while (i < n && is_newline(static_cast<uint8_t>(text[i]))) {
-                ++i;
-            }
-            pieces.push_back(text.substr(start, i - start));
-            continue;
-        }
-
-        size_t start = i;
-        if (is_horiz_space(c)) {
-            size_t ws_end = i;
-            while (ws_end < n && is_horiz_space(static_cast<uint8_t>(text[ws_end]))) {
-                ++ws_end;
-            }
-            if (ws_end == n || is_newline(static_cast<uint8_t>(text[ws_end]))) {
-                pieces.push_back(text.substr(start, ws_end - start));
-                i = ws_end;
-                continue;
-            }
-            if (ws_end - start > 1) {
-                pieces.push_back(text.substr(start, ws_end - start - 1));
-                start = ws_end - 1;
-            }
-            i = ws_end;
-        }
-
-        const auto next = static_cast<uint8_t>(text[i]);
-        if (is_word_byte(next)) {
-            while (i < n && is_word_byte(static_cast<uint8_t>(text[i]))) {
-                ++i;
-            }
-        } else if (is_ascii_digit(next)) {
-            while (i < n && is_ascii_digit(static_cast<uint8_t>(text[i]))) {
-                ++i;
-            }
-        } else {
-            while (i < n) {
-                const auto p = static_cast<uint8_t>(text[i]);
-                if (is_newline(p) || is_horiz_space(p) || is_word_byte(p) || is_ascii_digit(p)) {
-                    break;
-                }
-                ++i;
-            }
-        }
-        pieces.push_back(text.substr(start, i - start));
+std::string replace_all(std::string_view s, std::string_view from, std::string_view to) {
+    std::string out;
+    out.reserve(s.size() + s.size() / 2);
+    for (size_t at; (at = s.find(from)) != s.npos; s.remove_prefix(at + from.size())) {
+        out.append(s, 0, at).append(to);
     }
-
-    return pieces;
-}
-
-std::vector<std::string> bpe_merge(
-    std::vector<std::string> symbols,
-    const std::unordered_map<std::string, uint32_t>& merge_rank) {
-    if (symbols.size() <= 1 || merge_rank.empty()) {
-        return symbols;
-    }
-
-    while (symbols.size() > 1) {
-        uint32_t best_rank = UINT32_MAX;
-        size_t best_idx = 0;
-
-        for (size_t i = 0; i + 1 < symbols.size(); ++i) {
-            const auto it = merge_rank.find(make_merge_key(symbols[i], symbols[i + 1]));
-            if (it != merge_rank.end() && it->second < best_rank) {
-                best_rank = it->second;
-                best_idx = i;
-            }
-        }
-
-        if (best_rank == UINT32_MAX) {
-            break;
-        }
-
-        symbols[best_idx] += symbols[best_idx + 1];
-        symbols.erase(symbols.begin() + static_cast<std::ptrdiff_t>(best_idx + 1));
-    }
-
-    return symbols;
-}
-
-bool map_all_tokens(const std::vector<std::string>& symbols,
-                    const std::unordered_map<std::string, uint32_t>& token_to_id,
-                    std::vector<uint32_t>& out_ids) {
-    out_ids.clear();
-    out_ids.reserve(symbols.size());
-    for (const auto& sym : symbols) {
-        const auto it = token_to_id.find(sym);
-        if (it == token_to_id.end()) {
-            return false;
-        }
-        out_ids.push_back(it->second);
-    }
-    return true;
-}
-
-constexpr const char* kSpmSpace = "\xE2\x96\x81";
-constexpr size_t kSpmSpaceLen = 3;
-
-int hex_digit(char c) {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'A' && c <= 'F') {
-        return 10 + (c - 'A');
-    }
-    if (c >= 'a' && c <= 'f') {
-        return 10 + (c - 'a');
-    }
-    return -1;
-}
-
-std::string format_byte_token(uint8_t b) {
-    static constexpr char kHex[] = "0123456789ABCDEF";
-    std::string tok = "<0x00>";
-    tok[3] = kHex[b >> 4];
-    tok[4] = kHex[b & 0x0F];
-    return tok;
-}
-
-bool parse_byte_token(const std::string& tok, uint8_t& out) {
-    if (tok.size() != 6 || tok[0] != '<' || tok[1] != '0' || tok[2] != 'x' || tok[5] != '>') {
-        return false;
-    }
-    const int hi = hex_digit(tok[3]);
-    const int lo = hex_digit(tok[4]);
-    if (hi < 0 || lo < 0) {
-        return false;
-    }
-    out = static_cast<uint8_t>((hi << 4) | lo);
-    return true;
-}
-
-void encode_spm_segment(const std::string& segment,
-                        const std::unordered_map<std::string, uint32_t>& token_to_id,
-                        const std::vector<float>& scores,
-                        std::vector<uint32_t>& ids) {
-    if (segment.empty()) {
-        return;
-    }
-
-    // Replace ASCII spaces with SentencePiece marker (U+2581).
-    std::string norm;
-    norm.reserve(segment.size() + 8);
-    for (char c : segment) {
-        if (c == ' ') {
-            norm.append(kSpmSpace, kSpmSpaceLen);
-        } else {
-            norm.push_back(c);
-        }
-    }
-
-    // Split into initial UTF-8 codepoints, falling back to <0xXX> byte tokens.
-    std::vector<std::string> syms;
-    syms.reserve(norm.size());
-    size_t pos = 0;
-    while (pos < norm.size()) {
-        const size_t start = pos;
-        uint32_t cp = 0;
-        if (decode_utf8(norm, pos, cp)) {
-            std::string unit = norm.substr(start, pos - start);
-            if (token_to_id.find(unit) != token_to_id.end()) {
-                syms.push_back(std::move(unit));
-            } else {
-                for (size_t k = start; k < pos; ++k) {
-                    syms.push_back(format_byte_token(static_cast<uint8_t>(norm[k])));
-                }
-            }
-        } else {
-            syms.push_back(format_byte_token(static_cast<uint8_t>(norm[pos])));
-            ++pos;
-        }
-    }
-
-    // Greedily merge adjacent pairs by highest merged token score.
-    std::string candidate;
-    while (syms.size() > 1) {
-        bool found = false;
-        float best_score = -std::numeric_limits<float>::infinity();
-        size_t best_idx = 0;
-
-        for (size_t i = 0; i + 1 < syms.size(); ++i) {
-            candidate.assign(syms[i]);
-            candidate.append(syms[i + 1]);
-            const auto it = token_to_id.find(candidate);
-            if (it != token_to_id.end()) {
-                const float sc = (it->second < scores.size()) ? scores[it->second] : 0.0f;
-                if (!found || sc > best_score) {
-                    found = true;
-                    best_score = sc;
-                    best_idx = i;
-                }
-            }
-        }
-
-        if (!found) {
-            break;
-        }
-
-        syms[best_idx] += syms[best_idx + 1];
-        syms.erase(syms.begin() + static_cast<std::ptrdiff_t>(best_idx + 1));
-    }
-
-    for (const auto& sym : syms) {
-        const auto it = token_to_id.find(sym);
-        if (it != token_to_id.end()) {
-            ids.push_back(it->second);
-        }
-    }
+    return out.append(s);
 }
 
 } // namespace
 
-bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
-    const GgufValue* model_val = gguf.get_kv("tokenizer.ggml.model");
-    std::string model;
-    if (model_val == nullptr || !model_val->as_str(model)) {
-        err = "Missing or invalid tokenizer.ggml.model";
+uint32_t Tokenizer::find(std::string_view text) const {
+    const uint32_t id = strings_.find(text);
+    return id < attrs_.size() ? id : kNone;
+}
+
+// Here and not with the rest of the loading code because it takes most of the time and is worth optimizing for speed.
+bool Tokenizer::set_merges(const std::vector<std::string_view>& merges, std::string& err) {
+    if (merges.size() >= kRankMask) {
+        err = "too many merges";
         return false;
     }
-    const bool is_spm = (model == "llama");
-    if (model != "gpt2" && !is_spm) {
-        err = "Unsupported tokenizer.ggml.model: " + model;
-        return false;
+    size_t slots = 16;
+    while (slots < merges.size() + merges.size() / 2) {
+        slots *= 2;
     }
+    pairs_.assign(slots, UINT64_MAX);
+    merged_.assign(merges.size(), kNone);
 
-    std::string pre = "default";
-    if (const GgufValue* pre_val = gguf.get_kv("tokenizer.ggml.pre")) {
-        if (!pre_val->as_str(pre)) {
-            err = "Invalid tokenizer.ggml.pre";
+    // Left part, right part and result of a merge.
+    struct Line {
+        std::array<std::string_view, 3> text;
+        std::array<uint64_t, 3> hash;
+        std::array<uint32_t, 3> id;
+        std::string whole;
+        bool used;
+    };
+    std::array<Line, 32> block;
+    for (size_t first = 0; first < merges.size(); first += block.size()) {
+        const size_t n = std::min(block.size(), merges.size() - first);
+        if (strings_.size() + 3 * n >= StringTable::kMaxCount) {
+            err = "the vocabulary is too large";
             return false;
         }
-    }
-
-    const GgufValue* tokens_val = gguf.get_kv("tokenizer.ggml.tokens");
-    if (tokens_val == nullptr || tokens_val->type != GgufType::Array) {
-        err = "Missing or invalid tokenizer.ggml.tokens";
-        return false;
-    }
-    const auto& tokens_arr = std::get<GgufArray>(tokens_val->data);
-    if (tokens_arr.elem_type != GgufType::String || tokens_arr.strings.empty()) {
-        err = "tokenizer.ggml.tokens must be a non-empty string array";
-        return false;
-    }
-
-    std::vector<std::pair<std::string, std::string>> merges;
-    if (const GgufValue* merges_val = gguf.get_kv("tokenizer.ggml.merges")) {
-        if (merges_val->type != GgufType::Array) {
-            err = "Invalid tokenizer.ggml.merges";
-            return false;
-        }
-        const auto& merges_arr = std::get<GgufArray>(merges_val->data);
-        if (merges_arr.elem_type != GgufType::String) {
-            err = "tokenizer.ggml.merges must be a string array";
-            return false;
-        }
-        merges.reserve(merges_arr.strings.size());
-        for (const std::string_view entry : merges_arr.strings) {
-            const size_t sp = entry.find(' ');
-            if (sp == std::string::npos) {
-                err = "Invalid merge entry (missing space): " + std::string(entry);
-                return false;
+        for (size_t i = 0; i < n; ++i) {
+            Line& line = block[i];
+            const std::string_view merge = merges[first + i].substr(0, merges[first + i].find('\0'));
+            const size_t space = merge.find(' ', 1);
+            line.used = space != merge.npos && space + 1 != merge.size(); // otherwise it can never apply
+            if (line.used) {
+                line.text = {merge.substr(0, space), merge.substr(space + 1), {}};
+                line.whole.assign(line.text[0]).append(line.text[1]);
+                line.text[2] = line.whole;
+                for (size_t k = 0; k < 3; ++k) {
+                    line.hash[k] = StringTable::hash(line.text[k]);
+                }
             }
-            merges.emplace_back(entry.substr(0, sp), entry.substr(sp + 1));
         }
-    }
-
-    uint32_t bos_id = UINT32_MAX;
-    if (const GgufValue* bos_val = gguf.get_kv("tokenizer.ggml.bos_token_id")) {
-        if (!bos_val->as_u32(bos_id)) {
-            err = "Invalid tokenizer.ggml.bos_token_id";
-            return false;
-        }
-    }
-
-    uint32_t eos_id = UINT32_MAX;
-    if (const GgufValue* eos_val = gguf.get_kv("tokenizer.ggml.eos_token_id")) {
-        if (!eos_val->as_u32(eos_id)) {
-            err = "Invalid tokenizer.ggml.eos_token_id";
-            return false;
-        }
-    }
-
-    for (uint32_t* id : {&bos_id, &eos_id}) {
-        if (*id != UINT32_MAX && *id >= tokens_arr.strings.size()) {
-            err = "tokenizer.ggml.bos_token_id or eos_token_id is not in the vocabulary";
-            return false;
-        }
-    }
-    add_bos_ = false;
-    if (const GgufValue* add_val = gguf.get_kv("tokenizer.ggml.add_bos_token")) {
-        if (add_val->type != GgufType::Bool) {
-            err = "Invalid tokenizer.ggml.add_bos_token";
-            return false;
-        }
-        add_bos_ = std::get<bool>(add_val->data);
-    }
-
-    std::vector<float> scores;
-    if (is_spm) {
-        if (const GgufValue* scores_val = gguf.get_kv("tokenizer.ggml.scores")) {
-            if (scores_val->type != GgufType::Array) {
-                err = "Invalid tokenizer.ggml.scores";
-                return false;
+        for (int stage = 0; stage < 3; ++stage) {
+            for (size_t i = 0; i < n; ++i) {
+                for (size_t k = 0; k < 3 && block[i].used; ++k) {
+                    strings_.prefetch(block[i].hash[k], stage);
+                }
             }
-            const auto& scores_arr = std::get<GgufArray>(scores_val->data);
-            if (scores_arr.elem_type != GgufType::F32) {
-                err = "tokenizer.ggml.scores must be an F32 array";
-                return false;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            Line& line = block[i];
+            for (size_t k = 0; k < 3 && line.used; ++k) {
+                line.id[k] = strings_.find(line.text[k], line.hash[k]);
+                if (line.id[k] == kNone) {
+                    line.id[k] = strings_.add(line.text[k]);
+                }
             }
-            if (scores_arr.count != tokens_arr.strings.size() ||
-                scores_arr.raw.size() < scores_arr.count * sizeof(float)) {
-                err = "tokenizer.ggml.scores length mismatch with tokens";
-                return false;
+            if (line.used) {
+                prefetch(&pairs_[pair_hash(pair_key(line.id[0], line.id[1])) & (slots - 1)]);
             }
-            scores.resize(static_cast<size_t>(scores_arr.count));
-            std::memcpy(scores.data(), scores_arr.raw.data(), scores.size() * sizeof(float));
-        } else {
-            scores.assign(tokens_arr.strings.size(), 0.0f);
+        }
+        for (size_t i = 0; i < n; ++i) {
+            const Line& line = block[i];
+            if (!line.used) {
+                continue;
+            }
+            merged_[first + i] = line.id[2];
+            const uint64_t key = pair_key(line.id[0], line.id[1]);
+            size_t at = pair_hash(key) & (slots - 1);
+            while (pairs_[at] != UINT64_MAX && pairs_[at] >> kRankBits != key) {
+                at = (at + 1) & (slots - 1);
+            }
+            if (pairs_[at] == UINT64_MAX) { // of equal merges the first one counts
+                pairs_[at] = key << kRankBits | (first + i);
+            }
         }
     }
-
-    init_vocab({tokens_arr.strings.begin(), tokens_arr.strings.end()}, std::move(merges), bos_id, eos_id, std::move(pre),
-               is_spm, std::move(scores));
     return true;
 }
 
-void Tokenizer::init_vocab(std::vector<std::string> tokens,
-                           std::vector<std::pair<std::string, std::string>> merges,
-                           uint32_t bos_id,
-                           uint32_t eos_id,
-                           std::string pre,
-                           bool is_spm,
-                           std::vector<float> scores) {
-    tokens_ = std::move(tokens);
-
-    token_to_id_.clear();
-    token_to_id_.reserve(tokens_.size());
-    for (size_t i = 0; i < tokens_.size(); ++i) {
-        token_to_id_.emplace(tokens_[i], static_cast<uint32_t>(i));
+uint32_t Tokenizer::rank_of(uint32_t left, uint32_t right) const {
+    if (pairs_.empty() || left == kNone || right == kNone) {
+        return kNone;
     }
-
-    merge_rank_.clear();
-    merge_rank_.reserve(merges.size());
-    for (size_t i = 0; i < merges.size(); ++i) {
-        merge_rank_.emplace(make_merge_key(merges[i].first, merges[i].second),
-                            static_cast<uint32_t>(i));
+    const uint64_t key = pair_key(left, right);
+    const size_t mask = pairs_.size() - 1;
+    for (size_t i = pair_hash(key) & mask;; i = (i + 1) & mask) {
+        if (pairs_[i] >> kRankBits == key) {
+            return static_cast<uint32_t>(pairs_[i] & kRankMask);
+        }
+        if (pairs_[i] == UINT64_MAX) {
+            return kNone;
+        }
     }
-
-    bos_id_ = bos_id;
-    eos_id_ = eos_id;
-    pre_type_ = std::move(pre);
-    is_spm_ = is_spm;
-    scores_ = std::move(scores);
 }
 
-std::vector<uint32_t> Tokenizer::encode(const std::string& text, bool add_bos) const {
-    std::vector<uint32_t> ids;
-    if (add_bos && bos_id_ != UINT32_MAX) {
-        ids.push_back(bos_id_);
-    }
-    if (text.empty()) {
-        return ids;
-    }
-
-    if (is_spm_) {
-        static constexpr std::array<const char*, 2> kFixedSpecials = {
-            "<start_of_turn>",
-            "<end_of_turn>",
-        };
-
-        size_t cursor = 0;
-        while (cursor < text.size()) {
-            size_t best_pos = std::string::npos;
-            size_t best_len = 0;
-            uint32_t best_id = 0;
-
-            for (const char* sp : kFixedSpecials) {
-                const auto sp_it = token_to_id_.find(sp);
-                if (sp_it == token_to_id_.end()) {
-                    continue;
-                }
-                const size_t pos = text.find(sp, cursor);
-                if (pos != std::string::npos && pos < best_pos) {
-                    best_pos = pos;
-                    best_len = std::strlen(sp);
-                    best_id = sp_it->second;
-                }
-            }
-
-            size_t search = cursor;
-            while (search < text.size() && (best_pos == std::string::npos || search < best_pos)) {
-                const size_t open = text.find("<|", search);
-                if (open == std::string::npos || (best_pos != std::string::npos && open >= best_pos)) {
-                    break;
-                }
-                const size_t close = text.find("|>", open + 2);
-                if (close == std::string::npos) {
-                    break;
-                }
-                const size_t len = (close + 2) - open;
-                const auto sp_it = token_to_id_.find(text.substr(open, len));
-                if (sp_it != token_to_id_.end()) {
-                    best_pos = open;
-                    best_len = len;
-                    best_id = sp_it->second;
-                    break;
-                }
-                search = open + 2;
-            }
-
-            if (best_pos == std::string::npos) {
-                encode_spm_segment(text.substr(cursor), token_to_id_, scores_, ids);
-                break;
-            }
-
-            encode_spm_segment(text.substr(cursor, best_pos - cursor), token_to_id_, scores_, ids);
-            ids.push_back(best_id);
-            cursor = best_pos + best_len;
-        }
-
-        return ids;
-    }
-
-    const ByteTables& tables = get_byte_tables();
-    std::vector<uint32_t> piece_ids;
-
-    auto encode_segment = [&](const std::string& segment) {
-        if (segment.empty()) {
-            return;
-        }
-        const std::vector<std::string> pieces = pre_tokenize(segment);
-        for (const auto& piece : pieces) {
-            std::vector<std::string> gpt2_syms;
-            gpt2_syms.reserve(piece.size());
-            for (char ch : piece) {
-                gpt2_syms.push_back(tables.byte_to_utf8[static_cast<uint8_t>(ch)]);
-            }
-
-            const std::vector<std::string> merged_gpt2 = bpe_merge(std::move(gpt2_syms), merge_rank_);
-            if (map_all_tokens(merged_gpt2, token_to_id_, piece_ids)) {
-                ids.insert(ids.end(), piece_ids.begin(), piece_ids.end());
-                continue;
-            }
-
-            // Graceful fallback for plain UTF-8 vocabs (e.g., simple unit tests).
-            const auto direct_it = token_to_id_.find(piece);
-            if (direct_it != token_to_id_.end()) {
-                ids.push_back(direct_it->second);
-                continue;
-            }
-
-            std::vector<std::string> raw_syms;
-            raw_syms.reserve(piece.size());
-            for (char ch : piece) {
-                raw_syms.emplace_back(1, ch);
-            }
-            const std::vector<std::string> merged_raw = bpe_merge(std::move(raw_syms), merge_rank_);
-            for (const auto& sym : merged_raw) {
-                const auto it = token_to_id_.find(sym);
-                if (it != token_to_id_.end()) {
-                    ids.push_back(it->second);
-                }
-            }
-        }
+// Working memory for one call of encode().
+struct Tokenizer::Encoder {
+    // A part of the text. Neighbours are merged until no pair of them has a rank.
+    struct Symbol {
+        uint32_t begin;
+        uint32_t size;
+        uint32_t id;
+        uint32_t prev;
+        uint32_t next;
+        uint32_t rank;   // of the merge with the next one, kNone if there is none
+        uint32_t merged; // what that merge makes
     };
 
-    // Match special tokens like <|im_start|>, <|im_end|>, <|endoftext|> directly.
-    size_t cursor = 0;
-    while (cursor < text.size()) {
-        const size_t open = text.find("<|", cursor);
-        if (open == std::string::npos) {
-            encode_segment(text.substr(cursor));
-            break;
+    const Tokenizer& t;
+    std::vector<uint32_t>& ids;
+    std::vector<Symbol> symbols;
+    std::vector<uint64_t> queue; // rank << 32 | symbol, so the best rank comes first and then the leftmost place
+    std::vector<Char> chars;
+    std::vector<uint32_t> ends;
+    std::string word;
+
+    // Cuts `text` into characters.
+    void start(std::string_view text) {
+        symbols.clear();
+        for (size_t i = 0; i < text.size();) {
+            const size_t n = std::min(utf8_length(text[i]), text.size() - i);
+            const auto at = static_cast<uint32_t>(symbols.size());
+            uint32_t id = kNone;
+            if (t.kind_ != Kind::SentencePiece) {
+                const auto b = static_cast<uint8_t>(text[i]);
+                id = n == 1 ? t.chars_[b & 0x7F] : n == 2 ? t.chars_[(b & 0x1Fu) << 6 | (static_cast<uint8_t>(text[i + 1]) & 0x3Fu)] : t.strings_.find(text.substr(i, n));
+            }
+            symbols.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(n), id, at - 1, at + 1, kNone, kNone});
+            i += n;
         }
-        const size_t close = text.find("|>", open + 2);
-        if (close == std::string::npos) {
-            encode_segment(text.substr(cursor));
-            break;
+        symbols.back().next = kNone;
+    }
+
+    // Looks up the merge of a symbol with the next one.
+    bool rate(std::string_view text, Symbol& a) const {
+        a.rank = kNone;
+        if (a.next == kNone) {
+            return false;
         }
-        const std::string candidate = text.substr(open, (close + 2) - open);
-        const auto sp_it = token_to_id_.find(candidate);
-        if (sp_it != token_to_id_.end()) {
-            encode_segment(text.substr(cursor, open - cursor));
-            ids.push_back(sp_it->second);
-            cursor = close + 2;
+        const Symbol& b = symbols[a.next];
+        if (t.kind_ == Kind::SentencePiece) {
+            a.merged = t.find(text.substr(a.begin, a.size + b.size));
+            a.rank = a.merged == kNone ? kNone : t.order_[a.merged];
         } else {
-            encode_segment(text.substr(cursor, (open + 2) - cursor));
-            cursor = open + 2;
+            a.rank = t.rank_of(a.id, b.id);
+            a.merged = a.rank == kNone ? kNone : t.merged_[a.rank];
+        }
+        return a.rank != kNone;
+    }
+
+    void merge(std::string_view text) {
+        queue.clear();
+        for (uint32_t i = 0; i < symbols.size(); ++i) {
+            if (rate(text, symbols[i])) {
+                queue.push_back(static_cast<uint64_t>(symbols[i].rank) << 32 | i);
+            }
+        }
+        std::make_heap(queue.begin(), queue.end(), std::greater<>());
+        while (!queue.empty()) {
+            const uint64_t best = queue.front();
+            std::pop_heap(queue.begin(), queue.end(), std::greater<>());
+            queue.pop_back();
+            const auto i = static_cast<uint32_t>(best);
+            Symbol& a = symbols[i];
+            if (a.rank != best >> 32) {
+                continue; // one of the two has changed since
+            }
+            Symbol& b = symbols[a.next];
+            a.id = a.merged;
+            a.size += b.size;
+            a.next = b.next;
+            b.rank = kNone;
+            if (a.next != kNone) {
+                symbols[a.next].prev = i;
+            }
+            for (const uint32_t changed : {i, a.prev}) {
+                if (changed != kNone && rate(text, symbols[changed])) {
+                    queue.push_back(static_cast<uint64_t>(symbols[changed].rank) << 32 | changed);
+                    std::push_heap(queue.begin(), queue.end(), std::greater<>());
+                }
+            }
         }
     }
 
+    void encode_word(std::string_view text) {
+        start(text);
+        merge(text);
+        for (uint32_t i = 0; i != kNone; i = symbols[i].next) {
+            const Symbol& s = symbols[i];
+            const std::string_view part = text.substr(s.begin, s.size);
+            const uint32_t id = t.kind_ == Kind::SentencePiece && s.id == kNone ? t.find(part) : s.id;
+            if (id < t.attrs_.size()) {
+                ids.push_back(id);
+                continue;
+            }
+            for (const char c : part) {
+                if (const uint32_t byte = t.byte_tokens_[static_cast<uint8_t>(c)]; byte != kNone) {
+                    ids.push_back(byte);
+                }
+            }
+        }
+    }
+
+    // BPE: splits the text into words first.
+    void encode_words(std::string_view text) {
+        chars.clear();
+        read_utf8(text, chars);
+        split_words(*t.pre_, chars, ends);
+        uint32_t begin = 0;
+        for (const uint32_t end : ends) {
+            word.clear();
+            for (; begin < end; ++begin) {
+                const uint32_t code = code_of(chars[begin]);
+                const size_t before = word.size();
+                append_utf8(word, code);
+                if (t.kind_ == Kind::Bytes && (code < 33 || code > 126)) {
+                    char bytes[4];
+                    const size_t n = word.copy(bytes, 4, before);
+                    word.resize(before);
+                    for (size_t i = 0; i < n; ++i) {
+                        append_utf8(word, char_of_byte(static_cast<uint8_t>(bytes[i])));
+                    }
+                }
+            }
+            if ((t.pre_->flags & PreType::WholeWords) != 0 || ((t.pre_->flags & PreType::NewlineRuns) != 0 && word[0] == '\n')) {
+                if (const uint32_t id = t.find(word); id != kNone) {
+                    ids.push_back(id);
+                    continue;
+                }
+            }
+            encode_word(word);
+        }
+    }
+};
+
+std::vector<uint32_t> Tokenizer::encode(std::string_view text, bool add_bos, bool parse_special) const {
+    std::vector<uint32_t> ids;
+    if (add_bos && bos_id_ != kNone) {
+        ids.push_back(bos_id_);
+    }
+    if (attrs_.empty() || text.size() >= UINT32_MAX / 3) { // a space becomes three bytes
+        return ids;
+    }
+    Encoder encoder{*this, ids, {}, {}, {}, {}, {}};
+    bool start = true;         // of the text
+    bool after_special = true; // or at the start
+    for (const SpecialTokens::Part& part : specials_.split(strings_, attrs_, text, parse_special)) {
+        if (part.id != kNone) {
+            ids.push_back(part.id);
+        } else {
+            const std::string_view raw = text.substr(part.begin, part.end - part.begin);
+            if (kind_ == Kind::Bytes) {
+                encoder.encode_words(raw);
+            } else {
+                std::string marked = replace_all(raw, " ", kMetaSpace);
+                if ((add_space_prefix_ && after_special) || (mark_start_ && start && marked.compare(0, kMetaSpace.size(), kMetaSpace) != 0)) {
+                    marked.insert(0, kMetaSpace);
+                }
+                if (kind_ == Kind::SentencePiece) {
+                    encoder.encode_word(marked);
+                } else {
+                    encoder.encode_words(marked);
+                }
+            }
+        }
+        start = false;
+        after_special = part.id != kNone;
+    }
     return ids;
 }
 
-std::string Tokenizer::decode_token(uint32_t id) const {
-    if (id >= tokens_.size()) {
+std::string Tokenizer::decode_token(uint32_t id, bool special) const {
+    if (id >= attrs_.size()) {
         return {};
     }
-
-    const std::string& tok = tokens_[id];
-    if (is_spm_) {
-        uint8_t byte_val = 0;
-        if (parse_byte_token(tok, byte_val)) {
-            return std::string(1, static_cast<char>(byte_val));
-        }
-        std::string decoded;
-        decoded.reserve(tok.size());
-        size_t pos = 0;
-        while (pos < tok.size()) {
-            const size_t hit = tok.find(kSpmSpace, pos, kSpmSpaceLen);
-            if (hit == std::string::npos) {
-                decoded.append(tok, pos, tok.size() - pos);
-                break;
-            }
-            decoded.append(tok, pos, hit - pos);
-            decoded.push_back(' ');
-            pos = hit + kSpmSpaceLen;
-        }
-        return decoded;
+    const std::string_view text = strings_[id];
+    if (is_control(id)) {
+        return std::string(special ? text : std::string_view());
     }
-
-    const ByteTables& tables = get_byte_tables();
-
-    std::string decoded;
-    decoded.reserve(tok.size());
-
-    size_t pos = 0;
-    while (pos < tok.size()) {
-        uint32_t cp = 0;
-        if (!decode_utf8(tok, pos, cp)) {
-            return tok;
-        }
-        const auto it = tables.cp_to_byte.find(cp);
-        if (it == tables.cp_to_byte.end()) {
-            return tok;
-        }
-        decoded.push_back(static_cast<char>(it->second));
+    if ((attrs_[id] & kUserDefined) != 0) {
+        return std::string(text);
     }
+    if ((attrs_[id] & kByte) != 0) {
+        return std::string(1, static_cast<char>(std::strtol(std::string(text.substr(std::min<size_t>(3, text.size()), 2)).c_str(), nullptr, 16)));
+    }
+    if ((attrs_[id] & kNormal) == 0) {
+        return {};
+    }
+    if (kind_ != Kind::Bytes) {
+        return replace_all(text, kMetaSpace, " ");
+    }
+    std::vector<Char> chars;
+    read_utf8(text, chars);
+    std::string out;
+    for (const Char c : chars) {
+        if (const int byte = byte_of_char(code_of(c)); byte >= 0) {
+            out.push_back(static_cast<char>(byte));
+            continue;
+        }
+        std::string utf8; // what llama.cpp shows for a token that is not made of the alphabet
+        append_utf8(utf8, code_of(c));
+        out += "[UNK_BYTE_0x";
+        for (const char b : utf8) {
+            out += "0123456789abcdef"[static_cast<uint8_t>(b) >> 4];
+            out += "0123456789abcdef"[b & 15];
+        }
+        out.append(text).append("]");
+    }
+    return out;
+}
 
-    return decoded;
+std::string Tokenizer::decode(const std::vector<uint32_t>& ids, bool special) const {
+    std::string out;
+    for (const uint32_t id : ids) {
+        out += decode_token(id, special);
+    }
+    return out;
 }
 
 bool Tokenizer::is_end(uint32_t id) const {
-    if (id == eos_id_) {
-        return true;
-    }
-    const std::string piece = decode_token(id);
-    return piece == "<end_of_turn>" || piece == "<|im_end|>" || piece == "<|eot_id|>" || piece == "<|endoftext|>";
-}
-
-std::string Tokenizer::decode(const std::vector<uint32_t>& ids) const {
-    std::string out;
-    for (uint32_t id : ids) {
-        out += decode_token(id);
-    }
-    return out;
+    return std::find(end_ids_.begin(), end_ids_.end(), id) != end_ids_.end();
 }
 
 } // namespace eng
