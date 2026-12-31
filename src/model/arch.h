@@ -91,6 +91,7 @@ struct Arch {
     bool logits_divide = false; // by logit_scale
 
     bool gated = false;            // attn_gate scales the output of attention by its sigmoid
+    bool gate_in_q = false;        // the same, but each head of attn_q holds a query and then as many gates
     bool may_share_norm = false;   // Pre, but Parallel if the file has no ffn_norm
     bool may_lack_post_norms = false; // Sandwich, but Pre in layers without them
     bool plain_mlp = false;        // no gate
