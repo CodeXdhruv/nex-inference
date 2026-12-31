@@ -241,11 +241,9 @@ std::string JsonGrammar::closing() const {
 JsonFilter::JsonFilter(const Tokenizer& tokenizer) : tokenizer_(tokenizer) {
     offsets_.push_back(0);
     for (uint32_t id = 0; id < tokenizer.vocab_size(); ++id) {
-        const std::string text = tokenizer.decode_token(id);
         // Control tokens would be harmless text inside of a string, but they are not meant as such.
-        const bool control = text.size() > 4 && text.compare(0, 2, "<|") == 0 && text.compare(text.size() - 2, 2, "|>") == 0;
-        if (!control && !tokenizer.is_end(id)) {
-            bytes_ += text;
+        if (!tokenizer.is_control(id) && !tokenizer.is_end(id)) {
+            bytes_ += tokenizer.decode_token(id);
         }
         offsets_.push_back(static_cast<uint32_t>(bytes_.size()));
     }

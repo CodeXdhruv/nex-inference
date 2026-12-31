@@ -602,8 +602,18 @@ static void test_json_grammar() {
 }
 
 static void test_json_filter() {
+    // <turn> is a control token, <|y|> only looks like one.
+    const std::vector<std::string_view> tokens = {"{\"", "a", "\":", "1", "}", "]", "<turn>", "</s>", "-", "\"}", "<|y|>"};
+    const std::vector<std::string_view> merges;
+    eng::TokenizerData data;
+    data.pre = "default";
+    data.tokens = &tokens;
+    data.merges = &merges;
+    data.types = {1, 1, 1, 1, 1, 1, 3, 3, 1, 1, 1};
+    data.eos = 7;
     eng::Tokenizer t;
-    t.init_vocab({"{\"", "a", "\":", "1", "}", "]", "<|x|>", "</s>", "-", "\"}"}, {}, UINT32_MAX, 7);
+    std::string err;
+    CHECK(t.build(data, err));
     eng::JsonFilter f(t);
     const auto allowed = [&](const std::string& text) {
         f.set(after(text));
@@ -613,9 +623,9 @@ static void test_json_filter() {
         return ids;
     };
     CHECK(allowed("") == "101100001100");
-    CHECK(allowed("{\"") == "111111001000"); // plain letters in a key, but no control token and no end
+    CHECK(allowed("{\"") == "111111001010"); // plain letters in a key, but no control token and no end
     CHECK(allowed("12") == "000100010000");   // more digits, or the end
-    CHECK(allowed("{\"a\":\"") == "110111001100");
+    CHECK(allowed("{\"a\":\"") == "110111001110");
     CHECK(allowed("{}") == "000000010000");
 }
 
