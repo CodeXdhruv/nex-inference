@@ -192,7 +192,8 @@ void test_splitter() {
     split("x<think>\n\n</think>\n\n", "Hello", "", "Hello");
     split("", "[THINK]a[/THINK]b", "a", "b");
     split("", "<|channel>thought\na<channel|>b", "a", "b");
-    split("", "<|channel|>analysis<|message|>a<|end|><|start|>assistant<|channel|>final<|message|>b", "a", "b");
+    split("", "<|channel|>analysis<|message|>a<|end|><|start|>assistant<|channel|>final<|message|>\nb c", "a", "b c");
+    split("", "<|channel|>analysis<|message|>a<|end|><|start|>b", "a", "<|start|>b");
     split("", "<|channel|>final<|message|>b", "", "b");
     ReplySplitter s("");
     s.add("<think>abc");

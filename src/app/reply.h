@@ -24,6 +24,7 @@ private:
 
     enum class Stage { Start, Reasoning, Between, Answer } stage_ = Stage::Start;
     const Marks* marks_ = nullptr;
+    std::string_view between_; // what may still come before the answer
     bool began_ = false; // some reasoning has been given out
     std::string held_;   // could be the start of a mark
 };

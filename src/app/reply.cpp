@@ -45,6 +45,7 @@ ReplySplitter::ReplySplitter(std::string_view prompt) {
         if (!m.close.empty() && prompt.size() >= open.size() && prompt.substr(prompt.size() - open.size()) == open) {
             stage_ = Stage::Reasoning;
             marks_ = &m;
+            between_ = m.between;
         }
     }
 }
@@ -57,6 +58,7 @@ void ReplySplitter::add(std::string_view text) {
         for (const Marks& m : kMarks) {
             if (starts_with(s, m.open)) {
                 marks_ = &m;
+                between_ = m.between;
                 stage_ = m.close.empty() ? Stage::Between : Stage::Reasoning;
                 held_ = std::string(s.substr(m.open.size()));
                 break;
@@ -96,12 +98,15 @@ void ReplySplitter::add(std::string_view text) {
         stage_ = Stage::Between;
     }
     if (stage_ == Stage::Between) {
-        const std::string_view s = skip_space(held_);
-        const std::string_view between = marks_->between;
-        if (s.empty() || (s.size() < between.size() && starts_with(between, s))) {
+        std::string_view s = skip_space(held_);
+        if (starts_with(s, between_)) {
+            s = skip_space(s.substr(between_.size()));
+            between_ = {};
+        }
+        held_ = std::string(s);
+        if (held_.empty() || (held_.size() < between_.size() && starts_with(between_, held_))) {
             return;
         }
-        held_ = std::string(starts_with(s, between) ? skip_space(s.substr(between.size())) : s);
         stage_ = Stage::Answer;
     }
     answer += held_;
