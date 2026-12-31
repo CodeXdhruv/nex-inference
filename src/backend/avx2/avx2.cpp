@@ -131,7 +131,9 @@ void avx2_quantize_q8(const float* x, Q8Act* out, uint64_t cols) {
 
         const __m256i p01 = _mm256_permute4x64_epi64(_mm256_packs_epi32(i0, i1), 0xD8);
         const __m256i p23 = _mm256_permute4x64_epi64(_mm256_packs_epi32(i2, i3), 0xD8);
-        const __m256i packed = _mm256_permute4x64_epi64(_mm256_packs_epi16(p01, p23), 0xD8);
+        // Overflow gives -128, which only happens if x is not finite. The kernels rely on [-127, 127].
+        const __m256i packed = _mm256_max_epi8(_mm256_permute4x64_epi64(_mm256_packs_epi16(p01, p23), 0xD8),
+                                               _mm256_set1_epi8(-127));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out[b].qs), packed);
     }
 }
