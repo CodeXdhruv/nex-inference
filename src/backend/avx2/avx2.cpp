@@ -4,6 +4,7 @@
 
 #include <immintrin.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -916,73 +917,38 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
     }
 }
 
-void avx2_attention(const AttnArgs* a, int head0, int head1) {
-#if defined(__F16C__)
-    const int gqa_ratio = a->n_heads / a->n_kv_heads;
-    const int head_dim = a->head_dim;
-    const int kv_stride = a->n_kv_heads * head_dim;
-
-    for (int h = head0; h < head1; ++h) {
-        const int kv_head = h / gqa_ratio;
-        const float* qh = a->q + static_cast<size_t>(h) * head_dim;
-
-        float max_score = -1e38f;
-        for (int t = 0; t < a->seq_len; ++t) {
-            const uint16_t* k = a->k_cache + static_cast<size_t>(t) * kv_stride + kv_head * head_dim;
-            __m256 acc = _mm256_setzero_ps();
-            int d = 0;
-            for (; d + 8 <= head_dim; d += 8) {
-                const __m128i kh = _mm_loadu_si128(reinterpret_cast<const __m128i*>(k + d));
-                const __m256 kf = _mm256_cvtph_ps(kh);
-                acc = fmadd_f32(_mm256_loadu_ps(qh + d), kf, acc);
-            }
-            float dot = hsum_f32(acc);
-            for (; d < head_dim; ++d) {
-                dot += qh[d] * load_f16(k[d]);
-            }
-            const float s = dot * a->scale;
-            a->scores[t] = s;
-            if (s > max_score) {
-                max_score = s;
-            }
-        }
-
-        float sum_exp = 0.0f;
-        for (int t = 0; t < a->seq_len; ++t) {
-            const float e = std::exp(a->scores[t] - max_score);
-            a->scores[t] = e;
-            sum_exp += e;
-        }
-        const float inv_sum = 1.0f / sum_exp;
-
-        float* oh = a->out + static_cast<size_t>(h) * head_dim;
+void avx2_dot_f16(const float* q, const uint16_t* rows, int n, int dim, float scale, float* out) {
+    for (int i = 0; i < n; ++i, rows += dim) {
+        __m256 acc = _mm256_setzero_ps();
         int d = 0;
-        const __m256 zero = _mm256_setzero_ps();
-        for (; d + 8 <= head_dim; d += 8) {
-            _mm256_storeu_ps(oh + d, zero);
+        for (; d + 8 <= dim; d += 8) {
+            acc = fmadd_f32(_mm256_loadu_ps(q + d), load_f16x8(rows + d), acc);
         }
-        for (; d < head_dim; ++d) {
-            oh[d] = 0.0f;
+        float dot = hsum_f32(acc);
+        for (; d < dim; ++d) {
+            dot += q[d] * load_f16(rows[d]);
         }
+        out[i] = dot * scale;
+    }
+}
 
-        for (int t = 0; t < a->seq_len; ++t) {
-            const float w = a->scores[t] * inv_sum;
-            const __m256 wv = _mm256_set1_ps(w);
-            const uint16_t* v = a->v_cache + static_cast<size_t>(t) * kv_stride + kv_head * head_dim;
-            d = 0;
-            for (; d + 8 <= head_dim; d += 8) {
-                const __m128i vh = _mm_loadu_si128(reinterpret_cast<const __m128i*>(v + d));
-                const __m256 vf = _mm256_cvtph_ps(vh);
-                _mm256_storeu_ps(oh + d, fmadd_f32(wv, vf, _mm256_loadu_ps(oh + d)));
-            }
-            for (; d < head_dim; ++d) {
-                oh[d] += w * load_f16(v[d]);
-            }
+void avx2_sum_f16(const float* weights, const uint16_t* rows, int n, int dim, float* out) {
+    std::fill_n(out, dim, 0.0f);
+    for (int i = 0; i < n; ++i, rows += dim) {
+        const __m256 w = _mm256_set1_ps(weights[i]);
+        int d = 0;
+        for (; d + 8 <= dim; d += 8) {
+            _mm256_storeu_ps(out + d, fmadd_f32(w, load_f16x8(rows + d), _mm256_loadu_ps(out + d)));
+        }
+        for (; d < dim; ++d) {
+            out[d] += weights[i] * load_f16(rows[d]);
         }
     }
-#else
+}
+
+// The engine uses the two functions above; this one only completes the table.
+void avx2_attention(const AttnArgs* a, int head0, int head1) {
     scalar_backend()->attention(a, head0, head1);
-#endif
 }
 
 void avx2_rms_norm(const float* in, const float* w, float eps, float* out, int n) {
@@ -1062,6 +1028,8 @@ const BackendOps* avx2_backend() {
         avx2_silu_mul,
         avx2_quantize_q8,
         avx2_matmul_q8,
+        avx2_dot_f16,
+        avx2_sum_f16,
     };
     return &ops;
 }

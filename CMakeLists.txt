@@ -37,6 +37,8 @@ add_library(eng STATIC
     src/model/tokenizer.cpp
     src/model/model.cpp
     src/runtime/kv_cache.cpp
+    src/runtime/kv_state.cpp
+    src/runtime/state.cpp
     src/runtime/json_grammar.cpp
     src/runtime/sampler.cpp
     src/runtime/thread_pool.cpp

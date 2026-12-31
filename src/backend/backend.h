@@ -99,6 +99,22 @@ struct BackendOps {
     void (*silu_mul)(const float* gate, const float* up, float* out, int n);
     void (*quantize_q8)(const float* x, Q8Act* out, uint64_t cols);
     void (*matmul_q8)(const Tensor* w, const Q8Act* x, float* out, int row0, int row1);
+
+    // The members below may be nullptr.
+
+    // Attention over n consecutive F16 rows of `dim` values.
+    // out[i] = scale * dot(q, row i), and out = sum of weights[i] * row i.
+    void (*dot_f16)(const float* q, const uint16_t* rows, int n, int dim, float scale, float* out) = nullptr;
+    void (*sum_f16)(const float* weights, const uint16_t* rows, int n, int dim, float* out) = nullptr;
+
+    // Repacked weights. pack_bytes returns the size of the private copy, 0 to use the tensor as it is; pack
+    // fills it (64-byte aligned). matmul_packed multiplies rows [row0, row1) with n inputs that are x_stride
+    // blocks apart; out[t * out_stride] receives row0 of input t. row0 is a multiple of 32, and so is row1
+    // unless it is the last row.
+    size_t (*pack_bytes)(const Tensor* w) = nullptr;
+    void (*pack)(const Tensor* w, void* dst) = nullptr;
+    void (*matmul_packed)(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n,
+                          float* out, size_t out_stride, int row0, int row1) = nullptr;
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.

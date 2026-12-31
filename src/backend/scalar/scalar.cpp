@@ -35,6 +35,25 @@ void scalar_matmul(const Tensor* w, const void* x, float* out, int row0, int row
     }
 }
 
+void scalar_dot_f16(const float* q, const uint16_t* rows, int n, int dim, float scale, float* out) {
+    for (int i = 0; i < n; ++i, rows += dim) {
+        float sum = 0.0f;
+        for (int d = 0; d < dim; ++d) {
+            sum += q[d] * f16_to_f32(rows[d]);
+        }
+        out[i] = sum * scale;
+    }
+}
+
+void scalar_sum_f16(const float* weights, const uint16_t* rows, int n, int dim, float* out) {
+    std::fill_n(out, dim, 0.0f);
+    for (int i = 0; i < n; ++i, rows += dim) {
+        for (int d = 0; d < dim; ++d) {
+            out[d] += weights[i] * f16_to_f32(rows[d]);
+        }
+    }
+}
+
 void scalar_attention(const AttnArgs* a, int head0, int head1) {
     const int gqa_ratio = a->n_heads / a->n_kv_heads;
     const int head_dim = a->head_dim;
@@ -131,6 +150,8 @@ const BackendOps* scalar_backend() {
         scalar_silu_mul,
         nullptr,
         nullptr,
+        scalar_dot_f16,
+        scalar_sum_f16,
     };
     return &ops;
 }
