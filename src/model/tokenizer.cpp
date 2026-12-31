@@ -399,10 +399,10 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
             return false;
         }
         merges.reserve(merges_arr.strings.size());
-        for (const auto& entry : merges_arr.strings) {
+        for (const std::string_view entry : merges_arr.strings) {
             const size_t sp = entry.find(' ');
             if (sp == std::string::npos) {
-                err = "Invalid merge entry (missing space): " + entry;
+                err = "Invalid merge entry (missing space): " + std::string(entry);
                 return false;
             }
             merges.emplace_back(entry.substr(0, sp), entry.substr(sp + 1));
@@ -464,7 +464,7 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
         }
     }
 
-    init_vocab(tokens_arr.strings, std::move(merges), bos_id, eos_id, std::move(pre),
+    init_vocab({tokens_arr.strings.begin(), tokens_arr.strings.end()}, std::move(merges), bos_id, eos_id, std::move(pre),
                is_spm, std::move(scores));
     return true;
 }

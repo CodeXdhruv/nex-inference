@@ -60,7 +60,7 @@ void print_array_elem(const eng::GgufArray& arr, size_t idx) {
             break;
         }
         case eng::GgufType::String: {
-            std::printf("\"%s\"", arr.strings[idx].c_str());
+            std::printf("\"%.*s\"", static_cast<int>(arr.strings[idx].size()), arr.strings[idx].data());
             break;
         }
         case eng::GgufType::U64: {
