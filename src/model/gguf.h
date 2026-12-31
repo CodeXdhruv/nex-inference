@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -30,7 +31,7 @@ struct GgufValue;
 struct GgufArray {
     GgufType elem_type = GgufType::U8;
     std::vector<uint8_t> raw;        // for fixed-size scalar types
-    std::vector<std::string> strings; // for GgufType::String
+    std::vector<std::string_view> strings; // for GgufType::String; they point into the parsed buffer
     uint64_t count = 0;
 };
 

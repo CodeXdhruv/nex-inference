@@ -39,7 +39,8 @@ struct Reader {
     bool read_f32(float& out) { return read_bytes(&out, 4); }
     bool read_f64(double& out) { return read_bytes(&out, 8); }
 
-    bool read_string(std::string& out, std::string& err) {
+    template <typename String> // std::string or std::string_view
+    bool read_string(String& out, std::string& err) {
         uint64_t len = 0;
         if (!read_u64(len)) {
             err = "truncated string length";
@@ -50,7 +51,7 @@ struct Reader {
             return false;
         }
         size_t n = static_cast<size_t>(len);
-        out.assign(reinterpret_cast<const char*>(data + pos), n);
+        out = String(reinterpret_cast<const char*>(data + pos), n);
         pos += n;
         return true;
     }
@@ -199,11 +200,11 @@ bool read_value(Reader& r, GgufType type, GgufValue& out, std::string& err) {
                 }
                 arr.strings.reserve(static_cast<size_t>(count));
                 for (uint64_t i = 0; i < count; ++i) {
-                    std::string s;
+                    std::string_view s;
                     if (!r.read_string(s, err)) {
                         return false;
                     }
-                    arr.strings.push_back(std::move(s));
+                    arr.strings.push_back(s);
                 }
             } else {
                 size_t elem_size = gguf_scalar_size(elem_type);

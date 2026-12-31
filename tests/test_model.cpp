@@ -266,6 +266,7 @@ void test_best_only() {
         std::vector<std::string> tokens;
         for (uint32_t i = 0; i < kWords; ++i) tokens.push_back("<" + std::to_string(i) + ">");
         f.strings("tokenizer.ggml.tokens", tokens);
+        f.i32s("tokenizer.ggml.token_type", std::vector<int32_t>(kWords, 1));
         f.random("token_embd.weight", {tiny::kEmbd, kWords}, 1.0f);
         f.random("output.weight", {tiny::kEmbd, kWords}, 0.25f);
         f.quantize("output.weight");
