@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <numeric>
 
@@ -312,9 +313,9 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
     up.assign(cfg.n_ff, 0.0f);
     logits.assign(cfg.vocab_size, 0.0f);
     const size_t max_cols = std::max<size_t>({cfg.n_embd, cfg.n_ff, q_dim});
-    x_q8.assign((max_cols + 31) / 32, Q8Act{});
-
     constexpr size_t kPrefillBatch = 32;
+    x_q8.assign(kPrefillBatch * ((max_cols + 31) / 32), Q8Act{});
+
     x_batch.assign(kPrefillBatch * static_cast<size_t>(cfg.n_embd), 0.0f);
     xb_batch.assign(kPrefillBatch * static_cast<size_t>(cfg.n_embd), 0.0f);
     xb2_batch.assign(kPrefillBatch * static_cast<size_t>(cfg.n_embd), 0.0f);
@@ -573,7 +574,6 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
     ensure_size(up_batch, count * ff_sz);
 
     const bool has_q8_mm = (ops->quantize_q8 != nullptr && ops->matmul_q8 != nullptr);
-    const bool can_q8_embd = has_q8_mm && (cfg.n_embd % 32 == 0);
 
     auto matmul_par = [&](const Tensor* w, const float* in, float* out) {
         const int rows = static_cast<int>(w->rows);
@@ -602,14 +602,60 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
         }
     };
 
-    auto run_range = [&](const Tensor* w, bool use_q8, const float* in, float* out, int r0, int r1) {
-        if (r0 >= r1) {
-            return;
+    struct Projection {
+        const Tensor* w;
+        float* out;        // [count * out_stride]
+        size_t out_stride;
+    };
+
+    // Applies one or more projections of the same input to every token in the batch.
+    // Each small block of rows is reused for all tokens while it is still in cache,
+    // and the whole batch needs a single barrier.
+    auto matmul_batch = [&](std::initializer_list<Projection> projs, const float* in, size_t in_stride) {
+        const bool can_q8 = has_q8_mm && (in_stride % 32 == 0);
+        const size_t act_stride = in_stride / 32;
+        int total_rows = 0;
+        bool any_q8 = false;
+        for (const Projection& p : projs) {
+            total_rows += static_cast<int>(p.w->rows);
+            any_q8 = any_q8 || (can_q8 && p.w->type != TensorType::F32);
         }
-        if (use_q8) {
-            ops->matmul_q8(w, x_q8.data(), out, r0, r1);
+        if (any_q8) {
+            if (x_q8.size() < count * act_stride) {
+                x_q8.resize(count * act_stride);
+            }
+            for (size_t t = 0; t < count; ++t) {
+                ops->quantize_q8(in + t * in_stride, x_q8.data() + t * act_stride, in_stride);
+            }
+        }
+
+        auto run_rows = [&](int i0, int i1) {
+            constexpr int kRowBlock = 16;
+            int first = 0;
+            for (const Projection& p : projs) {
+                const int rows = static_cast<int>(p.w->rows);
+                const int begin = std::max(i0 - first, 0);
+                const int end = std::min(i1 - first, rows);
+                const bool use_q8 = can_q8 && p.w->type != TensorType::F32;
+                for (int r0 = begin; r0 < end; r0 += kRowBlock) {
+                    const int r1 = std::min(r0 + kRowBlock, end);
+                    for (size_t t = 0; t < count; ++t) {
+                        float* out_t = p.out + t * p.out_stride;
+                        if (use_q8) {
+                            ops->matmul_q8(p.w, x_q8.data() + t * act_stride, out_t, r0, r1);
+                        } else {
+                            ops->matmul(p.w, in + t * in_stride, out_t, r0, r1);
+                        }
+                    }
+                }
+                first += rows;
+            }
+        };
+
+        if (pool && pool->size() > 1 && total_rows >= 64) {
+            pool->parallel_for(total_rows, run_rows);
         } else {
-            ops->matmul(w, in, out, r0, r1);
+            run_rows(0, total_rows);
         }
     };
 
@@ -638,36 +684,10 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
         }
 
         // 2. Q, K, V projections.
-        {
-            const bool q_q8 = can_q8_embd && layer.wq.type != TensorType::F32;
-            const bool k_q8 = can_q8_embd && layer.wk.type != TensorType::F32;
-            const bool v_q8 = can_q8_embd && layer.wv.type != TensorType::F32;
-            const int n_q = static_cast<int>(layer.wq.rows);
-            const int n_k = static_cast<int>(layer.wk.rows);
-            const int n_v = static_cast<int>(layer.wv.rows);
-            const int qkv_rows = n_q + n_k + n_v;
-            const bool use_par = (pool && pool->size() > 1 && qkv_rows >= 64);
-            for (size_t t = 0; t < count; ++t) {
-                const float* xb_t = xb_batch.data() + t * embd_sz;
-                float* q_t = q_batch.data() + t * q_dim;
-                float* k_t = k_batch.data() + t * kv_dim;
-                float* v_t = v_batch.data() + t * kv_dim;
-                if (q_q8 || k_q8 || v_q8) {
-                    ops->quantize_q8(xb_t, x_q8.data(), cfg.n_embd);
-                }
-                if (use_par) {
-                    pool->parallel_for(qkv_rows, [&](int i0, int i1) {
-                        run_range(&layer.wq, q_q8, xb_t, q_t, std::max(i0, 0), std::min(i1, n_q));
-                        run_range(&layer.wk, k_q8, xb_t, k_t, std::max(i0 - n_q, 0), std::min(i1 - n_q, n_k));
-                        run_range(&layer.wv, v_q8, xb_t, v_t, std::max(i0 - n_q - n_k, 0), std::min(i1 - n_q - n_k, n_v));
-                    });
-                } else {
-                    run_range(&layer.wq, q_q8, xb_t, q_t, 0, n_q);
-                    run_range(&layer.wk, k_q8, xb_t, k_t, 0, n_k);
-                    run_range(&layer.wv, v_q8, xb_t, v_t, 0, n_v);
-                }
-            }
-        }
+        matmul_batch({{&layer.wq, q_batch.data(), q_dim},
+                      {&layer.wk, k_batch.data(), kv_dim},
+                      {&layer.wv, v_batch.data(), kv_dim}},
+                     xb_batch.data(), embd_sz);
 
         // 3. Optional Qwen2 Q, K, V biases.
         for (size_t t = 0; t < count; ++t) {
@@ -733,10 +753,10 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
         }
 
         // 7. Output projection + optional Gemma2 post-norm + residual.
+        matmul_batch({{&layer.wo, xb2_batch.data(), embd_sz}}, attn_batch.data(), q_dim);
         for (size_t t = 0; t < count; ++t) {
             float* xb2_t = xb2_batch.data() + t * embd_sz;
             float* x_t = x_batch.data() + t * embd_sz;
-            matmul_q8_par(&layer.wo, attn_batch.data() + t * q_dim, xb2_t);
             if (layer.post_attn_norm.data != nullptr) {
                 ops->rms_norm(xb2_t, static_cast<const float*>(layer.post_attn_norm.data),
                               cfg.rms_eps, xb2_t, n_embd);
@@ -754,31 +774,9 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
         }
 
         // 9. Gate and Up projections.
-        {
-            const bool g_q8 = can_q8_embd && layer.w_gate.type != TensorType::F32;
-            const bool u_q8 = can_q8_embd && layer.w_up.type != TensorType::F32;
-            const int n_g = static_cast<int>(layer.w_gate.rows);
-            const int n_u = static_cast<int>(layer.w_up.rows);
-            const int gu_rows = n_g + n_u;
-            const bool use_par = (pool && pool->size() > 1 && gu_rows >= 64);
-            for (size_t t = 0; t < count; ++t) {
-                const float* xb_t = xb_batch.data() + t * embd_sz;
-                float* g_t = gate_batch.data() + t * ff_sz;
-                float* u_t = up_batch.data() + t * ff_sz;
-                if (g_q8 || u_q8) {
-                    ops->quantize_q8(xb_t, x_q8.data(), cfg.n_embd);
-                }
-                if (use_par) {
-                    pool->parallel_for(gu_rows, [&](int i0, int i1) {
-                        run_range(&layer.w_gate, g_q8, xb_t, g_t, std::max(i0, 0), std::min(i1, n_g));
-                        run_range(&layer.w_up, u_q8, xb_t, u_t, std::max(i0 - n_g, 0), std::min(i1 - n_g, n_u));
-                    });
-                } else {
-                    run_range(&layer.w_gate, g_q8, xb_t, g_t, 0, n_g);
-                    run_range(&layer.w_up, u_q8, xb_t, u_t, 0, n_u);
-                }
-            }
-        }
+        matmul_batch({{&layer.w_gate, gate_batch.data(), ff_sz},
+                      {&layer.w_up, up_batch.data(), ff_sz}},
+                     xb_batch.data(), embd_sz);
 
         // 10. SwiGLU (Llama/Qwen2) or GeGLU (Gemma) activation.
         for (size_t t = 0; t < count; ++t) {
@@ -792,10 +790,10 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
         }
 
         // 11. Down projection + optional Gemma2 post-norm + residual.
+        matmul_batch({{&layer.w_down, xb2_batch.data(), embd_sz}}, gate_batch.data(), ff_sz);
         for (size_t t = 0; t < count; ++t) {
             float* xb2_t = xb2_batch.data() + t * embd_sz;
             float* x_t = x_batch.data() + t * embd_sz;
-            matmul_q8_par(&layer.w_down, gate_batch.data() + t * ff_sz, xb2_t);
             if (layer.post_ffn_norm.data != nullptr) {
                 ops->rms_norm(xb2_t, static_cast<const float*>(layer.post_ffn_norm.data),
                               cfg.rms_eps, xb2_t, n_embd);
