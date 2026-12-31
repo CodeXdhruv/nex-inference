@@ -37,6 +37,8 @@ if(NOT MSVC)
         src/model/layer.cpp
         src/model/loader.cpp
         src/model/model.cpp
+        src/text/jinja.cpp
+        src/text/jinja_parser.cpp
         src/text/json.cpp
         src/text/value.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
@@ -73,6 +75,8 @@ add_library(eng STATIC
     src/runtime/prefix_cache.cpp
     src/runtime/drafter.cpp
     src/runtime/session.cpp
+    src/text/jinja.cpp
+    src/text/jinja_parser.cpp
     src/text/json.cpp
     src/text/value.cpp
     src/api/engine.cpp
@@ -137,3 +141,8 @@ add_executable(test_json tests/test_json.cpp)
 target_link_libraries(test_json PRIVATE eng)
 target_include_directories(test_json PRIVATE src)
 add_test(NAME test_json COMMAND test_json)
+
+add_executable(test_jinja tests/test_jinja.cpp)
+target_link_libraries(test_jinja PRIVATE eng)
+target_include_directories(test_jinja PRIVATE src)
+add_test(NAME test_jinja COMMAND test_jinja)
