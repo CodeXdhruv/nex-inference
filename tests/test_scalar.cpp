@@ -4,12 +4,48 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <random>
 #include <vector>
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
 
 static bool near(float a, float b, float tol = 1e-4f) {
     return std::fabs(a - b) <= tol;
+}
+
+// Compares backend->matmul_q8 with scalar matmul on the same (dequantized) activations.
+template <typename Block, typename SetScales>
+static void check_matmul_q8(const eng::BackendOps* backend, eng::TensorType type,
+                            size_t block_cols, SetScales set_scales) {
+    constexpr size_t kRows = 7; // one 4-row tile plus a tail
+    constexpr size_t kCols = 512;
+    std::mt19937 rng(42);
+    std::normal_distribution<float> normal(0.0f, 1.0f);
+
+    std::vector<Block> blocks(kRows * kCols / block_cols);
+    for (auto& blk : blocks) {
+        auto* bytes = reinterpret_cast<uint8_t*>(&blk);
+        for (size_t i = 0; i < sizeof(Block); ++i) bytes[i] = static_cast<uint8_t>(rng());
+        set_scales(blk);
+    }
+
+    std::vector<float> x(kCols);
+    for (float& v : x) v = normal(rng);
+    std::vector<eng::Q8Act> x_q8(kCols / 32);
+    backend->quantize_q8(x.data(), x_q8.data(), kCols);
+    for (size_t i = 0; i < kCols; ++i) {
+        x[i] = x_q8[i / 32].scale * static_cast<float>(x_q8[i / 32].qs[i % 32]);
+    }
+
+    const eng::Tensor w{blocks.data(), type, kCols, kRows};
+    std::vector<float> expected(kRows), actual(kRows);
+    eng::scalar_backend()->matmul(&w, x.data(), expected.data(), 0, kRows);
+    for (int first : {0, 1, 3}) {
+        backend->matmul_q8(&w, x_q8.data(), actual.data(), first, kRows);
+        for (size_t r = static_cast<size_t>(first); r < kRows; ++r) {
+            CHECK(near(expected[r], actual[r], 1e-3f * (1.0f + std::fabs(expected[r]))));
+        }
+    }
 }
 
 int main() {
@@ -176,6 +212,47 @@ int main() {
             neon->matmul_q8(&wt_q4, x_q8, &q4d, 0, 1);
             CHECK(near(q8_s, q8d, 0.1f));
             CHECK(near(q4_s, q4d, 0.2f));
+        }
+    }
+
+    // 11. AVX2 backend parity against scalar (when available)
+    if (const auto* avx2 = eng::avx2_backend(); avx2 != nullptr && avx2->supported()) {
+        const uint16_t scale = eng::f32_to_f16(0.01f);
+        check_matmul_q8<eng::Q8Block>(avx2, eng::TensorType::Q8_0, 32, [&](auto& b) { b.scale = scale; });
+        check_matmul_q8<eng::Q4Block>(avx2, eng::TensorType::Q4_0, 32, [&](auto& b) { b.scale = scale; });
+        check_matmul_q8<eng::Q4_1Block>(avx2, eng::TensorType::Q4_1, 32, [&](auto& b) { b.scale = b.min = scale; });
+        check_matmul_q8<eng::Q5_0Block>(avx2, eng::TensorType::Q5_0, 32, [&](auto& b) { b.scale = scale; });
+        check_matmul_q8<eng::Q4KBlock>(avx2, eng::TensorType::Q4_K, 256, [&](auto& b) { b.d = b.dmin = scale; });
+        check_matmul_q8<eng::Q6KBlock>(avx2, eng::TensorType::Q6_K, 256, [&](auto& b) { b.d = scale; });
+
+        // SiLU over a full vector plus a tail, including saturating inputs
+        const std::vector<float> gate = {-200.0f, -90.0f, -20.0f, -3.0f, -1.0f, -0.1f, 0.0f,
+                                         0.1f, 1.0f, 3.0f, 20.0f, 90.0f, 200.0f};
+        const std::vector<float> up(gate.size(), 1.5f);
+        std::vector<float> silu_s(gate.size()), silu_a(gate.size());
+        const int n = static_cast<int>(gate.size());
+        be->silu_mul(gate.data(), up.data(), silu_s.data(), n);
+        avx2->silu_mul(gate.data(), up.data(), silu_a.data(), n);
+        for (size_t i = 0; i < gate.size(); ++i) {
+            CHECK(near(silu_s[i], silu_a[i], 1e-5f * (1.0f + std::fabs(silu_s[i]))));
+        }
+    }
+
+    // 12. RoPE rotates every head by the same angles
+    for (bool neox : {false, true}) {
+        const float freqs[2] = {1.0f, 0.1f};
+        const float head[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+        float x[8] = {1.0f, 2.0f, 3.0f, 4.0f, 1.0f, 2.0f, 3.0f, 4.0f};
+        be->rope(x, 2, 4, 7, freqs, neox);
+        for (int i = 0; i < 2; ++i) {
+            const int i0 = neox ? i : 2 * i;
+            const int i1 = neox ? i + 2 : 2 * i + 1;
+            const float c = std::cos(7.0f * freqs[i]);
+            const float s = std::sin(7.0f * freqs[i]);
+            for (int h = 0; h < 2; ++h) {
+                CHECK(near(x[4 * h + i0], head[i0] * c - head[i1] * s));
+                CHECK(near(x[4 * h + i1], head[i0] * s + head[i1] * c));
+            }
         }
     }
 
