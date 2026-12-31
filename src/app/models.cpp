@@ -58,9 +58,13 @@ void describe(FoundModel& m) {
         return v;
     };
     const auto string = [&] {
-        const size_t n = static_cast<size_t>(std::min<uint64_t>(number(8), head.size() - pos));
-        pos += n;
-        return head.substr(pos - n, n);
+        const uint64_t size = number(8);
+        if (size > head.size() - pos) {
+            pos = head.size();
+            return std::string();
+        }
+        pos += static_cast<size_t>(size);
+        return head.substr(pos - static_cast<size_t>(size), static_cast<size_t>(size));
     };
     constexpr uint8_t sizes[] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8}; // of the value types
     while (pos < head.size() && (m.arch.empty() || m.type.empty())) {
@@ -79,7 +83,9 @@ void describe(FoundModel& m) {
                     string();
                 }
             } else {
-                pos = element >= sizeof(sizes) || n > head.size() ? head.size() : pos + static_cast<size_t>(n) * sizes[element];
+                const size_t left = head.size() - pos;
+                const size_t bytes = element >= sizeof(sizes) || n > left ? left : static_cast<size_t>(n) * sizes[element];
+                pos += std::min(bytes, left);
             }
         } else if (type < sizeof(sizes)) {
             const uint64_t v = number(sizes[type]);

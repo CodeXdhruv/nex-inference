@@ -128,6 +128,16 @@ void test_models() {
     CHECK(resolve_model(t.root + "/a/b/File-Q4.GGUF", m, err) && m.name == "File-Q4");
     CHECK(!resolve_model("no such model", m, err) && err.find("no such model") != err.npos);
     CHECK(!resolve_model("small:", m, err) && err.find("small:1b, small:latest") != err.npos);
+    // Files that end anywhere, or say they are larger than they are.
+    const std::string whole = gguf("llama", 15);
+    for (size_t size = 1; size <= whole.size(); ++size) {
+        t.file("cut.gguf", whole.substr(0, size));
+        CHECK(resolve_model(t.root + "/cut.gguf", m, err) && m.arch == (size + 33 < whole.size() ? "" : "llama"));
+        std::string wrong = whole;
+        wrong[size - 1] = '\xFF';
+        t.file("cut.gguf", wrong);
+        CHECK(resolve_model(t.root + "/cut.gguf", m, err));
+    }
     CHECK(size_text(398064000) == "398 MB" && size_text(2040000000) == "2.0 GB");
 }
 
