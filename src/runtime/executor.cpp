@@ -132,6 +132,13 @@ void Executor::run(Worker& w, const Batch& b) {
             for (size_t i = 0; i < n_embd; ++i) {
                 x[i] *= hp.embed_scale;
             }
+            if (const Tensor& e = model_->position_embd; e.data != nullptr) {
+                float* row = ctx_.branch + t * n_embd; // not in use yet
+                dequantize_row(e.type, e.row(ctx_.pos + t), n_embd, row);
+                for (size_t i = 0; i < n_embd; ++i) {
+                    x[i] += row[i];
+                }
+            }
             for (const Rope& r : ropes_) {
                 const size_t half = r.freqs.size();
                 for (size_t i = 0; i < half; ++i) {

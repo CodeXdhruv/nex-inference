@@ -37,6 +37,7 @@ struct Model {
     SamplingHints sampling;
 
     Tensor token_embd;
+    Tensor position_embd;     // [context][n_embd], only some models
     LayerInputs layer_inputs; // only some models
     Norm output_norm;
     Weight output; // may be token_embd

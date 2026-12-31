@@ -72,6 +72,8 @@ constexpr Arch kArchs[] = {
         .with(&Arch::freqs_full_only).experts(G::Softmax, S::Beside, true),
     Arch{"glm4", W::Sandwich, R::Pairs, A::Silu}.with(&Arch::fused_glu),
     Arch{"glm4moe", W::PreAlias, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).experts(G::Sigmoid, S::Added, false),
+    Arch{"gpt2", W::Pre, R::Halves, A::Gelu}
+        .with(&Arch::plain_mlp).with(&Arch::learned_positions).no_positions(NoRope::Always),
     Arch{"gptneox", W::Parallel, R::Halves, A::Gelu}
         .with(&Arch::plain_mlp).with(&Arch::maybe_parallel).with(&Arch::untied),
     Arch{"gpt-oss", W::PreAlias, R::Halves, A::ClampedSwiglu}
@@ -108,6 +110,8 @@ constexpr Arch kArchs[] = {
     Arch{"seed_oss", W::PreAlias, R::Halves, A::Silu},
     Arch{"spark2_5", W::Pre, R::Halves, A::Gelu}.window(1, Arch::kFromFile, WindowRope::Same).with(&Arch::gated),
     Arch{"stablelm", W::Pre, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::may_share_norm).with(&Arch::untied),
+    Arch{"starcoder", W::Pre, R::Halves, A::Gelu}
+        .with(&Arch::plain_mlp).with(&Arch::learned_positions).no_positions(NoRope::Always),
     Arch{"starcoder2", W::Pre, R::Halves, A::Gelu}.with(&Arch::plain_mlp),
     Arch{"xverse", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
 };

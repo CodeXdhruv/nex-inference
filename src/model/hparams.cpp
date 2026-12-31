@@ -131,6 +131,7 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
         switch (arch.no_rope) {
         case NoRope::Never:
         case NoRope::Pattern: break;
+        case NoRope::Always: hp.has_rope[i] = 0; break;
         case NoRope::EveryFourth: hp.has_rope[i] = (i + 1) % 4 != 0; break;
         case NoRope::FullLayers: hp.has_rope[i] = hp.window == 0 || hp.sliding[i] != 0; break;
         case NoRope::Finetuned: hp.has_rope[i] = finetuned; break;

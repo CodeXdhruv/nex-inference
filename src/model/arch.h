@@ -39,6 +39,7 @@ enum class QkNorm : uint8_t {
 
 enum class NoRope : uint8_t {
     Never,
+    Always,
     EveryFourth, // layers 3, 7, 11, ... have no positions
     FullLayers,  // layers without a sliding window have none, if the model has a window
     Pattern,     // attention.rope_pattern says which layers have them
@@ -124,6 +125,7 @@ struct Arch {
     bool sinks = false;            // attn_sinks is required, not just used if present
     bool may_share_norm = false;   // Pre, but Parallel if the file has no ffn_norm
     bool maybe_parallel = false;   // Parallel with an ffn_norm, but Pre if use_parallel_residual is false
+    bool learned_positions = false; // position_embd is added to the embedding
     bool plain_mlp = false;        // no gate
     bool fused_glu = false;        // gate and up are one tensor, gate rows first
     bool untied = false;           // output.weight is required
