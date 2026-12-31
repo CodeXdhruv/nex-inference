@@ -8,10 +8,6 @@
 
 namespace eng {
 
-// How many tokens a snapshot of a convolution or a recurrence can be taken back, if the state itself could go
-// that far. Enough to cut off the opening of an answer that a chat template adds to a prompt.
-constexpr uint32_t kSnapshotBack = 8;
-
 // Zeros, aligned to 64 bytes. Memory is only used once it is written.
 class FloatBuffer {
 public:
@@ -42,11 +38,10 @@ public:
     void reset();
     void prepare(uint32_t pos, uint32_t n); // makes room for tokens [pos, pos + n)
 
-    // A copy of what tokens [from, pos] need, for from >= base().
-    size_t bytes(uint32_t from, uint32_t pos) const { return (before_ + static_cast<size_t>(pos - from)) * width_ * sizeof(float); }
-    void save(uint32_t from, uint32_t pos, uint8_t* out) const;
-    // `in` must have bytes(from, pos) bytes. Returns false if there is no room for so many tokens.
-    bool restore(uint32_t from, uint32_t pos, const uint8_t* in);
+    // A copy of the rows in front of the token at `pos`. After restore() it cannot go back further.
+    size_t snapshot_bytes() const { return before_ * width_ * sizeof(float); }
+    void save(uint32_t pos, uint8_t* out) const;
+    void restore(uint32_t pos, const uint8_t* in);
 
 private:
     uint32_t before_;

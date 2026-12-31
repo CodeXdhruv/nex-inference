@@ -255,16 +255,15 @@ void test_snapshots(const Kind& kind) {
         eval(exec, ids, want, 0, at);
         exec.state().save(snapshot);
         eval(exec, ids, want, at, 80); // saving changed nothing
-        // The state can be taken back a little even inside a snapshot, but not far.
-        for (size_t back : {0u, 1u, 5u, 8u}) {
-            if (back > at) continue;
-            CHECK(exec.state().restore(snapshot, static_cast<uint32_t>(at), static_cast<uint32_t>(at - back)));
-            eval(exec, ids, want, at - back, at + 10);
-            CHECK(exec.state().restore(snapshot, static_cast<uint32_t>(at), static_cast<uint32_t>(at)));
-            CHECK(exec.state().truncate(static_cast<uint32_t>(at - back)));
-            eval(exec, ids, want, at - back, 90);
-        }
-        if (at > 9) CHECK(!exec.state().restore(snapshot, static_cast<uint32_t>(at), static_cast<uint32_t>(at - 9)));
+        const uint32_t pos = static_cast<uint32_t>(at);
+        CHECK(!exec.state().restore(snapshot, pos, pos - 1)); // only the length it was made at
+        CHECK(exec.state().pos() == 0);
+        eval(exec, ids, want, 0, 40);
+        CHECK(exec.state().restore(snapshot, pos, pos));
+        CHECK(!exec.state().truncate(pos - 1) && exec.state().pos() == pos);
+        eval(exec, ids, want, at, at + 10);
+        CHECK(exec.state().truncate(pos + 3)); // inside the first batch after it
+        eval(exec, ids, want, at + 3, 90);
         // A second session, with other settings.
         for (uint32_t batch : {1u, 64u}) {
             Executor other;
@@ -280,12 +279,19 @@ void test_snapshots(const Kind& kind) {
         }
     }
 
-    // Token by token only the last one can be taken back again.
+    // In the middle of a batch that was taken back.
     exec.state().reset();
-    for (size_t i = 0; i < 20; ++i) eval(exec, ids, want, i, i + 1);
+    eval(exec, ids, want, 0, 20);
+    CHECK(exec.eval(&ids[50], 16, Logits::Last));
+    CHECK(exec.state().truncate(20));
     exec.state().save(snapshot);
-    CHECK(exec.state().restore(snapshot, 20, 19));
-    eval(exec, ids, want, 19, 40);
+    eval(exec, ids, want, 20, 36);
+    CHECK(exec.state().truncate(25));
+    exec.state().save(again);
+    CHECK(exec.state().restore(snapshot, 20, 20));
+    eval(exec, ids, want, 20, 40);
+    CHECK(exec.state().restore(again, 25, 25));
+    eval(exec, ids, want, 25, 60);
 }
 
 // A snapshot may be anything. It must be refused or used, without touching other memory.

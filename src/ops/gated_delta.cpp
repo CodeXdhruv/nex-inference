@@ -50,7 +50,7 @@ public:
     DeltaState(const GatedDelta& g, const Limits& limits)
         : past(static_cast<uint32_t>(g.n_taps) - 1, 0, limits.batch, g.width()), dim(static_cast<size_t>(g.dim)),
           n_keys(static_cast<size_t>(g.n_keys)), n_values(static_cast<size_t>(g.n_values)),
-          room(std::max(limits.batch, kSnapshotBack)), memory(n_values * dim * dim), k(n_keys * room * dim),
+          room(limits.batch), memory(n_values * dim * dim), k(n_keys * room * dim),
           d(n_values * room * dim), a(n_values * room), ops_(limits.ops) {}
 
     void reset() override {
@@ -66,9 +66,8 @@ public:
     bool can_truncate(uint32_t, uint32_t n) const override { return n >= base_; }
     void truncate(uint32_t) override {}
 
-    // Layout: the earliest token it can go back to, the memory before it, k, d and a of the tokens since, and
-    // the history of the convolution.
-    size_t snapshot_bytes(uint32_t pos) const override { return bytes(first(pos), pos); }
+    // The memory with all updates, and the history of the convolution.
+    size_t snapshot_bytes(uint32_t) const override { return n_values * dim * dim * sizeof(float) + past.snapshot_bytes(); }
     void save(uint32_t pos, uint8_t* out) const override;
     bool restore(const uint8_t* in, size_t size, uint32_t pos, uint32_t n) override;
 
@@ -80,71 +79,38 @@ public:
     FloatBuffer k, d, a;
 
 private:
-    uint32_t first(uint32_t pos) const { return std::max(base_, pos - std::min(pos, kSnapshotBack)); }
-    size_t bytes(uint32_t from, uint32_t pos) const {
-        return sizeof(from) + (n_values * dim * dim + (pos - from) * ((n_keys + n_values) * dim + n_values)) * sizeof(float) +
-               past.bytes(from, pos);
-    }
-    // Calls fn(float*, count) for all updates [first, first + n), in the order of a snapshot.
-    template <typename F>
-    void each_update(size_t first, size_t n, F fn) const {
-        for (size_t h = 0; h < n_keys; ++h) {
-            fn(k.get() + (h * room + first) * dim, n * dim);
-        }
-        for (size_t h = 0; h < n_values; ++h) {
-            fn(d.get() + (h * room + first) * dim, n * dim);
-            fn(a.get() + h * room + first, n);
-        }
-    }
-
     const BackendOps* ops_;
     uint32_t base_ = 0; // `memory` has seen the tokens before this one
 };
 
 void DeltaState::save(uint32_t pos, uint8_t* out) const {
-    const uint32_t from = first(pos);
-    const auto put = [&](const void* data, size_t size) {
-        std::memcpy(out, data, size);
-        out += size;
-    };
-    put(&from, sizeof(from));
     std::vector<float> head(dim * dim);
     std::vector<float> scratch(4 * dim);
-    for (size_t h = 0; h < n_values; ++h) {
+    for (size_t h = 0; h < n_values; ++h, out += dim * dim * sizeof(float)) {
         std::memcpy(head.data(), memory.get() + h * dim * dim, dim * dim * sizeof(float));
         DeltaArgs g;
         g.dim = static_cast<int>(dim);
         g.m = head.data();
-        g.n_old = static_cast<int>(from - base_);
+        g.n_old = static_cast<int>(pos - base_);
         g.old_k = k.get() + h % n_keys * room * dim;
         g.old_d = d.get() + h * room * dim;
         g.old_a = a.get() + h * room;
         g.scratch = scratch.data();
         delta_kernel(*ops_)(&g, 0, g.dim);
-        put(head.data(), dim * dim * sizeof(float));
+        std::memcpy(out, head.data(), dim * dim * sizeof(float));
     }
-    each_update(from - base_, pos - from, [&](const float* x, size_t count) { put(x, count * sizeof(float)); });
-    past.save(from, pos, out);
+    past.save(pos, out);
 }
 
 bool DeltaState::restore(const uint8_t* in, size_t size, uint32_t pos, uint32_t n) {
-    uint32_t from = 0;
-    if (size < sizeof(from)) {
+    if (n != pos || size != snapshot_bytes(pos)) {
         return false;
     }
-    std::memcpy(&from, in, sizeof(from));
-    if (from > n || pos - from > room || size != bytes(from, pos)) {
-        return false;
-    }
-    in += sizeof(from);
-    const auto get = [&](float* x, size_t count) {
-        std::memcpy(x, in, count * sizeof(float));
-        in += count * sizeof(float);
-    };
-    get(memory.get(), n_values * dim * dim);
-    each_update(0, pos - from, get);
-    base_ = from;
-    return past.restore(from, pos, in);
+    const size_t bytes = n_values * dim * dim * sizeof(float);
+    std::memcpy(memory.get(), in, bytes);
+    past.restore(pos, in + bytes);
+    base_ = pos;
+    return true;
 }
 
 std::unique_ptr<LayerState> GatedDelta::make_state(const Limits& limits) const {

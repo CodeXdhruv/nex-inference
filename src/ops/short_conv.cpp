@@ -25,26 +25,17 @@ public:
     bool can_truncate(uint32_t, uint32_t n) const override { return n >= past.base(); }
     void truncate(uint32_t) override {}
 
-    // Layout: the earliest token it can go back to, then the rows.
-    size_t snapshot_bytes(uint32_t pos) const override { return sizeof(uint32_t) + past.bytes(first(pos), pos); }
-    void save(uint32_t pos, uint8_t* out) const override {
-        const uint32_t from = first(pos);
-        std::memcpy(out, &from, sizeof(from));
-        past.save(from, pos, out + sizeof(from));
-    }
+    size_t snapshot_bytes(uint32_t) const override { return past.snapshot_bytes(); }
+    void save(uint32_t pos, uint8_t* out) const override { past.save(pos, out); }
     bool restore(const uint8_t* in, size_t size, uint32_t pos, uint32_t n) override {
-        uint32_t from = 0;
-        if (size < sizeof(from)) {
+        if (n != pos || size != past.snapshot_bytes()) {
             return false;
         }
-        std::memcpy(&from, in, sizeof(from));
-        return from <= n && size - sizeof(from) == past.bytes(from, pos) && past.restore(from, pos, in + sizeof(from));
+        past.restore(pos, in);
+        return true;
     }
 
     History past;
-
-private:
-    uint32_t first(uint32_t pos) const { return std::max(past.base(), pos - std::min(pos, kSnapshotBack)); }
 };
 
 struct ShortConv final : Mixer {

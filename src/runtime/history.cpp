@@ -21,12 +21,11 @@ FloatBuffer::FloatBuffer(size_t count) {
 }
 
 History::History(uint32_t before, uint32_t back, uint32_t batch, size_t width)
-    : before_(before), back_(back), capacity_(std::max(back + batch, kSnapshotBack)), width_(width),
-      rows_((static_cast<size_t>(before) + capacity_) * width) {}
+    : before_(before), back_(back), capacity_(back + batch), width_(width), rows_((static_cast<size_t>(before) + capacity_) * width) {}
 
 void History::reset() {
     base_ = 0;
-    std::memset(rows_.get(), 0, before_ * width_ * sizeof(float));
+    std::memset(rows_.get(), 0, snapshot_bytes());
 }
 
 void History::prepare(uint32_t pos, uint32_t n) {
@@ -34,21 +33,17 @@ void History::prepare(uint32_t pos, uint32_t n) {
         return;
     }
     const uint32_t from = pos - std::min(pos - base_, back_);
-    std::memmove(rows_.get(), row(from, -static_cast<int64_t>(before_)), bytes(from, pos));
+    std::memmove(rows_.get(), row(from, -static_cast<int64_t>(before_)), (before_ + static_cast<size_t>(pos - from)) * width_ * sizeof(float));
     base_ = from;
 }
 
-void History::save(uint32_t from, uint32_t pos, uint8_t* out) const {
-    std::memcpy(out, row(from, -static_cast<int64_t>(before_)), bytes(from, pos));
+void History::save(uint32_t pos, uint8_t* out) const {
+    std::memcpy(out, row(pos, -static_cast<int64_t>(before_)), snapshot_bytes());
 }
 
-bool History::restore(uint32_t from, uint32_t pos, const uint8_t* in) {
-    if (pos - from > capacity_) {
-        return false;
-    }
-    base_ = from;
-    std::memcpy(rows_.get(), in, bytes(from, pos));
-    return true;
+void History::restore(uint32_t pos, const uint8_t* in) {
+    base_ = pos;
+    std::memcpy(rows_.get(), in, snapshot_bytes());
 }
 
 } // namespace eng
