@@ -1,5 +1,6 @@
 #include "runtime/state.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace eng {
@@ -23,14 +24,18 @@ void State::prepare(uint32_t n) {
     }
 }
 
+bool State::can_truncate(uint32_t n) const {
+    return n == pos_ || (n < pos_ && std::all_of(layers_.begin(), layers_.end(),
+                                                 [&](const auto& l) { return l->can_truncate(pos_, n); }));
+}
+
+bool State::keeps_all() const {
+    return std::all_of(layers_.begin(), layers_.end(), [](const auto& l) { return l->keeps_all(); });
+}
+
 bool State::truncate(uint32_t n) {
-    if (n >= pos_) {
+    if (n == pos_ || !can_truncate(n)) {
         return n == pos_;
-    }
-    for (const auto& l : layers_) {
-        if (!l->can_truncate(pos_, n)) {
-            return false;
-        }
     }
     for (auto& l : layers_) {
         l->truncate(n);
@@ -39,12 +44,16 @@ bool State::truncate(uint32_t n) {
     return true;
 }
 
-void State::save(std::vector<uint8_t>& out) const {
+size_t State::snapshot_bytes() const {
     size_t total = 0;
     for (const auto& l : layers_) {
         total += sizeof(uint64_t) + l->snapshot_bytes(pos_);
     }
-    out.resize(total);
+    return total;
+}
+
+void State::save(std::vector<uint8_t>& out) const {
+    out.resize(snapshot_bytes());
     uint8_t* p = out.data();
     for (const auto& l : layers_) {
         const uint64_t size = l->snapshot_bytes(pos_);
@@ -76,6 +85,10 @@ bool State::restore(const std::vector<uint8_t>& in, uint32_t saved, uint32_t n) 
         }
         p += size;
         left -= static_cast<size_t>(size);
+    }
+    if (left != 0) { // made by a model with more layers
+        reset();
+        return false;
     }
     pos_ = n;
     return true;

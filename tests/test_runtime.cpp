@@ -230,6 +230,7 @@ static void test_mixed_state() {
     std::vector<uint8_t> snapshot;
     state.save(snapshot);
 
+    CHECK(!state.keeps_all() && !state.can_truncate(2) && state.can_truncate(4));
     CHECK(!state.truncate(2)); // one layer refuses, so nothing changes
     CHECK(state.pos() == 4 && fixed.sum == 10);
     state.reset();
