@@ -141,6 +141,9 @@ struct BackendOps {
                           float* out, size_t out_stride, int row0, int row1) = nullptr;
 
     void (*kv_write)(KvType type, const float* x, int dim, uint8_t* row) = nullptr;
+    void (*softmax)(float* x, int n) = nullptr;
+    // out = x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x^3))) / 2 * up; up may be nullptr.
+    void (*gelu_mul)(const float* x, const float* up, float* out, int n) = nullptr;
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.

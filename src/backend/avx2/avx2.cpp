@@ -1224,6 +1224,47 @@ void avx2_silu_mul(const float* gate, const float* up, float* out, int n) {
     scalar_backend()->silu_mul(gate + i, up + i, out + i, n - i);
 }
 
+void avx2_gelu_mul(const float* x, const float* up, float* out, int n) {
+    // (1 + tanh(u)) / 2 = 1 / (1 + exp(-2u)). The limit keeps the result a normal number.
+    const __m256 one = _mm256_set1_ps(1.0f);
+    for (int i = 0; i < n; i += 8) {
+        const __m256 v = load_part(x + i, n - i);
+        const __m256 cubic = fmadd_f32(_mm256_mul_ps(v, v), _mm256_set1_ps(0.044715f), one);
+        const __m256 minus_2u = _mm256_mul_ps(_mm256_mul_ps(v, _mm256_set1_ps(-2.0f * 0.7978845608f)), cubic);
+        const __m256 e = exp_f32(_mm256_min_ps(minus_2u, _mm256_set1_ps(64.0f)));
+        __m256 y = _mm256_div_ps(v, _mm256_add_ps(one, e));
+        if (up != nullptr) {
+            y = _mm256_mul_ps(y, load_part(up + i, n - i));
+        }
+        store_part(out + i, y, n - i);
+    }
+}
+
+void avx2_softmax(float* x, int n) {
+    __m256 max = _mm256_set1_ps(x[0]);
+    int whole = 0;
+    for (; whole + 8 <= n; whole += 8) {
+        max = _mm256_max_ps(max, _mm256_loadu_ps(x + whole));
+    }
+    max = _mm256_set1_ps(std::max(hmax_f32(max), *std::max_element(x + std::min(whole, n - 1), x + n)));
+    __m256 sum = _mm256_setzero_ps();
+    for (int i = 0; i < n; i += 8) {
+        const __m256 v = _mm256_sub_ps(load_part(x + i, n - i), max);
+        // Below e^-87 the result would not be a normal number. Lanes past the end count as such.
+        __m256 keep = _mm256_cmp_ps(v, _mm256_set1_ps(-87.0f), _CMP_GT_OQ);
+        if (n - i < 8) {
+            keep = _mm256_and_ps(keep, _mm256_castsi256_ps(first_lanes(n - i)));
+        }
+        const __m256 e = _mm256_and_ps(exp_f32(v), keep);
+        sum = _mm256_add_ps(sum, e);
+        store_part(x + i, e, n - i);
+    }
+    const __m256 inv = _mm256_set1_ps(1.0f / hsum_f32(sum));
+    for (int i = 0; i < n; i += 8) {
+        store_part(x + i, _mm256_mul_ps(load_part(x + i, n - i), inv), n - i);
+    }
+}
+
 const PackedKernel* packed_kernel(TensorType type) {
     const PackedKernel* k = packed_kernel_k(type);
     return k != nullptr ? k : packed_kernel_plain(type);
@@ -1262,6 +1303,8 @@ const BackendOps* avx2_backend() {
         avx2_pack,
         avx2_matmul_packed,
         avx2_kv_write,
+        avx2_softmax,
+        avx2_gelu_mul,
     };
     return &ops;
 }

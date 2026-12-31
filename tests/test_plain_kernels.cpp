@@ -1,4 +1,4 @@
-// AVX2 kernels against exact or scalar results: Q8_0, Q5_0 and Q4_0 products, attention.
+// AVX2 kernels against exact or scalar results: Q8_0, Q5_0 and Q4_0 products, attention, softmax, GELU.
 // Each kernel must also give the same bits however the work is cut.
 #include "backend/backend.h"
 
@@ -216,6 +216,44 @@ void check_attention(const BackendOps& ops, KvType type, int dim) {
     }
 }
 
+void check_softmax(const BackendOps& ops) {
+    for (int n = 1; n < 2100; n = n < 20 ? n + 1 : n * 3) {
+        for (float range : {0.0f, 1.0f, 30.0f, 300.0f}) {
+            Guarded x(static_cast<size_t>(n));
+            for (int i = 0; i < n; ++i) {
+                x.get()[i] = uniform(-range, range);
+            }
+            std::vector<float> expected(x.get(), x.get() + n);
+            ops.softmax(x.get(), n);
+            scalar_backend()->softmax(expected.data(), n);
+            x.check();
+            for (int i = 0; i < n; ++i) {
+                CHECK(std::fabs(x.get()[i] - expected[static_cast<size_t>(i)]) <= 2e-6f * expected[static_cast<size_t>(i)] + 1e-9f);
+            }
+        }
+    }
+}
+
+void check_gelu(const BackendOps& ops) {
+    constexpr int n = 2003;
+    std::vector<float> x(n), up(n);
+    for (int i = 0; i < n; ++i) {
+        x[static_cast<size_t>(i)] = i < 1900 ? static_cast<float>(i - 950) * 0.0137f : uniform(-1000.0f, 1000.0f);
+        up[static_cast<size_t>(i)] = uniform(-2.0f, 2.0f);
+    }
+    Guarded plain(n), product(n);
+    ops.gelu_mul(x.data(), nullptr, plain.get(), n);
+    ops.gelu_mul(x.data(), up.data(), product.get(), n);
+    plain.check();
+    product.check();
+    for (size_t i = 0; i < n; ++i) {
+        const double v = x[i];
+        const double gelu = 0.5 * v * (1.0 + std::tanh(std::sqrt(2.0 / 3.14159265358979) * (v + 0.044715 * v * v * v)));
+        CHECK(std::fabs(plain.get()[i] - gelu) <= 1e-6 * (1.0 + std::fabs(gelu)));
+        CHECK(std::fabs(product.get()[i] - gelu * up[i]) <= 1e-6 * (1.0 + std::fabs(gelu * up[i])));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -242,6 +280,8 @@ int main() {
             check_attention(*avx2, type, dim);
         }
     }
+    check_softmax(*avx2);
+    check_gelu(*avx2);
     std::puts("test_plain_kernels: PASS");
     return 0;
 }

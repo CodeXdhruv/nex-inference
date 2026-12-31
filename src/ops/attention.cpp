@@ -11,19 +11,6 @@ namespace eng {
 
 namespace {
 
-void softmax(float* x, int n) {
-    const float max = *std::max_element(x, x + n);
-    float sum = 0.0f;
-    for (int i = 0; i < n; ++i) {
-        x[i] = std::exp(x[i] - max);
-        sum += x[i];
-    }
-    const float inv = 1.0f / sum;
-    for (int i = 0; i < n; ++i) {
-        x[i] *= inv;
-    }
-}
-
 // Queries that read the keys of one head together, so that each key is converted only once.
 constexpr int kQueries = 8;
 
@@ -179,7 +166,7 @@ void Attention::attend(Pass& p, const KvState& kv, int kv_head, const KvQuery* q
                 q->scores[i] = score_cap * std::tanh(q->scores[i] / score_cap);
             }
         }
-        softmax(q->scores, q->n);
+        (ops.softmax != nullptr ? ops.softmax : scalar_backend()->softmax)(q->scores, q->n);
     }
     kv.mix(ops, head, queries, count);
 }

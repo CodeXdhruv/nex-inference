@@ -112,6 +112,28 @@ void scalar_kv_write(KvType type, const float* x, int dim, uint8_t* row) {
     }
 }
 
+void scalar_softmax(float* x, int n) {
+    const float max = *std::max_element(x, x + n);
+    float sum = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        x[i] = std::exp(x[i] - max);
+        sum += x[i];
+    }
+    const float inv = 1.0f / sum;
+    for (int i = 0; i < n; ++i) {
+        x[i] *= inv;
+    }
+}
+
+void scalar_gelu_mul(const float* x, const float* up, float* out, int n) {
+    constexpr float kSqrt2OverPi = 0.7978845608f;
+    constexpr float kCoeff = 0.044715f;
+    for (int i = 0; i < n; ++i) {
+        const float gelu = 0.5f * x[i] * (1.0f + std::tanh(kSqrt2OverPi * (x[i] + kCoeff * x[i] * x[i] * x[i])));
+        out[i] = up != nullptr ? gelu * up[i] : gelu;
+    }
+}
+
 void scalar_attention(const AttnArgs* a, int head0, int head1) {
     const int gqa_ratio = a->n_heads / a->n_kv_heads;
     const int head_dim = a->head_dim;
@@ -214,6 +236,8 @@ const BackendOps* scalar_backend() {
         nullptr,
         nullptr,
         scalar_kv_write,
+        scalar_softmax,
+        scalar_gelu_mul,
     };
     return &ops;
 }
