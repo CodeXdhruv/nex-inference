@@ -14,6 +14,7 @@ class Loader;
 // differ between layers has one entry per layer.
 struct Hparams {
     uint32_t n_layers = 0;
+    uint32_t n_extra_layers = 0; // prediction heads stored after the layers; not used
     uint32_t n_embd = 0;
     uint32_t n_vocab = 0;
     uint32_t max_ctx = 0; // context the model was trained for

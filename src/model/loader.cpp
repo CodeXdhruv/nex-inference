@@ -2,6 +2,7 @@
 
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace eng {
@@ -199,16 +200,13 @@ void Loader::set_norm(bool layer_norm, float eps) {
     norm_eps_ = eps;
 }
 
-void Loader::ignore(const std::string& name) {
-    if (const GgufTensorInfo* info = gguf_.get_tensor(name)) {
-        used_[static_cast<size_t>(info - gguf_.tensors.data())] = true;
-    }
-}
-
-void Loader::check_all_used() {
+void Loader::check_all_used(uint32_t first_unused, uint32_t n_unused) {
     for (size_t i = 0; i < used_.size() && ok(); ++i) {
-        if (!used_[i]) {
-            fail("tensor " + gguf_.tensors[i].name + " is not part of a model of this architecture");
+        const std::string& name = gguf_.tensors[i].name;
+        const unsigned long layer = name.compare(0, 4, "blk.") == 0 ? std::strtoul(name.c_str() + 4, nullptr, 10) : 0;
+        const bool vision = name.compare(0, 2, "v.") == 0 || name.compare(0, 3, "mm.") == 0;
+        if (!used_[i] && !vision && (layer < first_unused || layer - first_unused >= n_unused)) {
+            fail("tensor " + name + " is not part of a model of this architecture");
         }
     }
 }

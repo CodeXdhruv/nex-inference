@@ -105,3 +105,8 @@ add_executable(test_runtime tests/test_runtime.cpp)
 target_link_libraries(test_runtime PRIVATE eng)
 target_include_directories(test_runtime PRIVATE src)
 add_test(NAME test_runtime COMMAND test_runtime)
+
+add_executable(test_model tests/test_model.cpp)
+target_link_libraries(test_model PRIVATE eng)
+target_include_directories(test_model PRIVATE src)
+add_test(NAME test_model COMMAND test_model)

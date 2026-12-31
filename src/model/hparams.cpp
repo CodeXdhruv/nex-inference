@@ -119,7 +119,7 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
     hp.max_ctx = f.u32("context_length");
     hp.n_embd = f.u32("embedding_length");
     const uint32_t blocks = f.u32("block_count");
-    const uint32_t extra = f.u32("nextn_predict_layers", 0); // prediction heads at the end, not part of the model proper
+    const uint32_t extra = f.u32("nextn_predict_layers", 0);
     if (f.ok() && (hp.max_ctx == 0 || hp.n_embd == 0 || blocks <= extra || blocks > n_tensors)) {
         f.fail("invalid context_length, embedding_length or block_count");
     }
@@ -127,6 +127,7 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
         return hp; // the count of layers sizes everything below
     }
     hp.n_layers = blocks - extra;
+    hp.n_extra_layers = extra;
 
     hp.n_heads = f.per_layer("attention.head_count", hp.n_layers, 0);
     hp.n_kv_heads = f.per_layer("attention.head_count_kv", hp.n_layers, 0);

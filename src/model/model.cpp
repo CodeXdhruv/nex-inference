@@ -18,7 +18,7 @@ const BackendOps* best_backend() {
 
 } // namespace
 
-bool Model::load(const char* path, std::string& err) {
+bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
     GgufFile gguf;
     if (!platform::map_file_readonly(path, file, err) || !parse_gguf(file.data, file.size, gguf, err)) {
         return false;
@@ -38,7 +38,7 @@ bool Model::load(const char* path, std::string& err) {
         return false;
     }
 
-    backend = best_backend();
+    backend = ops != nullptr ? ops : best_backend();
     Loader f(gguf, file.data, backend, packed, name + ".");
     hp = read_hparams(f, *arch, tokenizer.vocab_size(), gguf.tensors.size());
     token_embd = f.tensor("token_embd.weight", hp.n_embd, hp.n_vocab);
@@ -49,13 +49,7 @@ bool Model::load(const char* path, std::string& err) {
     for (uint32_t i = 0; i < hp.n_layers && f.ok(); ++i) {
         layers.push_back(load_layer(f, *arch, hp, i));
     }
-    // Layers beyond n_layers are prediction heads that this engine does not run.
-    for (const GgufTensorInfo& t : gguf.tensors) {
-        if (t.name.compare(0, 4, "blk.") == 0 && std::strtoul(t.name.c_str() + 4, nullptr, 10) >= hp.n_layers) {
-            f.ignore(t.name);
-        }
-    }
-    f.check_all_used();
+    f.check_all_used(hp.n_layers, hp.n_extra_layers);
     err = f.error();
     return f.ok();
 }

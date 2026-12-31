@@ -62,10 +62,9 @@ public:
     Norm norm(const std::string& name, uint64_t n, Need need = Required);
     void set_norm(bool layer_norm, float eps);
 
-    // Marks tensors that are known and deliberately not used.
-    void ignore(const std::string& name);
     // Fails if the file has a tensor that nobody asked for: the model would silently compute something else.
-    void check_all_used();
+    // Layers [first_unused, first_unused + n_unused) and the vision part of a multimodal file are fine.
+    void check_all_used(uint32_t first_unused, uint32_t n_unused);
 
 private:
     const GgufValue* find(const std::string& key) const { return gguf_.get_kv(prefix_ + key); }
