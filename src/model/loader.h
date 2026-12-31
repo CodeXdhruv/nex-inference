@@ -20,7 +20,7 @@ namespace eng {
 class PackedStore {
 public:
     // 64-byte aligned.
-    uint8_t* add(size_t bytes);
+    void* add(size_t bytes);
 
 private:
     struct Free {
@@ -102,7 +102,7 @@ private:
     std::vector<bool> used_;
     struct Packing {
         Tensor from;
-        uint8_t* to;
+        void* to;
     };
     std::vector<Packing> packings_;
     bool layer_norm_ = false;

@@ -44,17 +44,17 @@ uint8_t* Pass::take(uint8_t* base, size_t size, size_t& used, size_t bytes) {
     return p;
 }
 
-void Pass::mul(const Weight& w, const Input& in, int row0, int row1, float* out, size_t stride) const {
+void Pass::mul(const Weight& w, const Input& in, int tokens, int row0, int row1, float* out, size_t stride) const {
     const BackendOps& ops = *c_.ops;
     const size_t cols = static_cast<size_t>(in.cols);
-    const size_t n = static_cast<size_t>(c_.n);
+    const size_t n = static_cast<size_t>(tokens);
     const bool int8 = takes_int8(w);
     if (int8 && w.packed != nullptr && c_.packed) {
-        ops.matmul_packed(&w.t, w.packed, in.q, cols / 32, c_.n, out, stride, row0, row1);
+        ops.matmul_packed(&w.t, w.packed, in.q, cols / 32, tokens, out, stride, row0, row1);
     } else if (w.t.type == TensorType::F16 && ops.matmul_f16 != nullptr) {
-        ops.matmul_f16(&w.t, in.f, cols, c_.n, out, stride, row0, row1);
+        ops.matmul_f16(&w.t, in.f, cols, tokens, out, stride, row0, row1);
     } else {
-        const int block = c_.n == 1 ? row1 - row0 : kRowBlock;
+        const int block = tokens == 1 ? row1 - row0 : kRowBlock;
         for (int r = row0; r < row1; r += block) {
             const int end = std::min(r + block, row1);
             for (size_t t = 0; t < n; ++t) {

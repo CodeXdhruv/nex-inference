@@ -82,7 +82,11 @@ public:
     }
 
     // Rows [row0, row1) of w times every token of `in`, plus the bias. out[t * stride] receives row0 of token t.
-    void mul(const Weight& w, const Input& in, int row0, int row1, float* out, size_t stride) const;
+    void mul(const Weight& w, const Input& in, int row0, int row1, float* out, size_t stride) const {
+        mul(w, in, c_.n, row0, row1, out, stride);
+    }
+    // The same for an input of n tokens, at most the size of the batch.
+    void mul(const Weight& w, const Input& in, int n, int row0, int row1, float* out, size_t stride) const;
 
     // Step: whole products that share an input. out is [n][stride].
     struct Product {

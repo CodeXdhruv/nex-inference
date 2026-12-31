@@ -26,7 +26,7 @@ std::string shape_text(const std::vector<uint64_t>& dims) {
 
 } // namespace
 
-uint8_t* PackedStore::add(size_t bytes) {
+void* PackedStore::add(size_t bytes) {
     constexpr size_t kChunk = size_t{64} << 20; // costs nothing until it is written to
     if (chunks_.empty() || bytes > chunks_.back().get_deleter().size - used_) {
         size_t size = std::max(bytes, kChunk);
@@ -195,7 +195,7 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t f
     w.t.rows = count;
     if (backend_->pack_bytes != nullptr) {
         if (const size_t bytes = backend_->pack_bytes(&w.t)) {
-            uint8_t* to = store_.add(bytes);
+            void* to = store_.add(bytes);
             packings_.push_back({w.t, to});
             w.packed = to;
         }
@@ -213,7 +213,7 @@ void Loader::pack_weights() {
             Tensor t = p.from;
             t.data = p.from.row(r);
             t.rows = std::min(step, p.from.rows - r);
-            pieces.push_back({t, p.to + done});
+            pieces.push_back({t, static_cast<uint8_t*>(p.to) + done});
             done += backend_->pack_bytes(&t);
         }
     }
