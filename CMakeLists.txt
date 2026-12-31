@@ -37,6 +37,7 @@ if(NOT MSVC)
         src/model/layer.cpp
         src/model/loader.cpp
         src/model/model.cpp
+        src/text/chat.cpp
         src/text/jinja.cpp
         src/text/jinja_parser.cpp
         src/text/json.cpp
@@ -75,6 +76,7 @@ add_library(eng STATIC
     src/runtime/prefix_cache.cpp
     src/runtime/drafter.cpp
     src/runtime/session.cpp
+    src/text/chat.cpp
     src/text/jinja.cpp
     src/text/jinja_parser.cpp
     src/text/json.cpp
@@ -146,3 +148,8 @@ add_executable(test_jinja tests/test_jinja.cpp)
 target_link_libraries(test_jinja PRIVATE eng)
 target_include_directories(test_jinja PRIVATE src)
 add_test(NAME test_jinja COMMAND test_jinja)
+
+add_executable(test_chat_template tests/test_chat_template.cpp)
+target_link_libraries(test_chat_template PRIVATE eng)
+target_include_directories(test_chat_template PRIVATE src)
+add_test(NAME test_chat_template COMMAND test_chat_template)

@@ -86,7 +86,9 @@ eng_status eng_model_load(const char *path, eng_model **out);
 /* Like eng_default_params, with the sampling settings the model file suggests. */
 eng_params eng_model_params(const eng_model *m);
 /* Renders a conversation with the chat template of the model. Free the result with eng_string_free.
-   ENG_UNSUPPORTED if the model has no usable template. */
+   An assistant message may start with its reasoning in <think>...</think>; the template decides whether to use it.
+   ENG_UNSUPPORTED if the model has no usable template. If the template fails and the format of a known model
+   family is used instead, the result is ENG_OK and eng_last_error says what failed. */
 eng_status eng_chat_format(const eng_model *m, const eng_message *messages, size_t n, uint32_t flags,
                            char **out);
 void       eng_string_free(char *s);
