@@ -1,0 +1,40 @@
+#pragma once
+
+#include "ops/op.h"
+
+#include <memory>
+
+namespace eng {
+
+// Self-attention with optional RoPE, grouped or multi-query keys, Q/K norms, a sliding window and a gate.
+struct Attention final : Mixer {
+    Weight q, k, v, out;
+    Weight gate; // sigmoid(gate x input) scales each head (n_heads rows) or each value (n_heads * head_dim rows)
+    int n_heads = 0;
+    int n_kv_heads = 0;
+    int head_dim = 0;
+
+    uint32_t window = 0; // a token sees itself and window - 1 before it; 0: all
+    int rope = -1;       // index into the model's RoPE specs, -1: no positions
+
+    Norm q_norm, k_norm;
+    enum : uint8_t { HeadNorm, FullNorm, HeadNormAfterRope } norm_place = HeadNorm;
+    bool norm_per_head = false; // each head has its own norm weights
+
+    float scale = 1.0f;
+    float score_cap = 0.0f;       // c * tanh(score / c) if not 0
+    float temperature = 0.0f;     // q is scaled by 1 + temperature * ln(1 + floor(pos / temperature_ctx))
+    uint32_t temperature_ctx = 1;
+
+    std::unique_ptr<LayerState> make_state(const Limits& limits) const override;
+    Scratch scratch(const Limits& limits) const override;
+    void forward(Pass& p, const Input& in, LayerState& state) const override;
+
+private:
+    void norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads) const;
+    void place(Pass& p, uint32_t t, float* q, float* k) const;
+    void apply_gate(const float* g, int head, float* o) const;
+    void attend(Pass& p, const KvState& kv, int head, uint32_t pos, const float* q, float* o, float* scores) const;
+};
+
+} // namespace eng

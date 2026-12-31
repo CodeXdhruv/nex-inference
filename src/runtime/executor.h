@@ -1,0 +1,75 @@
+#pragma once
+
+#include "model/model.h"
+#include "ops/pass.h"
+#include "runtime/state.h"
+#include "runtime/thread_pool.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace eng {
+
+struct ExecParams {
+    uint32_t n_ctx = 0;     // 0: what the model was trained for, at most 8192
+    uint32_t n_threads = 1;
+    uint32_t n_batch = 32;  // tokens evaluated together
+    KvType kv = KvType::F16;
+    const BackendOps* backend = nullptr; // nullptr: the model's
+    bool float_input = false;            // do not round matmul inputs to int8
+    int min_work = 1 << 15;              // see PassContext
+};
+
+enum class Logits { None, Last, All };
+
+// Runs a model over one sequence. Prefill and decode are the same code with different batch sizes.
+class Executor {
+public:
+    bool init(const Model& model, const ExecParams& params, std::string& err);
+
+    // Appends n tokens to the sequence, in batches. Returns false, with nothing done, if a token is not in
+    // the vocabulary or the context would overflow. Does not allocate, except for Logits::All with more
+    // tokens than ever before.
+    bool eval(const uint32_t* tokens, size_t n, Logits want);
+
+    // Logits of the last eval: one row of n_vocab for Last, one per token for All.
+    const float* logits(size_t row = 0) const { return logits_.data() + row * model_->hp.n_vocab; }
+    uint32_t n_vocab() const { return model_->hp.n_vocab; }
+
+    // The final c * tanh(logit / c) of some models does not change their order; greedy callers can skip it.
+    void set_logit_cap(bool on) { logit_cap_ = on; }
+
+    State& state() { return state_; }
+    const ExecParams& params() const { return params_; }
+
+private:
+    struct Batch {
+        const uint32_t* tokens;
+        int first_logit; // logits are wanted for tokens [first_logit, n)
+        float* logits;
+    };
+
+    struct Rope {
+        std::vector<float> freqs; // radians per position
+        float magnitude;
+        float* cos; // of the current batch, [n_batch][n_rot / 2]
+        float* sin;
+    };
+
+    void run(Worker& w, const Batch& b);
+
+    const Model* model_ = nullptr;
+    ExecParams params_;
+    PassContext ctx_;
+    State state_;
+    std::unique_ptr<ThreadPool> pool_;
+    std::unique_ptr<uint8_t[]> memory_; // everything below except the logits
+    std::vector<Rope> ropes_;           // same order as Hparams::rope
+    std::vector<RopeAngles> angles_;
+    std::vector<float> logits_;
+    bool logit_cap_ = true;
+};
+
+} // namespace eng

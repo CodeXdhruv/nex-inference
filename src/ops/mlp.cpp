@@ -1,0 +1,93 @@
+#include "ops/mlp.h"
+
+#include "ops/pass.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace eng {
+
+namespace {
+
+float gelu(float x) {
+    constexpr float kSqrt2OverPi = 0.7978845608f;
+    constexpr float kCoeff = 0.044715f;
+    return 0.5f * x * (1.0f + std::tanh(kSqrt2OverPi * (x + kCoeff * x * x * x)));
+}
+
+template <typename F>
+void apply(const float* gate, const float* up, float* out, int n, F act) {
+    for (int i = 0; i < n; ++i) {
+        out[i] = act(gate[i]) * (up != nullptr ? up[i] : 1.0f);
+    }
+}
+
+} // namespace
+
+void activate(const BackendOps& ops, Activation a, const float* gate, const float* up, float* out, int n) {
+    switch (a) {
+    case Activation::Silu:
+        if (up != nullptr) {
+            ops.silu_mul(gate, up, out, n);
+        } else {
+            apply(gate, up, out, n, [](float x) { return x / (1.0f + std::exp(-x)); });
+        }
+        break;
+    case Activation::Gelu:
+        apply(gate, up, out, n, gelu);
+        break;
+    case Activation::Relu2:
+        apply(gate, up, out, n, [](float x) { return x > 0.0f ? x * x : 0.0f; });
+        break;
+    }
+}
+
+Scratch Mlp::scratch(const Limits& limits) const {
+    const size_t n = limits.batch;
+    Scratch s;
+    s.shared = scratch_bytes<float>(n * down.t.cols); // int8 needs less
+    s.local = 2 * scratch_bytes<float>(n * kRowAlign);
+    return s;
+}
+
+void Mlp::forward(Pass& p, const Input& in) const {
+    const int hidden = down.cols();
+    const size_t n = static_cast<size_t>(p.n());
+    const bool int8 = p.takes_int8(down);
+    const size_t width = static_cast<size_t>(hidden);
+    float* hf = int8 ? nullptr : p.shared<float>(n * width);
+    Q8Act* hq = int8 ? p.shared<Q8Act>(n * (width / 32)) : nullptr;
+
+    // Everything up to the rounded input of `down` happens on a few rows at a time, and only that input is
+    // kept for the whole batch. It has a quarter of the size of the floats.
+    constexpr int block = kRowAlign;
+    constexpr size_t stride = kRowAlign;
+    float* g = p.local<float>(n * stride);
+    float* u = p.local<float>(n * stride);
+    p.each(hidden, p.row_grain(gate ? 2 * in.cols : in.cols), [&](int begin, int end) {
+        for (int row = begin; row < end; row += block) {
+            const int m = std::min(block, end - row);
+            p.mul(up, in, row, row + m, u, stride);
+            if (gate) {
+                p.mul(gate, in, row, row + m, g, stride);
+            }
+            for (size_t t = 0; t < n; ++t) {
+                float* o = u + t * stride;
+                if (gate) {
+                    activate(p.ops(), activation, g + t * stride, o, o, m);
+                } else {
+                    activate(p.ops(), activation, o, nullptr, o, m);
+                }
+                if (int8) {
+                    p.ops().quantize_q8(o, hq + (t * width + static_cast<size_t>(row)) / 32, static_cast<uint64_t>(m));
+                } else {
+                    std::memcpy(hf + t * width + row, o, static_cast<size_t>(m) * sizeof(float));
+                }
+            }
+        }
+    });
+    p.emit(down, {hf, hq, hidden});
+}
+
+} // namespace eng

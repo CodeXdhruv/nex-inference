@@ -1,0 +1,187 @@
+#include "ops/attention.h"
+
+#include "ops/pass.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace eng {
+
+namespace {
+
+void softmax(float* x, int n) {
+    const float max = *std::max_element(x, x + n);
+    float sum = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        x[i] = std::exp(x[i] - max);
+        sum += x[i];
+    }
+    const float inv = 1.0f / sum;
+    for (int i = 0; i < n; ++i) {
+        x[i] *= inv;
+    }
+}
+
+} // namespace
+
+std::unique_ptr<LayerState> Attention::make_state(const Limits& limits) const {
+    return std::make_unique<KvState>(limits.ctx, static_cast<uint32_t>(n_kv_heads), static_cast<uint32_t>(head_dim),
+                                     limits.kv, window, limits.batch);
+}
+
+Scratch Attention::scratch(const Limits& limits) const {
+    const size_t n = limits.batch;
+    const size_t q_dim = static_cast<size_t>(n_heads) * static_cast<size_t>(head_dim);
+    const size_t kv_dim = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
+    Scratch s;
+    s.shared = 3 * scratch_bytes<float>(n * q_dim) + 2 * scratch_bytes<float>(n * kv_dim) + scratch_bytes<Q8Act>(n * (q_dim / 32));
+    s.local = scratch_bytes<float>(limits.ctx);
+    return s;
+}
+
+void Attention::norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads) const {
+    if (!norm) {
+        return;
+    }
+    Norm one = norm;
+    for (int h = 0; h < heads; ++h, x += head_dim) {
+        apply_norm(ops, one, x, x);
+        if (norm_per_head) {
+            one.w += head_dim;
+        }
+    }
+}
+
+// Q/K norm and position of one token.
+void Attention::place(Pass& p, uint32_t t, float* qt, float* kt) const {
+    if (norm_place == FullNorm) {
+        if (q_norm) {
+            apply_norm(p.ops(), q_norm, qt, qt);
+            apply_norm(p.ops(), k_norm, kt, kt);
+        }
+    } else if (norm_place == HeadNorm) {
+        norm_heads(p.ops(), q_norm, qt, n_heads);
+        norm_heads(p.ops(), k_norm, kt, n_kv_heads);
+    }
+    if (rope >= 0) {
+        const RopeAngles& a = p.rope(rope);
+        const size_t first = static_cast<size_t>(t) * static_cast<size_t>(a.half);
+        for (int h = 0; h < n_heads + n_kv_heads; ++h) {
+            float* x = h < n_heads ? qt + h * head_dim : kt + (h - n_heads) * head_dim;
+            rotate(x, a.cos + first, a.sin + first, a.half, a.pairs);
+        }
+    }
+    if (norm_place == HeadNormAfterRope) {
+        norm_heads(p.ops(), q_norm, qt, n_heads);
+        norm_heads(p.ops(), k_norm, kt, n_kv_heads);
+    }
+    if (temperature != 0.0f) {
+        const float s = 1.0f + temperature * std::log(1.0f + static_cast<float>((p.pos() + t) / temperature_ctx));
+        for (int i = 0; i < n_heads * head_dim; ++i) {
+            qt[i] *= s;
+        }
+    }
+}
+
+// Scales the output of head h by its gate. `g` holds the gate inputs of one token.
+void Attention::apply_gate(const float* g, int h, float* o) const {
+    const bool one_per_head = gate.rows() == n_heads;
+    for (int d = 0; d < head_dim; ++d) {
+        o[d] *= 1.0f / (1.0f + std::exp(-g[one_per_head ? h : h * head_dim + d]));
+    }
+}
+
+// One head of one token: o = softmax(q . keys) . values
+void Attention::attend(Pass& p, const KvState& kv, int head, uint32_t pos, const float* qh, float* o, float* scores) const {
+    const uint32_t kv_head = static_cast<uint32_t>(head / (n_heads / n_kv_heads));
+    const uint32_t first = kv.first_visible(pos);
+    const int n = static_cast<int>(pos + 1 - first);
+
+    if (kv.type() == KvType::F16 && p.ops().dot_f16 == nullptr && score_cap == 0.0f) {
+        // The backend has attention as one piece only.
+        AttnArgs a{};
+        a.q = qh;
+        a.k_cache = reinterpret_cast<const uint16_t*>(kv.k_row(kv_head, first));
+        a.v_cache = reinterpret_cast<const uint16_t*>(kv.v_row(kv_head, first));
+        a.out = o;
+        a.scores = scores;
+        a.n_heads = 1;
+        a.n_kv_heads = 1;
+        a.head_dim = head_dim;
+        a.seq_len = n;
+        a.max_ctx = n;
+        a.scale = scale;
+        p.ops().attention(&a, 0, 1);
+        return;
+    }
+    kv.score(p.ops(), kv_head, first, n, qh, scale, scores);
+    if (score_cap != 0.0f) {
+        for (int i = 0; i < n; ++i) {
+            scores[i] = score_cap * std::tanh(scores[i] / score_cap);
+        }
+    }
+    softmax(scores, n);
+    kv.mix(p.ops(), kv_head, first, n, scores, o);
+}
+
+void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
+    KvState& kv = static_cast<KvState&>(state);
+    const int n = p.n();
+    const int q_dim = n_heads * head_dim;
+    const size_t qd = static_cast<size_t>(q_dim);
+    const size_t kd = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
+    const size_t batch = static_cast<size_t>(n);
+    float* qs = p.shared<float>(batch * qd);
+    float* ks = p.shared<float>(batch * kd);
+    float* vs = p.shared<float>(batch * kd);
+    float* os = p.shared<float>(batch * qd);
+    float* gs = gate ? p.shared<float>(batch * qd) : nullptr;
+
+    if (gate) {
+        p.project({{&q, qs, qd}, {&k, ks, kd}, {&v, vs, kd}, {&gate, gs, gate.t.rows}}, in);
+    } else {
+        p.project({{&q, qs, qd}, {&k, ks, kd}, {&v, vs, kd}}, in);
+    }
+
+    p.each(n, p.grain(8 * (q_dim + static_cast<int>(kd))), [&](int t0, int t1) {
+        for (int t = t0; t < t1; ++t) {
+            const size_t i = static_cast<size_t>(t);
+            place(p, static_cast<uint32_t>(t), qs + i * qd, ks + i * kd);
+            kv.store(p.pos() + static_cast<uint32_t>(t), ks + i * kd, vs + i * kd);
+        }
+    });
+
+    Q8Act* hq = p.takes_int8(out) ? p.shared<Q8Act>(batch * (qd / 32)) : nullptr;
+    const bool whole_blocks = head_dim % 32 == 0; // a head can be rounded to int8 on its own
+    float* scores = p.local<float>(p.pos() + batch);
+
+    // One item is one head of a run of tokens, whose keys and values stay in cache meanwhile.
+    const int runs = std::min(n, (4 * p.threads() + n_heads - 1) / n_heads);
+    const int64_t work = 4LL * head_dim * (p.pos() + batch) * n / runs;
+    p.each(n_heads * runs, p.grain(work), [&](int begin, int end) {
+        for (int i = begin; i < end; ++i) {
+            const int h = i / runs;
+            const int t1 = (i % runs + 1) * n / runs;
+            for (int t = i % runs * n / runs; t < t1; ++t) {
+                const size_t at = static_cast<size_t>(t) * qd + static_cast<size_t>(h) * static_cast<size_t>(head_dim);
+                attend(p, kv, h, p.pos() + static_cast<uint32_t>(t), qs + at, os + at, scores);
+                if (gate) {
+                    apply_gate(gs + static_cast<size_t>(t) * gate.t.rows, h, os + at);
+                }
+                if (hq != nullptr && whole_blocks) {
+                    p.ops().quantize_q8(os + at, hq + at / 32, static_cast<uint64_t>(head_dim));
+                }
+            }
+        }
+    });
+    if (hq != nullptr && !whole_blocks) {
+        p.each(n, p.grain(q_dim), [&](int t0, int t1) {
+            for (size_t t = static_cast<size_t>(t0); t < static_cast<size_t>(t1); ++t) {
+                p.ops().quantize_q8(os + t * qd, hq + t * (qd / 32), qd);
+            }
+        });
+    }
+    p.emit(out, {os, hq, q_dim});
+}
+
+} // namespace eng

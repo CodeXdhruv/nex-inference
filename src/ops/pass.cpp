@@ -1,0 +1,145 @@
+#include "ops/pass.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace eng {
+
+namespace {
+
+// Rows multiplied with the whole batch before moving on; they stay in the L1 cache meanwhile.
+constexpr int kRowBlock = 16;
+
+} // namespace
+
+void apply_norm(const BackendOps& ops, const Norm& norm, const float* in, float* out) {
+    if (!norm.center && norm.b == nullptr) {
+        ops.rms_norm(in, norm.w, norm.eps, out, norm.n);
+        return;
+    }
+    float mean = 0.0f;
+    if (norm.center) {
+        for (int i = 0; i < norm.n; ++i) {
+            mean += in[i];
+        }
+        mean /= static_cast<float>(norm.n);
+    }
+    float sum = 0.0f;
+    for (int i = 0; i < norm.n; ++i) {
+        sum += (in[i] - mean) * (in[i] - mean);
+    }
+    const float inv = 1.0f / std::sqrt(sum / static_cast<float>(norm.n) + norm.eps);
+    for (int i = 0; i < norm.n; ++i) {
+        out[i] = (in[i] - mean) * inv * norm.w[i] + (norm.b != nullptr ? norm.b[i] : 0.0f);
+    }
+}
+
+uint8_t* Pass::take(uint8_t* base, size_t size, size_t& used, size_t bytes) {
+    uint8_t* p = base + used;
+    used += scratch_bytes<uint8_t>(bytes);
+    if (used > size) {
+        std::abort(); // scratch() and forward() of a block disagree
+    }
+    return p;
+}
+
+void Pass::mul(const Weight& w, const Input& in, int row0, int row1, float* out, size_t stride) const {
+    const BackendOps& ops = *c_.ops;
+    const size_t cols = static_cast<size_t>(in.cols);
+    const size_t n = static_cast<size_t>(c_.n);
+    const bool int8 = takes_int8(w);
+    if (int8 && w.packed != nullptr && c_.packed) {
+        ops.matmul_packed(&w.t, w.packed, in.q, cols / 32, c_.n, out, stride, row0, row1);
+    } else {
+        const int block = c_.n == 1 ? row1 - row0 : kRowBlock;
+        for (int r = row0; r < row1; r += block) {
+            const int end = std::min(r + block, row1);
+            for (size_t t = 0; t < n; ++t) {
+                float* out_t = out + t * stride - row0; // kernels index the output by row number
+                if (int8) {
+                    ops.matmul_q8(&w.t, in.q + t * (cols / 32), out_t, r, end);
+                } else {
+                    ops.matmul(&w.t, in.f + t * cols, out_t, r, end);
+                }
+            }
+        }
+    }
+    if (w.bias != nullptr) {
+        for (size_t t = 0; t < n; ++t) {
+            float* out_t = out + t * stride;
+            for (int r = row0; r < row1; ++r) {
+                out_t[r - row0] += w.bias[r];
+            }
+        }
+    }
+}
+
+void Pass::project(std::initializer_list<Product> products, const Input& in) {
+    int total = 0;
+    for (const Product& p : products) {
+        total += (p.w->rows() + kRowAlign - 1) / kRowAlign * kRowAlign;
+    }
+    each(total, row_grain(in.cols), [&](int begin, int end) {
+        int first = 0; // row number of the first row of p in the joint numbering
+        for (const Product& p : products) {
+            const int row0 = std::max(begin - first, 0);
+            const int row1 = std::min(end - first, p.w->rows());
+            if (row0 < row1) {
+                mul(*p.w, in, row0, row1, p.out + row0, p.stride);
+            }
+            first += (p.w->rows() + kRowAlign - 1) / kRowAlign * kRowAlign;
+        }
+    });
+}
+
+void Pass::emit(const Weight& w, const Input& in) {
+    const size_t n_embd = static_cast<size_t>(c_.n_embd);
+    if (*post_) {
+        project({{&w, c_.branch, n_embd}}, in);
+        emit(c_.branch);
+        return;
+    }
+    // Nothing else reads the residual stream now, so each piece of rows can be added as soon as it is there.
+    each(w.rows(), row_grain(in.cols), [&](int row0, int row1) {
+        mul(w, in, row0, row1, c_.branch + row0, n_embd);
+        for (size_t t = 0; t < static_cast<size_t>(c_.n); ++t) {
+            for (size_t i = t * n_embd + static_cast<size_t>(row0); i < t * n_embd + static_cast<size_t>(row1); ++i) {
+                c_.x[i] += c_.residual_scale * c_.branch[i];
+            }
+        }
+    });
+}
+
+void Pass::emit(float* out) {
+    const size_t n_embd = static_cast<size_t>(c_.n_embd);
+    each(c_.n, grain(c_.n_embd), [&](int t0, int t1) {
+        for (size_t t = static_cast<size_t>(t0); t < static_cast<size_t>(t1); ++t) {
+            float* o = out + t * n_embd;
+            if (*post_) {
+                apply_norm(*c_.ops, *post_, o, o);
+            }
+            for (size_t i = 0; i < n_embd; ++i) {
+                c_.x[t * n_embd + i] += c_.residual_scale * o[i];
+            }
+        }
+    });
+}
+
+Input Pass::normalised(const Norm& norm) {
+    const size_t n_embd = static_cast<size_t>(c_.n_embd);
+    const Input in{norm ? c_.h : c_.x, c_.int8 ? c_.hq : nullptr, c_.n_embd};
+    each(c_.n, grain(2 * c_.n_embd), [&](int t0, int t1) {
+        for (size_t t = static_cast<size_t>(t0); t < static_cast<size_t>(t1); ++t) {
+            if (norm) {
+                apply_norm(*c_.ops, norm, c_.x + t * n_embd, c_.h + t * n_embd);
+            }
+            if (c_.int8) {
+                c_.ops->quantize_q8(in.f + t * n_embd, c_.hq + t * (n_embd / 32), n_embd);
+            }
+        }
+    });
+    return in;
+}
+
+} // namespace eng

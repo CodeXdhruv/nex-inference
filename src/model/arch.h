@@ -1,0 +1,113 @@
+// What a model family does that its file does not say. One row per architecture in arch.cpp;
+// everything else (sizes, which tensors exist, scaling factors) is read from the file.
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace eng {
+
+// Where the norms of a layer sit. N, M are the norms before and after a block.
+enum class Wiring : uint8_t {
+    Pre,      // x += mix(N x), x += ffn(N x)
+    PreAlias, // Pre, but the file calls the norm before the ffn post_attention_norm
+    Sandwich, // x += M mix(N x), x += M ffn(N x)
+    Post,     // x += M mix(x), x += M ffn(x)
+    Parallel, // x += mix(h) + ffn(h), h = N x
+};
+
+enum class RopeLayout : uint8_t {
+    Pairs,          // rotates (2i, 2i + 1)
+    Halves,         // rotates (i, i + n/2)
+    HalvesSections, // Halves with interleaved M-RoPE sections
+};
+
+enum class Activation : uint8_t { Silu, Gelu, Relu2 };
+
+enum class QkNorm : uint8_t {
+    None,
+    Head,         // each head, before RoPE
+    HeadOptional, // Head, if the file has the tensors
+    HeadPost,     // each head, after RoPE
+    Full,         // all heads as one vector, before RoPE
+};
+
+enum class NoRope : uint8_t {
+    Never,
+    EveryFourth, // layers 3, 7, 11, ... have no positions
+    FullLayers,  // layers without a sliding window have none, if the model has a window
+    Finetuned,   // no layer has them if rope.scaling.finetuned is false
+};
+
+// RoPE of the sliding window layers.
+enum class WindowRope : uint8_t {
+    Same,    // that of the full layers, with rope.freq_base_swa if present
+    Plain,   // the same without any scaling
+    Base10k, // base 10000 (or rope.freq_base_swa) without a scaling factor
+};
+
+// A multiplier: a constant, or metadata with a default for files that lack the key.
+struct Multiplier {
+    enum Kind : uint8_t { One, SqrtEmbd, Key } kind = One;
+    float fallback = 1.0f;
+};
+
+struct Arch {
+    const char* name;
+    Wiring wiring;
+    RopeLayout rope;
+    Activation activation;
+    QkNorm qk_norm = QkNorm::None;
+    NoRope no_rope = NoRope::Never;
+
+    // Sliding window: layer i slides if i % period < period - 1; period 0 means there is none.
+    uint8_t window_period = 0;
+    uint8_t window_only_layers = 0;  // the window exists only in the model with this many layers
+    uint32_t window_default = 0;     // size if the file has no attention.sliding_window; 0: then no window
+    WindowRope window_rope = WindowRope::Same;
+
+    // Attention scores are divided by sqrt(head size), except:
+    uint8_t scale_by_embd_layers = 0; // the model with this many layers uses sqrt(n_embd / n_heads)
+    bool scale_from_key = false;      // attention.scale replaces the factor if present
+
+    float score_cap = 0.0f;   // default of attn_logit_softcapping; 0: not capped
+    float logit_cap = 0.0f;   // default of final_logit_softcapping; 0: only capped if the key exists
+    Multiplier embed{};         // embedding_scale
+    Multiplier residual{};      // residual_scale, applied to what a block adds
+    Multiplier logits{};        // logit_scale
+    bool logits_divide = false;
+
+    bool plain_mlp = false;        // no gate
+    bool fused_glu = false;        // gate and up are one tensor, gate rows first
+    bool untied = false;           // output.weight is required
+    bool yarn_keys = false;        // reads YaRN betas from the file
+    bool log_temperature = false;  // attention.temperature_scale
+    bool ignores_out_bias = false; // attn_output.bias exists but is not applied
+
+    // Table notation.
+    constexpr Arch qk(QkNorm q) const { Arch a = *this; a.qk_norm = q; return a; }
+    constexpr Arch no_positions(NoRope n) const { Arch a = *this; a.no_rope = n; return a; }
+    constexpr Arch window(uint8_t period, uint32_t size, WindowRope r, uint8_t only_layers = 0) const {
+        Arch a = *this;
+        a.window_period = period;
+        a.window_default = size;
+        a.window_rope = r;
+        a.window_only_layers = only_layers;
+        return a;
+    }
+    constexpr Arch caps(float scores, float out) const {
+        Arch a = *this;
+        a.score_cap = scores;
+        a.logit_cap = out;
+        return a;
+    }
+    constexpr Arch scale_embd_at(uint8_t layers) const { Arch a = *this; a.scale_by_embd_layers = layers; return a; }
+    constexpr Arch with(bool Arch::*flag) const { Arch a = *this; a.*flag = true; return a; }
+    constexpr Arch with(Multiplier Arch::*m, Multiplier v) const { Arch a = *this; a.*m = v; return a; }
+};
+
+// nullptr when the architecture is not in the table.
+const Arch* find_arch(const std::string& name);
+std::string arch_names(); // comma-separated, for messages
+
+} // namespace eng

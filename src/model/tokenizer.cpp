@@ -425,6 +425,21 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
         }
     }
 
+    for (uint32_t* id : {&bos_id, &eos_id}) {
+        if (*id != UINT32_MAX && *id >= tokens_arr.strings.size()) {
+            err = "tokenizer.ggml.bos_token_id or eos_token_id is not in the vocabulary";
+            return false;
+        }
+    }
+    add_bos_ = false;
+    if (const GgufValue* add_val = gguf.get_kv("tokenizer.ggml.add_bos_token")) {
+        if (add_val->type != GgufType::Bool) {
+            err = "Invalid tokenizer.ggml.add_bos_token";
+            return false;
+        }
+        add_bos_ = std::get<bool>(add_val->data);
+    }
+
     std::vector<float> scores;
     if (is_spm) {
         if (const GgufValue* scores_val = gguf.get_kv("tokenizer.ggml.scores")) {

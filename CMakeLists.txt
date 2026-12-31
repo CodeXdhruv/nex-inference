@@ -33,10 +33,18 @@ add_library(eng STATIC
     src/backend/scalar/scalar.cpp
     src/backend/neon/neon.cpp
     src/backend/avx2/avx2.cpp
+    src/ops/attention.cpp
+    src/ops/mlp.cpp
+    src/ops/pass.cpp
+    src/ops/rope.cpp
+    src/model/arch.cpp
     src/model/gguf.cpp
-    src/model/tokenizer.cpp
+    src/model/hparams.cpp
+    src/model/layer.cpp
+    src/model/loader.cpp
     src/model/model.cpp
-    src/runtime/kv_cache.cpp
+    src/model/tokenizer.cpp
+    src/runtime/executor.cpp
     src/runtime/kv_state.cpp
     src/runtime/state.cpp
     src/runtime/json_grammar.cpp

@@ -1,7 +1,8 @@
 #include "engine.h"
+#include "backend/backend.h"
 #include "runtime/drafter.h"
 #include "runtime/json_grammar.h"
-#include "runtime/kv_cache.h"
+#include "runtime/kv_state.h"
 #include "runtime/prefix_cache.h"
 #include "runtime/thread_pool.h"
 
@@ -11,6 +12,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,140 +25,219 @@ static bool near(float a, float b, float tol = 1e-5f) {
     return std::fabs(a - b) <= tol;
 }
 
-static void test_prefix_cache() {
-    const uint32_t n_layers = 2;
-    const uint32_t max_ctx = 8;
-    const uint32_t n_kv_heads = 2;
-    const uint32_t head_dim = 4;
-    const size_t row_len = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
+constexpr uint32_t kLayers = 2;
+constexpr uint32_t kMaxCtx = 8;
+constexpr uint32_t kHeads = 2;
+constexpr uint32_t kHeadDim = 4;
+constexpr size_t kRow = kHeads * kHeadDim;
 
-    eng::KvCache kv;
-    CHECK(kv.init(n_layers, max_ctx, n_kv_heads, head_dim));
+static eng::KvState& kv_layer(eng::State& state, uint32_t l) {
+    return static_cast<eng::KvState&>(state.layer(l));
+}
 
-    const uint64_t model_key = 0x123456789ABCDEF0ULL;
-    const std::vector<uint32_t> prompt = {10, 20, 30, 40};
-    std::vector<float> k_buf(row_len);
-    std::vector<float> v_buf(row_len);
+static void init_state(eng::State& state) {
+    std::vector<std::unique_ptr<eng::LayerState>> layers;
+    for (uint32_t l = 0; l < kLayers; ++l) {
+        layers.push_back(std::make_unique<eng::KvState>(kMaxCtx, kHeads, kHeadDim, eng::KvType::F16));
+    }
+    state.init(std::move(layers), kMaxCtx);
+}
 
-    for (uint32_t l = 0; l < n_layers; ++l) {
-        for (uint32_t p = 0; p < prompt.size(); ++p) {
-            for (size_t i = 0; i < row_len; ++i) {
-                k_buf[i] = static_cast<float>((l + 1) * 10 + p + 1) + static_cast<float>(i) * 0.25f;
-                v_buf[i] = static_cast<float>((l + 1) * -10 - static_cast<int>(p) - 1) - static_cast<float>(i) * 0.5f;
+// Stores recognisable keys and values for n tokens.
+static void fill_state(eng::State& state, uint32_t n) {
+    float k[kRow];
+    float v[kRow];
+    for (uint32_t p = 0; p < n; ++p) {
+        state.prepare(1);
+        for (uint32_t l = 0; l < kLayers; ++l) {
+            for (size_t i = 0; i < kRow; ++i) {
+                k[i] = static_cast<float>((l + 1) * 10 + p + 1) + static_cast<float>(i) * 0.25f;
+                v[i] = static_cast<float>((l + 1) * -10 - static_cast<int>(p) - 1) - static_cast<float>(i) * 0.5f;
             }
-            kv.store(l, p, k_buf.data(), v_buf.data());
+            kv_layer(state, l).store(p, k, v);
+        }
+        state.advance(1);
+    }
+}
+
+static void check_same_state(eng::State& a, eng::State& b, uint32_t n) {
+    CHECK(a.pos() == n);
+    for (uint32_t l = 0; l < kLayers; ++l) {
+        for (uint32_t h = 0; h < kHeads; ++h) {
+            const size_t bytes = n * kHeadDim * sizeof(uint16_t);
+            CHECK(std::memcmp(kv_layer(a, l).k_row(h, 0), kv_layer(b, l).k_row(h, 0), bytes) == 0);
+            CHECK(std::memcmp(kv_layer(a, l).v_row(h, 0), kv_layer(b, l).v_row(h, 0), bytes) == 0);
         }
     }
-    kv.set_pos(static_cast<uint32_t>(prompt.size()));
+}
 
-    std::vector<uint16_t> expected_k(n_layers * prompt.size() * row_len);
-    std::vector<uint16_t> expected_v(n_layers * prompt.size() * row_len);
-    for (uint32_t l = 0; l < n_layers; ++l) {
-        const size_t layer_elems = prompt.size() * row_len;
-        std::memcpy(expected_k.data() + l * layer_elems, kv.k_layer(l), layer_elems * sizeof(uint16_t));
-        std::memcpy(expected_v.data() + l * layer_elems, kv.v_layer(l), layer_elems * sizeof(uint16_t));
-    }
-
+static void test_prefix_cache() {
+    eng::State state;
+    init_state(state);
+    const uint64_t model_key = 0x123456789ABCDEF0ULL;
+    const std::vector<uint32_t> prompt = {10, 20, 30, 40};
+    fill_state(state, 4);
     const std::vector<float> expected_logits = {0.5f, -1.25f, 3.0f, 2.5f};
 
     eng::PrefixCache cache;
-    cache.save(model_key, max_ctx, prompt, kv, expected_logits);
+    cache.save(model_key, kMaxCtx, prompt, state, expected_logits.data(), expected_logits.size());
 
-    CHECK(cache.match_prefix(model_key + 1, max_ctx, prompt) == 0);
-    CHECK(cache.match_prefix(model_key, max_ctx + 1, prompt) == 0);
-    CHECK(cache.match_prefix(model_key, max_ctx, prompt) == 4);
-    CHECK(cache.match_prefix(model_key, max_ctx, {10, 20, 99}) == 2);
+    CHECK(cache.match_prefix(model_key + 1, kMaxCtx, prompt) == 0);
+    CHECK(cache.match_prefix(model_key, kMaxCtx + 1, prompt) == 0);
+    CHECK(cache.match_prefix(model_key, kMaxCtx, prompt) == 4);
+    CHECK(cache.match_prefix(model_key, kMaxCtx, {10, 20, 99}) == 2);
 
-    eng::KvCache restored_kv;
-    CHECK(restored_kv.init(n_layers, max_ctx, n_kv_heads, head_dim));
+    eng::State restored;
+    init_state(restored);
     std::vector<float> restored_logits;
-
-    CHECK(cache.restore(4, restored_kv, restored_logits));
-    CHECK(restored_kv.pos() == 4);
+    CHECK(cache.restore(4, restored, restored_logits));
     CHECK(restored_logits.size() == expected_logits.size());
     for (size_t i = 0; i < expected_logits.size(); ++i) {
         CHECK(near(restored_logits[i], expected_logits[i]));
     }
-    for (uint32_t l = 0; l < n_layers; ++l) {
-        const size_t layer_elems = prompt.size() * row_len;
-        CHECK(std::memcmp(restored_kv.k_layer(l), expected_k.data() + l * layer_elems,
-                          layer_elems * sizeof(uint16_t)) == 0);
-        CHECK(std::memcmp(restored_kv.v_layer(l), expected_v.data() + l * layer_elems,
-                          layer_elems * sizeof(uint16_t)) == 0);
-    }
+    check_same_state(restored, state, 4);
+
+    // The logits belong to the full prompt, so a shorter prefix must not return them.
+    restored_logits.clear();
+    CHECK(cache.restore(2, restored, restored_logits));
+    CHECK(restored_logits.empty());
+    check_same_state(restored, state, 2);
+    CHECK(!cache.restore(5, restored, restored_logits));
 
     cache.clear();
-    CHECK(cache.match_prefix(model_key, max_ctx, prompt) == 0);
+    CHECK(cache.match_prefix(model_key, kMaxCtx, prompt) == 0);
 }
 
 static void test_prefix_cache_disk() {
     const char* tmp = std::getenv("TMPDIR");
     const std::string path = std::string(tmp != nullptr ? tmp : "/tmp") + "/nex_prefix_cache_test.bin";
     const char* cache_path = path.c_str();
-    const uint32_t n_layers = 2;
-    const uint32_t max_ctx = 8;
-    const uint32_t n_kv_heads = 2;
-    const uint32_t head_dim = 4;
-    const size_t row_len = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
 
-    eng::KvCache kv;
-    CHECK(kv.init(n_layers, max_ctx, n_kv_heads, head_dim));
-
+    eng::State state;
+    init_state(state);
     const uint64_t model_key = 0x123456789ABCDEF0ULL;
     const std::vector<uint32_t> prompt = {10, 20, 30, 40};
-    std::vector<float> k_buf(row_len);
-    std::vector<float> v_buf(row_len);
-
-    for (uint32_t l = 0; l < n_layers; ++l) {
-        for (uint32_t p = 0; p < prompt.size(); ++p) {
-            for (size_t i = 0; i < row_len; ++i) {
-                k_buf[i] = static_cast<float>((l + 1) * 10 + p + 1) + static_cast<float>(i) * 0.25f;
-                v_buf[i] = static_cast<float>((l + 1) * -10 - static_cast<int>(p) - 1) - static_cast<float>(i) * 0.5f;
-            }
-            kv.store(l, p, k_buf.data(), v_buf.data());
-        }
-    }
-    kv.set_pos(static_cast<uint32_t>(prompt.size()));
-
-    std::vector<uint16_t> expected_k(n_layers * prompt.size() * row_len);
-    std::vector<uint16_t> expected_v(n_layers * prompt.size() * row_len);
-    for (uint32_t l = 0; l < n_layers; ++l) {
-        const size_t layer_elems = prompt.size() * row_len;
-        std::memcpy(expected_k.data() + l * layer_elems, kv.k_layer(l), layer_elems * sizeof(uint16_t));
-        std::memcpy(expected_v.data() + l * layer_elems, kv.v_layer(l), layer_elems * sizeof(uint16_t));
-    }
-
+    fill_state(state, 4);
     const std::vector<float> expected_logits = {0.5f, -1.25f, 3.0f, 2.5f};
 
     eng::PrefixCache cache;
-    cache.save(model_key, max_ctx, prompt, kv, expected_logits);
+    cache.save(model_key, kMaxCtx, prompt, state, expected_logits.data(), expected_logits.size());
     CHECK(cache.save_to_file(cache_path));
 
     eng::PrefixCache loaded;
-    CHECK(!loaded.load_from_file(cache_path, model_key + 1, max_ctx));
-    CHECK(!loaded.load_from_file(cache_path, model_key, max_ctx + 1));
-    CHECK(loaded.load_from_file(cache_path, model_key, max_ctx));
-    CHECK(loaded.match_prefix(model_key, max_ctx, prompt) == prompt.size());
+    CHECK(!loaded.load_from_file(cache_path, model_key + 1, kMaxCtx));
+    CHECK(!loaded.load_from_file(cache_path, model_key, kMaxCtx + 1));
+    CHECK(loaded.load_from_file(cache_path, model_key, kMaxCtx));
+    CHECK(loaded.match_prefix(model_key, kMaxCtx, prompt) == prompt.size());
 
-    eng::KvCache restored_kv;
-    CHECK(restored_kv.init(n_layers, max_ctx, n_kv_heads, head_dim));
+    eng::State restored;
+    init_state(restored);
     std::vector<float> restored_logits;
-
-    CHECK(loaded.restore(prompt.size(), restored_kv, restored_logits));
-    CHECK(restored_kv.pos() == prompt.size());
+    CHECK(loaded.restore(prompt.size(), restored, restored_logits));
     CHECK(restored_logits.size() == expected_logits.size());
     for (size_t i = 0; i < expected_logits.size(); ++i) {
         CHECK(near(restored_logits[i], expected_logits[i]));
     }
-    for (uint32_t l = 0; l < n_layers; ++l) {
-        const size_t layer_elems = prompt.size() * row_len;
-        CHECK(std::memcmp(restored_kv.k_layer(l), expected_k.data() + l * layer_elems,
-                          layer_elems * sizeof(uint16_t)) == 0);
-        CHECK(std::memcmp(restored_kv.v_layer(l), expected_v.data() + l * layer_elems,
-                          layer_elems * sizeof(uint16_t)) == 0);
-    }
+    check_same_state(restored, state, 4);
 
+    // A file cut short anywhere is rejected, by the cache or by the state layers.
+    std::vector<char> bytes;
+    {
+        std::ifstream in(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    for (size_t len = 0; len < bytes.size(); len += 7) {
+        std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(len));
+        CHECK(!loaded.load_from_file(cache_path, model_key, kMaxCtx));
+    }
     std::remove(cache_path);
+}
+
+// A window keeps moving forward; the tokens it covers must stay readable and rollback must know its limits.
+static void test_sliding_window() {
+    constexpr uint32_t kWindow = 4;
+    constexpr uint32_t kCtx = 64;
+    eng::KvState kv(kCtx, 1, 2, eng::KvType::F16, kWindow, 3);
+    const auto value = [](uint32_t p) { return static_cast<float>(p); };
+    uint32_t pos = 0;
+    for (uint32_t n : {3u, 1u, 1u, 3u, 2u, 3u, 3u, 1u, 3u, 3u}) {
+        kv.prepare(pos, n);
+        for (uint32_t p = pos; p < pos + n; ++p) {
+            const float row[2] = {value(p), -value(p)};
+            kv.store(p, row, row);
+        }
+        for (uint32_t p = pos; p < pos + n; ++p) {
+            const uint32_t first = kv.first_visible(p);
+            CHECK(first == (p < kWindow ? 0 : p - kWindow + 1));
+            float scores[kWindow];
+            const float q[2] = {1.0f, 0.0f};
+            kv.score(*eng::scalar_backend(), 0, first, static_cast<int>(p + 1 - first), q, 2.0f, scores);
+            for (uint32_t i = first; i <= p; ++i) {
+                CHECK(near(scores[i - first], 2.0f * value(i)));
+            }
+        }
+        pos += n;
+    }
+    CHECK(kv.can_truncate(pos, pos - 1));
+    CHECK(!kv.can_truncate(pos, 2)); // the rows before position 2 are gone
+
+    // A snapshot restores into an empty state, also a few tokens earlier, but not where rows are missing.
+    std::vector<uint8_t> snapshot(kv.snapshot_bytes(pos));
+    kv.save(pos, snapshot.data());
+    eng::KvState copy(kCtx, 1, 2, eng::KvType::F16, kWindow, 3);
+    CHECK(copy.restore(snapshot.data(), snapshot.size(), pos, pos - 1));
+    float k[2];
+    float v[2];
+    copy.load(pos - 2, k, v);
+    CHECK(near(k[0], value(pos - 2)) && near(v[1], -value(pos - 2)));
+    CHECK(!copy.restore(snapshot.data(), snapshot.size(), pos, 2));
+    CHECK(!copy.restore(snapshot.data(), snapshot.size() - 1, pos, pos));
+    CHECK(!copy.restore(snapshot.data(), 3, pos, pos));
+}
+
+// State that can only stand where it was saved, like that of a recurrent layer.
+struct FixedState final : eng::LayerState {
+    uint32_t sum = 0;
+    void reset() override { sum = 0; }
+    bool can_truncate(uint32_t, uint32_t) const override { return false; }
+    void truncate(uint32_t) override {}
+    size_t snapshot_bytes(uint32_t) const override { return sizeof(sum); }
+    void save(uint32_t, uint8_t* out) const override { std::memcpy(out, &sum, sizeof(sum)); }
+    bool restore(const uint8_t* in, size_t size, uint32_t pos, uint32_t n) override {
+        if (size != sizeof(sum) || n != pos) {
+            return false;
+        }
+        std::memcpy(&sum, in, sizeof(sum));
+        return true;
+    }
+};
+
+static void test_mixed_state() {
+    std::vector<std::unique_ptr<eng::LayerState>> layers;
+    layers.push_back(std::make_unique<eng::KvState>(kMaxCtx, kHeads, kHeadDim, eng::KvType::Q8));
+    layers.push_back(std::make_unique<FixedState>());
+    eng::State state;
+    state.init(std::move(layers), kMaxCtx);
+    const float row[kRow] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f};
+    auto& fixed = static_cast<FixedState&>(state.layer(1));
+    for (uint32_t p = 0; p < 4; ++p) {
+        static_cast<eng::KvState&>(state.layer(0)).store(p, row, row);
+        fixed.sum += p + 1;
+        state.advance(1);
+    }
+    std::vector<uint8_t> snapshot;
+    state.save(snapshot);
+
+    CHECK(!state.truncate(2)); // one layer refuses, so nothing changes
+    CHECK(state.pos() == 4 && fixed.sum == 10);
+    state.reset();
+    CHECK(state.pos() == 0 && fixed.sum == 0);
+    CHECK(!state.restore(snapshot, 4, 2));
+    CHECK(state.pos() == 0);
+    CHECK(state.restore(snapshot, 4, 4));
+    CHECK(state.pos() == 4 && fixed.sum == 10);
+    snapshot.pop_back();
+    CHECK(!state.restore(snapshot, 4, 4));
 }
 
 static void test_ngram_drafter() {
@@ -257,19 +340,16 @@ static void test_c_api() {
 }
 
 void test_kv_q8() {
-    eng::KvCache kv;
-    CHECK(kv.init(1, 8, 2, 4, eng::KvType::Q8));
-    CHECK(kv.kv_type() == eng::KvType::Q8);
+    eng::KvState kv(8, 2, 4, eng::KvType::Q8);
+    CHECK(kv.type() == eng::KvType::Q8);
 
     float k_in[8] = {1.0f, -2.0f, 0.5f, 3.0f, -1.5f, 0.25f, 2.5f, -0.5f};
     float v_in[8] = {-0.5f, 1.25f, -3.0f, 0.75f, 2.0f, -1.0f, 0.0f, 1.5f};
-    kv.store(0, 2, k_in, v_in);
+    kv.store(2, k_in, v_in);
 
     float k_out[8] = {};
     float v_out[8] = {};
-    kv.load_k_row(0, 2, k_out);
-    kv.load_v_row(0, 2, v_out);
-
+    kv.load(2, k_out, v_out);
     for (int i = 0; i < 8; ++i) {
         CHECK(std::fabs(k_in[i] - k_out[i]) < 0.05f);
         CHECK(std::fabs(v_in[i] - v_out[i]) < 0.05f);
@@ -291,6 +371,8 @@ void test_json_grammar() {
 int main() {
     test_prefix_cache();
     test_prefix_cache_disk();
+    test_sliding_window();
+    test_mixed_state();
     test_kv_q8();
     test_json_grammar();
     test_ngram_drafter();

@@ -1,0 +1,48 @@
+#include "ops/rope.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace eng {
+
+std::vector<float> rope_frequencies(const RopeSpec& spec, uint32_t n_ctx) {
+    const float* factors = spec.long_factors != nullptr && n_ctx > spec.original_ctx ? spec.long_factors : spec.factors;
+    const float n_rot = static_cast<float>(spec.n_rot);
+
+    // YaRN: pairs that turn fast keep their speed, slow ones are slowed by `scale`, with a ramp between.
+    const auto pair_with_turns = [&](float turns) {
+        constexpr float kTwoPi = 6.283185307f;
+        return n_rot * std::log(static_cast<float>(spec.original_ctx) / (turns * kTwoPi)) / (2.0f * std::log(spec.base));
+    };
+    const float low = spec.yarn ? std::max(0.0f, std::floor(pair_with_turns(spec.beta_fast))) : 0.0f;
+    const float high = spec.yarn ? std::min(n_rot - 1.0f, std::ceil(pair_with_turns(spec.beta_slow))) : 0.0f;
+
+    std::vector<float> freqs(spec.n_rot / 2);
+    for (size_t i = 0; i < freqs.size(); ++i) {
+        const float pair = static_cast<float>(i);
+        float f = std::pow(spec.base, -(2.0f * pair) / n_rot);
+        if (factors != nullptr) {
+            f /= factors[i];
+        }
+        float scale = spec.scale;
+        if (spec.yarn) {
+            const float ramp = std::clamp((pair - low) / std::max(0.001f, high - low), 0.0f, 1.0f);
+            scale = scale * ramp + (1.0f - ramp);
+        }
+        freqs[i] = f * scale;
+    }
+    return freqs;
+}
+
+void rotate(float* x, const float* cos, const float* sin, int half, bool pairs) {
+    for (int i = 0; i < half; ++i) {
+        float& a = pairs ? x[2 * i] : x[i];
+        float& b = pairs ? x[2 * i + 1] : x[i + half];
+        const float a0 = a;
+        const float b0 = b;
+        a = a0 * cos[i] - b0 * sin[i];
+        b = a0 * sin[i] + b0 * cos[i];
+    }
+}
+
+} // namespace eng

@@ -1,0 +1,216 @@
+#include "model/loader.h"
+
+#include <climits>
+#include <cmath>
+#include <cstring>
+
+namespace eng {
+
+namespace {
+
+std::string shape_text(const std::vector<uint64_t>& dims) {
+    std::string s = "[";
+    for (size_t i = 0; i < dims.size(); ++i) {
+        s += (i != 0 ? ", " : "") + std::to_string(dims[i]);
+    }
+    return s + "]";
+}
+
+} // namespace
+
+void* PackedStore::add(size_t bytes) {
+    blocks_.emplace_back(new uint8_t[bytes + 63]); // not zeroed: pack fills it
+    const uintptr_t p = reinterpret_cast<uintptr_t>(blocks_.back().get());
+    return blocks_.back().get() + ((64 - p % 64) % 64);
+}
+
+Loader::Loader(const GgufFile& gguf, const uint8_t* file, const BackendOps* backend, PackedStore& store, std::string prefix)
+    : gguf_(gguf), data_(file + gguf.data_offset), backend_(backend), store_(store), prefix_(std::move(prefix)),
+      used_(gguf.tensors.size(), false) {}
+
+void Loader::fail(const std::string& message) {
+    if (error_.empty()) {
+        error_ = message;
+    }
+}
+
+uint32_t Loader::u32(const char* key) {
+    if (!has_key(key)) {
+        fail("missing metadata key: " + prefix_ + key);
+    }
+    return u32(key, 0);
+}
+
+uint32_t Loader::u32(const char* key, uint32_t fallback) {
+    const GgufValue* v = find(key);
+    uint32_t out = fallback;
+    if (v != nullptr && !v->as_u32(out)) {
+        fail(message(key, " is not an unsigned integer"));
+        return fallback;
+    }
+    return out;
+}
+
+float Loader::f32(const char* key, float fallback) {
+    const GgufValue* v = find(key);
+    float out = fallback;
+    if (v != nullptr && (!v->as_f32(out) || !std::isfinite(out))) {
+        fail(message(key, " is not a finite float"));
+        return fallback;
+    }
+    return out;
+}
+
+bool Loader::flag(const char* key, bool fallback) {
+    const GgufValue* v = find(key);
+    if (v == nullptr) {
+        return fallback;
+    }
+    if (v->type != GgufType::Bool) {
+        fail(message(key, " is not a bool"));
+        return fallback;
+    }
+    return std::get<bool>(v->data);
+}
+
+std::string Loader::str(const char* key, const char* fallback) {
+    const GgufValue* v = find(key);
+    std::string out = fallback;
+    if (v != nullptr && !v->as_str(out)) {
+        fail(message(key, " is not a string"));
+    }
+    return out;
+}
+
+std::vector<uint32_t> Loader::per_layer(const char* key, uint32_t n, uint32_t fallback) {
+    const GgufValue* v = find(key);
+    if (v == nullptr) {
+        return std::vector<uint32_t>(n, fallback);
+    }
+    if (v->type != GgufType::Array) {
+        const uint32_t one = v->type == GgufType::Bool ? flag(key, false) : u32(key, fallback);
+        return std::vector<uint32_t>(n, one);
+    }
+    const GgufArray& a = std::get<GgufArray>(v->data);
+    const bool bytes = a.elem_type == GgufType::Bool;
+    if ((!bytes && a.elem_type != GgufType::U32 && a.elem_type != GgufType::I32) || a.count < n) {
+        fail(message(key, " must be an array of integers or bools with one value per layer"));
+        return std::vector<uint32_t>(n, fallback);
+    }
+    std::vector<uint32_t> out(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (bytes) {
+            out[i] = a.raw[i] != 0;
+        } else {
+            std::memcpy(&out[i], a.raw.data() + 4 * static_cast<size_t>(i), 4);
+            if (a.elem_type == GgufType::I32 && out[i] > INT32_MAX) {
+                fail(message(key, " has a negative value"));
+            }
+        }
+    }
+    return out;
+}
+
+Tensor Loader::tensor(const std::string& name, uint64_t cols, uint64_t rows, Need need) {
+    if (!ok()) {
+        return {};
+    }
+    const GgufTensorInfo* info = gguf_.get_tensor(name);
+    if (info == nullptr) {
+        if (need == Required) {
+            fail("missing tensor: " + name);
+        }
+        return {};
+    }
+    used_[static_cast<size_t>(info - gguf_.tensors.data())] = true;
+
+    const TypeInfo* type = type_info(info->type);
+    if (type == nullptr) {
+        fail("tensor " + name + " has unsupported type " + ggml_type_name(info->type));
+        return {};
+    }
+    // parse_gguf has checked that the data lies inside the file and that this product does not overflow.
+    uint64_t file_rows = 1;
+    for (size_t d = 1; d < info->dims.size(); ++d) {
+        file_rows *= info->dims[d];
+    }
+    if (info->dims[0] != cols || file_rows != rows || cols > INT_MAX || rows > INT_MAX) {
+        fail("tensor " + name + " has shape " + shape_text(info->dims) + ", expected " +
+             (rows == 1 ? shape_text({cols}) : shape_text({cols, rows})));
+        return {};
+    }
+    const uint8_t* data = data_ + info->offset;
+    if (reinterpret_cast<uintptr_t>(data) % sizeof(float) != 0) {
+        fail("tensor " + name + " is not aligned");
+        return {};
+    }
+    return Tensor{data, type->type, cols, rows};
+}
+
+Weight Loader::weight(const std::string& name, uint64_t cols, uint64_t rows, Need need) {
+    return weight(name, cols, rows, 0, rows, need);
+}
+
+Weight Loader::weight(const std::string& name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need) {
+    Weight w;
+    w.t = tensor(name + ".weight", cols, rows, need);
+    if (!w) {
+        return w;
+    }
+    w.bias = floats(name + ".bias", rows, Optional);
+    if (w.bias != nullptr) {
+        w.bias += first;
+    }
+    w.t.data = w.t.row(first);
+    w.t.rows = count;
+    if (backend_->pack_bytes != nullptr) {
+        if (const size_t bytes = backend_->pack_bytes(&w.t)) {
+            void* p = store_.add(bytes);
+            backend_->pack(&w.t, p);
+            w.packed = p;
+        }
+    }
+    return w;
+}
+
+const float* Loader::floats(const std::string& name, uint64_t count, Need need) {
+    const Tensor t = tensor(name, count, 1, need);
+    if (t.data != nullptr && t.type != TensorType::F32) {
+        fail("tensor " + name + " must be F32");
+        return nullptr;
+    }
+    return static_cast<const float*>(t.data);
+}
+
+Norm Loader::norm(const std::string& name, uint64_t n, Need need) {
+    Norm norm;
+    norm.w = floats(name + ".weight", n, need);
+    if (norm) {
+        norm.b = floats(name + ".bias", n, Optional);
+        norm.n = static_cast<int>(n);
+        norm.eps = norm_eps_;
+        norm.center = layer_norm_;
+    }
+    return norm;
+}
+
+void Loader::set_norm(bool layer_norm, float eps) {
+    layer_norm_ = layer_norm;
+    norm_eps_ = eps;
+}
+
+void Loader::ignore(const std::string& name) {
+    if (const GgufTensorInfo* info = gguf_.get_tensor(name)) {
+        used_[static_cast<size_t>(info - gguf_.tensors.data())] = true;
+    }
+}
+
+void Loader::check_all_used() {
+    for (size_t i = 0; i < used_.size() && ok(); ++i) {
+        if (!used_[i]) {
+            fail("tensor " + gguf_.tensors[i].name + " is not part of a model of this architecture");
+        }
+    }
+}
+
+} // namespace eng

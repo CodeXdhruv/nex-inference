@@ -31,6 +31,7 @@ public:
     uint32_t eos_id() const { return eos_id_; }
     const std::string& pre_type() const { return pre_type_; }
     bool is_spm() const { return is_spm_; }
+    bool add_bos() const { return add_bos_; } // whether a prompt starts with the BOS token
 
 private:
     std::vector<std::string> tokens_;
@@ -39,6 +40,7 @@ private:
     std::unordered_map<std::string, uint32_t> merge_rank_;
     std::string pre_type_;
     bool is_spm_ = false;
+    bool add_bos_ = false;
     uint32_t bos_id_ = UINT32_MAX;
     uint32_t eos_id_ = UINT32_MAX;
 };
