@@ -7,12 +7,6 @@
 
 namespace eng {
 
-enum class KvType {
-    F16 = 0,
-    Q8 = 1,  // one scale per head and token
-    F32 = 2, // exact; for checking the maths of a model
-};
-
 // Keys and values of one attention layer. Each head has its own run of consecutive rows, one per token,
 // so attention reads memory in order.
 //
@@ -30,13 +24,12 @@ public:
     }
 
     // k and v are [n_heads][head_dim].
-    void store(uint32_t pos, const float* k, const float* v);
+    void store(uint32_t pos, const float* k, const float* v, const BackendOps& ops = *scalar_backend());
     void load(uint32_t pos, float* k, float* v) const;
 
-    // out[i] = scale * dot(q, key of position first + i)
-    void score(const BackendOps& ops, uint32_t head, uint32_t first, int n, const float* q, float scale, float* out) const;
-    // out = sum of weights[i] * value of position first + i
-    void mix(const BackendOps& ops, uint32_t head, uint32_t first, int n, const float* weights, float* out) const;
+    // See BackendOps::kv_score and kv_mix.
+    void score(const BackendOps& ops, uint32_t head, const KvQuery* queries, int count, float scale) const;
+    void mix(const BackendOps& ops, uint32_t head, const KvQuery* queries, int count) const;
 
     KvType type() const { return type_; }
     const uint8_t* k_row(uint32_t head, uint32_t pos) const { return k_.get() + offset(head, pos); }
@@ -59,8 +52,9 @@ private:
     size_t offset(uint32_t head, uint32_t pos) const {
         return (static_cast<size_t>(head) * capacity_ + (pos - base_)) * row_bytes_;
     }
-    void write_row(const float* x, uint8_t* out) const;
-    void read_row(const uint8_t* in, float* x) const;
+    KvRows rows(const Buffer& b, uint32_t head) const {
+        return {type_, static_cast<int>(head_dim_), row_bytes_, base_, b.get() + offset(head, base_)};
+    }
 
     KvType type_;
     uint32_t n_heads_;

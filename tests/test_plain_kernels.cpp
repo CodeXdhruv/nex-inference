@@ -1,4 +1,4 @@
-// AVX2 kernels against exact results: Q8_0, Q5_0 and Q4_0 products.
+// AVX2 kernels against exact or scalar results: Q8_0, Q5_0 and Q4_0 products, attention.
 // Each kernel must also give the same bits however the work is cut.
 #include "backend/backend.h"
 
@@ -151,6 +151,71 @@ void check_rounding(const BackendOps& ops) {
     }
 }
 
+void check_attention(const BackendOps& ops, KvType type, int dim) {
+    constexpr int kRows = 150;
+    constexpr int kQueries = 8;
+    constexpr uint32_t kBase = 1000;
+    const BackendOps& scalar = *scalar_backend();
+    const size_t d = static_cast<size_t>(dim);
+    const size_t stride = type == KvType::F16 ? 2 * d : type == KvType::F32 ? 4 * d : 4 + d;
+
+    // Exactly as much memory as there are rows, so that a sanitizer sees reads past the end.
+    std::vector<uint8_t> data(stride * kRows);
+    std::vector<float> x(d);
+    for (size_t r = 0; r < kRows; ++r) {
+        for (float& v : x) {
+            v = uniform(-2.0f, 2.0f);
+        }
+        std::vector<uint8_t> expected(stride);
+        ops.kv_write(type, x.data(), dim, &data[r * stride]);
+        scalar.kv_write(type, x.data(), dim, expected.data());
+        CHECK(std::memcmp(expected.data(), &data[r * stride], stride) == 0);
+    }
+    const KvRows rows{type, dim, stride, kBase, data.data()};
+
+    std::vector<float> q(d * kQueries);
+    for (float& v : q) {
+        v = uniform(-2.0f, 2.0f);
+    }
+    const auto run = [&](const BackendOps& o, int first, int count, std::vector<Guarded>& scores, std::vector<Guarded>& out) {
+        KvQuery queries[kQueries];
+        for (int i = 0; i < count; ++i) {
+            const int k = first + i;
+            const int from = k % 3 == 0 ? 0 : k * 5; // windows that begin and end at different rows
+            const int n = k == 1 ? 1 : kRows - from - 9 * k;
+            scores.emplace_back(static_cast<size_t>(n));
+            out.emplace_back(d);
+            queries[i] = {&q[static_cast<size_t>(k) * d], kBase + static_cast<uint32_t>(from), n, nullptr, nullptr};
+        }
+        for (int i = 0; i < count; ++i) {
+            queries[i].scores = scores[scores.size() - static_cast<size_t>(count - i)].get();
+            queries[i].out = out[out.size() - static_cast<size_t>(count - i)].get();
+        }
+        o.kv_score(&rows, queries, count, 0.3f);
+        o.kv_mix(&rows, queries, count);
+    };
+    std::vector<Guarded> scores, out, scores1, out1, scores_ref, out_ref;
+    run(ops, 0, kQueries, scores, out);
+    run(scalar, 0, kQueries, scores_ref, out_ref);
+    for (int i = 0; i < kQueries; ++i) {
+        run(ops, i, 1, scores1, out1);
+    }
+    for (size_t i = 0; i < kQueries; ++i) {
+        scores[i].check();
+        out[i].check();
+        CHECK(same_bits(scores[i].get(), scores1[i].get(), scores[i].size));
+        CHECK(same_bits(out[i].get(), out1[i].get(), d));
+        float sum = 0.0f;
+        for (size_t k = 0; k < scores[i].size; ++k) {
+            CHECK(std::fabs(scores[i].get()[k] - scores_ref[i].get()[k]) <= 1e-6f * static_cast<float>(dim));
+            sum += std::fabs(scores_ref[i].get()[k]);
+        }
+        for (size_t k = 0; k < d; ++k) {
+            CHECK(std::fabs(out[i].get()[k] - out_ref[i].get()[k]) <= 1e-5f * (1.0f + sum));
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -172,6 +237,11 @@ int main() {
         }
     }
     check_rounding(*avx2);
+    for (KvType type : {KvType::F16, KvType::Q8, KvType::F32}) {
+        for (int dim : {1, 8, 20, 64, 96, 256, 519}) {
+            check_attention(*avx2, type, dim);
+        }
+    }
     std::puts("test_plain_kernels: PASS");
     return 0;
 }

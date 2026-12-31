@@ -88,6 +88,30 @@ struct AttnArgs {
     float scale = 0.0f;
 };
 
+enum class KvType {
+    F16 = 0,
+    Q8 = 1,  // one scale per head and token
+    F32 = 2, // exact; for checking the maths of a model
+};
+
+// Keys or values of one head: `dim` values per position. A Q8 row starts with its scale, a float.
+struct KvRows {
+    KvType type = KvType::F16;
+    int dim = 0;
+    size_t stride = 0;             // bytes from one row to the next
+    uint32_t base = 0;             // position of the first row
+    const uint8_t* data = nullptr;
+};
+
+// What one query reads: positions [first, first + n).
+struct KvQuery {
+    const float* q = nullptr; // [dim]
+    uint32_t first = 0;
+    int n = 0;
+    float* scores = nullptr;  // [n]
+    float* out = nullptr;     // [dim]
+};
+
 struct BackendOps {
     const char* name;
     int  (*supported)();
@@ -102,10 +126,10 @@ struct BackendOps {
 
     // The members below may be nullptr.
 
-    // Attention over n consecutive F16 rows of `dim` values.
-    // out[i] = scale * dot(q, row i), and out = sum of weights[i] * row i.
-    void (*dot_f16)(const float* q, const uint16_t* rows, int n, int dim, float scale, float* out) = nullptr;
-    void (*sum_f16)(const float* weights, const uint16_t* rows, int n, int dim, float* out) = nullptr;
+    // Attention of several queries over the same head: scores[i] = scale * dot(q, row first + i), and
+    // out = sum of scores[i] * row first + i. A query gives the same bits alone and among others.
+    void (*kv_score)(const KvRows* k, const KvQuery* queries, int count, float scale) = nullptr;
+    void (*kv_mix)(const KvRows* v, const KvQuery* queries, int count) = nullptr;
 
     // Repacked weights. pack_bytes returns the size of the private copy, 0 to use the tensor as it is; pack
     // fills it (64-byte aligned). matmul_packed multiplies rows [row0, row1) with n inputs that are x_stride
@@ -115,6 +139,8 @@ struct BackendOps {
     void (*pack)(const Tensor* w, void* dst) = nullptr;
     void (*matmul_packed)(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n,
                           float* out, size_t out_stride, int row0, int row1) = nullptr;
+
+    void (*kv_write)(KvType type, const float* x, int dim, uint8_t* row) = nullptr;
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.

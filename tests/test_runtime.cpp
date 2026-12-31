@@ -173,7 +173,8 @@ static void test_sliding_window() {
             CHECK(kv.can_truncate(p, p - std::min(p, 3u)));
             float scores[kWindow];
             const float q[2] = {1.0f, 0.0f};
-            kv.score(*eng::scalar_backend(), 0, first, static_cast<int>(p + 1 - first), q, 2.0f, scores);
+            const eng::KvQuery query{q, first, static_cast<int>(p + 1 - first), scores, nullptr};
+            kv.score(*eng::scalar_backend(), 0, &query, 1, 2.0f);
             for (uint32_t i = first; i <= p; ++i) {
                 CHECK(near(scores[i - first], 2.0f * value(i)));
             }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 namespace eng {
@@ -35,22 +36,79 @@ void scalar_matmul(const Tensor* w, const void* x, float* out, int row0, int row
     }
 }
 
-void scalar_dot_f16(const float* q, const uint16_t* rows, int n, int dim, float scale, float* out) {
-    for (int i = 0; i < n; ++i, rows += dim) {
-        float sum = 0.0f;
-        for (int d = 0; d < dim; ++d) {
-            sum += q[d] * f16_to_f32(rows[d]);
+// Calls fn(i, scale, value) for each row of a query; value(d) times scale is the number in column d.
+template <typename F>
+void for_rows(const KvRows& r, const KvQuery& q, F fn) {
+    const uint8_t* row = r.data + static_cast<size_t>(q.first - r.base) * r.stride;
+    for (int i = 0; i < q.n; ++i, row += r.stride) {
+        const auto* f16 = reinterpret_cast<const uint16_t*>(row);
+        const auto* f32 = reinterpret_cast<const float*>(row);
+        const auto* q8 = reinterpret_cast<const int8_t*>(row + sizeof(float));
+        switch (r.type) {
+        case KvType::F16:
+            fn(i, 1.0f, [&](int d) { return f16_to_f32(f16[d]); });
+            break;
+        case KvType::Q8: {
+            float scale = 0.0f;
+            std::memcpy(&scale, row, sizeof(scale));
+            fn(i, scale, [&](int d) { return static_cast<float>(q8[d]); });
+            break;
         }
-        out[i] = sum * scale;
+        case KvType::F32:
+            fn(i, 1.0f, [&](int d) { return f32[d]; });
+            break;
+        }
     }
 }
 
-void scalar_sum_f16(const float* weights, const uint16_t* rows, int n, int dim, float* out) {
-    std::fill_n(out, dim, 0.0f);
-    for (int i = 0; i < n; ++i, rows += dim) {
-        for (int d = 0; d < dim; ++d) {
-            out[d] += weights[i] * f16_to_f32(rows[d]);
+void scalar_kv_score(const KvRows* k, const KvQuery* queries, int count, float scale) {
+    for (const KvQuery* q = queries; q != queries + count; ++q) {
+        for_rows(*k, *q, [&](int i, float row_scale, auto value) {
+            float sum = 0.0f;
+            for (int d = 0; d < k->dim; ++d) {
+                sum += q->q[d] * value(d);
+            }
+            q->scores[i] = scale * row_scale * sum;
+        });
+    }
+}
+
+void scalar_kv_mix(const KvRows* v, const KvQuery* queries, int count) {
+    for (const KvQuery* q = queries; q != queries + count; ++q) {
+        std::fill_n(q->out, v->dim, 0.0f);
+        for_rows(*v, *q, [&](int i, float row_scale, auto value) {
+            const float w = q->scores[i] * row_scale;
+            for (int d = 0; d < v->dim; ++d) {
+                q->out[d] += w * value(d);
+            }
+        });
+    }
+}
+
+void scalar_kv_write(KvType type, const float* x, int dim, uint8_t* row) {
+    switch (type) {
+    case KvType::F32:
+        std::memcpy(row, x, static_cast<size_t>(dim) * sizeof(float));
+        break;
+    case KvType::F16:
+        for (int i = 0; i < dim; ++i) {
+            reinterpret_cast<uint16_t*>(row)[i] = f32_to_f16(x[i]);
         }
+        break;
+    case KvType::Q8: {
+        float max_abs = 0.0f;
+        for (int i = 0; i < dim; ++i) {
+            max_abs = std::max(max_abs, std::fabs(x[i]));
+        }
+        const float scale = max_abs / 127.0f;
+        const float inv = scale > 0.0f ? 1.0f / scale : 0.0f;
+        std::memcpy(row, &scale, sizeof(scale));
+        auto* q = reinterpret_cast<int8_t*>(row + sizeof(scale));
+        for (int i = 0; i < dim; ++i) {
+            q[i] = static_cast<int8_t>(std::clamp(std::nearbyint(x[i] * inv), -127.0f, 127.0f));
+        }
+        break;
+    }
     }
 }
 
@@ -150,8 +208,12 @@ const BackendOps* scalar_backend() {
         scalar_silu_mul,
         nullptr,
         nullptr,
-        scalar_dot_f16,
-        scalar_sum_f16,
+        scalar_kv_score,
+        scalar_kv_mix,
+        nullptr,
+        nullptr,
+        nullptr,
+        scalar_kv_write,
     };
     return &ops;
 }

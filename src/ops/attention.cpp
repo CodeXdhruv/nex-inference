@@ -24,6 +24,9 @@ void softmax(float* x, int n) {
     }
 }
 
+// Queries that read the keys of one head together, so that each key is converted only once.
+constexpr int kQueries = 8;
+
 } // namespace
 
 std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
@@ -90,7 +93,7 @@ Scratch Attention::scratch(const Limits& limits) const {
     const size_t kv_dim = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
     Scratch s;
     s.shared = 3 * scratch_bytes<float>(n * q_dim) + 2 * scratch_bytes<float>(n * kv_dim) + scratch_bytes<Q8Act>(n * (q_dim / 32));
-    s.local = scratch_bytes<float>(limits.ctx);
+    s.local = kQueries * scratch_bytes<float>(limits.ctx);
     return s;
 }
 
@@ -146,37 +149,39 @@ void Attention::apply_gate(const float* g, int h, float* o) const {
     }
 }
 
-// One head of one token: o = softmax(q . keys) . values
-void Attention::attend(Pass& p, const KvState& kv, int head, uint32_t pos, const float* qh, float* o, float* scores) const {
-    const uint32_t kv_head = static_cast<uint32_t>(head / (n_heads / n_kv_heads));
-    const uint32_t first = kv.first_visible(pos);
-    const int n = static_cast<int>(pos + 1 - first);
-
-    if (kv.type() == KvType::F16 && p.ops().dot_f16 == nullptr && score_cap == 0.0f) {
+// out = softmax(q . keys) . values, for queries that share a head of the cache.
+void Attention::attend(Pass& p, const KvState& kv, int kv_head, const KvQuery* queries, int count) const {
+    const BackendOps& ops = p.ops();
+    const uint32_t head = static_cast<uint32_t>(kv_head);
+    if (kv.type() == KvType::F16 && ops.kv_score == nullptr && score_cap == 0.0f) {
         // The backend has attention as one piece only.
-        AttnArgs a{};
-        a.q = qh;
-        a.k_cache = reinterpret_cast<const uint16_t*>(kv.k_row(kv_head, first));
-        a.v_cache = reinterpret_cast<const uint16_t*>(kv.v_row(kv_head, first));
-        a.out = o;
-        a.scores = scores;
-        a.n_heads = 1;
-        a.n_kv_heads = 1;
-        a.head_dim = head_dim;
-        a.seq_len = n;
-        a.max_ctx = n;
-        a.scale = scale;
-        p.ops().attention(&a, 0, 1);
+        for (const KvQuery* q = queries; q != queries + count; ++q) {
+            AttnArgs a{};
+            a.q = q->q;
+            a.k_cache = reinterpret_cast<const uint16_t*>(kv.k_row(head, q->first));
+            a.v_cache = reinterpret_cast<const uint16_t*>(kv.v_row(head, q->first));
+            a.out = q->out;
+            a.scores = q->scores;
+            a.n_heads = 1;
+            a.n_kv_heads = 1;
+            a.head_dim = head_dim;
+            a.seq_len = q->n;
+            a.max_ctx = q->n;
+            a.scale = scale;
+            ops.attention(&a, 0, 1);
+        }
         return;
     }
-    kv.score(p.ops(), kv_head, first, n, qh, scale, scores);
-    if (score_cap != 0.0f) {
-        for (int i = 0; i < n; ++i) {
-            scores[i] = score_cap * std::tanh(scores[i] / score_cap);
+    kv.score(ops, head, queries, count, scale);
+    for (const KvQuery* q = queries; q != queries + count; ++q) {
+        if (score_cap != 0.0f) {
+            for (int i = 0; i < q->n; ++i) {
+                q->scores[i] = score_cap * std::tanh(q->scores[i] / score_cap);
+            }
         }
+        softmax(q->scores, q->n);
     }
-    softmax(scores, n);
-    kv.mix(p.ops(), kv_head, first, n, scores, o);
+    kv.mix(ops, head, queries, count);
 }
 
 void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
@@ -202,29 +207,50 @@ void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
         for (int t = t0; t < t1; ++t) {
             const size_t i = static_cast<size_t>(t);
             place(p, static_cast<uint32_t>(t), qs + i * qd, ks + i * kd);
-            kv.store(p.pos() + static_cast<uint32_t>(t), ks + i * kd, vs + i * kd);
+            kv.store(p.pos() + static_cast<uint32_t>(t), ks + i * kd, vs + i * kd, p.ops());
         }
     });
 
     Q8Act* hq = p.takes_int8(out) ? p.shared<Q8Act>(batch * (qd / 32)) : nullptr;
     const bool whole_blocks = head_dim % 32 == 0; // a head can be rounded to int8 on its own
-    float* scores = p.local<float>(p.pos() + batch);
+    const size_t max_keys = p.pos() + batch;
+    float* scores[kQueries];
+    for (float*& s : scores) {
+        s = p.local<float>(max_keys);
+    }
 
-    // One item is one head of a run of tokens, whose keys and values stay in cache meanwhile.
+    // One item is one head of a run of tokens. Neighbouring items often read the same keys.
+    const int per_kv_head = n_heads / n_kv_heads;
     const int runs = std::min(n, (4 * p.threads() + n_heads - 1) / n_heads);
-    const int64_t work = 4LL * head_dim * (p.pos() + batch) * n / runs;
+    const int64_t work = 4LL * head_dim * static_cast<int64_t>(max_keys) * n / runs;
     p.each(n_heads * runs, p.grain(work), [&](int begin, int end) {
+        KvQuery queries[kQueries];
+        int count = 0;
+        const auto finish = [&](int kv_head) {
+            attend(p, kv, kv_head, queries, count);
+            for (const KvQuery* o = queries; o != queries + count; ++o) {
+                const size_t at = static_cast<size_t>(o->out - os);
+                if (gate) {
+                    apply_gate(gs + at / qd * gate.t.rows, static_cast<int>(at % qd) / head_dim, o->out);
+                }
+                if (hq != nullptr && whole_blocks) {
+                    p.ops().quantize_q8(o->out, hq + at / 32, static_cast<uint64_t>(head_dim));
+                }
+            }
+            count = 0;
+        };
         for (int i = begin; i < end; ++i) {
             const int h = i / runs;
+            const int kv_head = h / per_kv_head;
+            const bool more = i + 1 < end && (i + 1) / runs / per_kv_head == kv_head;
             const int t1 = (i % runs + 1) * n / runs;
             for (int t = i % runs * n / runs; t < t1; ++t) {
                 const size_t at = static_cast<size_t>(t) * qd + static_cast<size_t>(h) * static_cast<size_t>(head_dim);
-                attend(p, kv, h, p.pos() + static_cast<uint32_t>(t), qs + at, os + at, scores);
-                if (gate) {
-                    apply_gate(gs + static_cast<size_t>(t) * gate.t.rows, h, os + at);
-                }
-                if (hq != nullptr && whole_blocks) {
-                    p.ops().quantize_q8(os + at, hq + at / 32, static_cast<uint64_t>(head_dim));
+                const uint32_t pos = p.pos() + static_cast<uint32_t>(t);
+                const uint32_t first = kv.first_visible(pos);
+                queries[count] = {qs + at, first, static_cast<int>(pos + 1 - first), scores[count], os + at};
+                if (++count == kQueries || (t + 1 == t1 && !more)) {
+                    finish(kv_head);
                 }
             }
         }
