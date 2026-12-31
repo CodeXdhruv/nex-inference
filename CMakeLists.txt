@@ -63,6 +63,7 @@ add_library(eng STATIC
     src/model/model.cpp
     src/model/tokenizer.cpp
     src/runtime/executor.cpp
+    src/runtime/history.cpp
     src/runtime/kv_state.cpp
     src/runtime/state.cpp
     src/runtime/json_grammar.cpp
@@ -128,3 +129,8 @@ add_executable(test_model tests/test_model.cpp)
 target_link_libraries(test_model PRIVATE eng)
 target_include_directories(test_model PRIVATE src)
 add_test(NAME test_model COMMAND test_model)
+
+add_executable(test_recurrent tests/test_recurrent.cpp)
+target_link_libraries(test_recurrent PRIVATE eng)
+target_include_directories(test_recurrent PRIVATE src)
+add_test(NAME test_recurrent COMMAND test_recurrent)

@@ -199,6 +199,22 @@ const float* Loader::floats(const char* name, uint64_t count, Need need) {
     return take_floats(name, "", count, 1, need);
 }
 
+std::vector<float> Loader::columns(const char* name, uint64_t cols, uint64_t rows) {
+    const Tensor t = take(name, "", cols, rows, Required);
+    std::vector<float> out;
+    if (t.data != nullptr) {
+        out.resize(cols * rows);
+        std::vector<float> row(cols);
+        for (uint64_t r = 0; r < rows; ++r) {
+            dequantize_row(t.type, t.row(r), cols, row.data());
+            for (uint64_t c = 0; c < cols; ++c) {
+                out[c * rows + r] = row[c];
+            }
+        }
+    }
+    return out;
+}
+
 Norm Loader::norm(const char* name, uint64_t n, Need need, uint64_t copies) {
     Norm norm;
     norm.w = take_floats(name, ".weight", n, copies, need);

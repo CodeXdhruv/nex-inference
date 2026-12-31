@@ -31,6 +31,9 @@ constexpr Arch kArchs[] = {
     Arch{"granite", W::Pre, R::Pairs, A::Silu}
         .with(&Arch::embed, kKey).with(&Arch::residual, kKey).with(&Arch::logits, kKey).with(&Arch::logits_divide)
         .with(&Arch::scale_from_key).no_positions(NoRope::Finetuned),
+    Arch{"lfm3", W::Sandwich, R::Halves, A::Silu}
+        .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).with(&Arch::gated).with(&Arch::may_lack_post_norms)
+        .window(1, Arch::kFromFile, WindowRope::Base10k).with(&Arch::freqs_full_only),
 
     // Checked on random weights only, against llama.cpp's logits.
     Arch{"arcee", W::Pre, R::Pairs, A::Relu2}.with(&Arch::plain_mlp),
@@ -45,6 +48,9 @@ constexpr Arch kArchs[] = {
     Arch{"glm4", W::Sandwich, R::Pairs, A::Silu}.with(&Arch::fused_glu),
     Arch{"hunyuan-dense", W::Pre, R::Halves, A::Silu}.qk(QkNorm::HeadPost),
     Arch{"internlm2", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
+    Arch{"lfm2", W::Pre, R::Halves, A::Silu}
+        .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).window(Arch::kEveryLayer, 0, WindowRope::Same)
+        .last_norm_called("token_embd_norm"),
     Arch{"maincoder", W::Pre, R::Pairs, A::Silu}.qk(QkNorm::HeadPost),
     Arch{"minicpm", W::Pre, R::Pairs, A::Silu}
         .with(&Arch::embed, {M::Key, 12.0f, M::Nothing}).with(&Arch::residual, {M::Key, 1.4f, M::SqrtLayers})

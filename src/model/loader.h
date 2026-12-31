@@ -66,6 +66,9 @@ public:
     // `count` floats, or nullptr if the tensor is optional and missing.
     const float* floats(const char* name, uint64_t count, Need need = Required);
 
+    // The values of a small matrix, column after column: [cols][rows].
+    std::vector<float> columns(const char* name, uint64_t cols, uint64_t rows);
+
     // name.weight and, if present, name.bias of n values. `copies` > 1: that many weights one after the other.
     Norm norm(const char* name, uint64_t n, Need need = Required, uint64_t copies = 1);
     void set_norm(bool layer_norm, float eps);

@@ -115,6 +115,11 @@ struct BackendOps {
     void (*pack)(const Tensor* w, void* dst) = nullptr;
     void (*matmul_packed)(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n,
                           float* out, size_t out_stride, int row0, int row1) = nullptr;
+
+    // Convolution of every column with its own taps, for n rows t and `width` columns i:
+    // out[t * out_stride + i] = sum over j < n_taps of taps[j * in_stride + i] * in[(t + j) * in_stride + i].
+    void (*conv_columns)(const float* in, const float* taps, size_t in_stride, int n_taps, int n, int width,
+                         float* out, size_t out_stride) = nullptr;
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.

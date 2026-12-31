@@ -137,6 +137,20 @@ void scalar_silu_mul(const float* gate, const float* up, float* out, int n) {
     }
 }
 
+void scalar_conv_columns(const float* in, const float* taps, size_t in_stride, int n_taps, int n, int width,
+                         float* out, size_t out_stride) {
+    for (int t = 0; t < n; ++t, in += in_stride, out += out_stride) {
+        std::fill_n(out, width, 0.0f);
+        for (int j = 0; j < n_taps; ++j) {
+            const float* x = in + static_cast<size_t>(j) * in_stride;
+            const float* w = taps + static_cast<size_t>(j) * in_stride;
+            for (int i = 0; i < width; ++i) {
+                out[i] += w[i] * x[i];
+            }
+        }
+    }
+}
+
 } // namespace
 
 const BackendOps* scalar_backend() {
@@ -152,6 +166,10 @@ const BackendOps* scalar_backend() {
         nullptr,
         scalar_dot_f16,
         scalar_sum_f16,
+        nullptr,
+        nullptr,
+        nullptr,
+        scalar_conv_columns,
     };
     return &ops;
 }
