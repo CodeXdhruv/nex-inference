@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <vector>
 
 namespace eng {
 
@@ -40,7 +39,7 @@ public:
 
 struct ShortConv final : Mixer {
     Weight b, c, x, out;
-    std::vector<float> taps; // [n_taps][n_embd], the one for the current token last
+    const float* taps = nullptr; // [n_taps][n_embd], the one for the current token last
     uint32_t n_taps = 0;
 
     std::unique_ptr<LayerState> make_state(const Limits& limits) const override {
@@ -81,7 +80,7 @@ void ShortConv::forward(Pass& p, const Input& in, LayerState& state) const {
                     now[i] = bs[t * stride + static_cast<size_t>(i)] * xs[t * stride + static_cast<size_t>(i)];
                 }
             }
-            conv(past.row(p.pos(), 1 - static_cast<int64_t>(n_taps)) + row, taps.data() + row, width,
+            conv(past.row(p.pos(), 1 - static_cast<int64_t>(n_taps)) + row, taps + row, width,
                  static_cast<int>(n_taps), p.n(), m, xs, stride);
             for (size_t t = 0; t < n; ++t) {
                 float* y = xs + t * stride;
@@ -112,7 +111,7 @@ std::unique_ptr<Mixer> load_short_conv(Loader& f, const Arch&, const Hparams& hp
     m->c = f.weight("shortconv.in_proj", embd, 3 * embd, embd, embd);
     m->x = f.weight("shortconv.in_proj", embd, 3 * embd, 2 * embd, embd);
     m->out = f.weight("shortconv.out_proj", embd, embd);
-    m->taps = f.columns("shortconv.conv.weight", m->n_taps, embd);
+    m->taps = f.transposed("shortconv.conv.weight", m->n_taps, embd, 0, embd);
     return m;
 }
 

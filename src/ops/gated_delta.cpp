@@ -24,7 +24,7 @@ struct GatedDelta final : Mixer {
     const float* alpha_bias = nullptr; // [n_values]
     const float* decay = nullptr;      // [n_values]
     Norm norm;                         // of the output of each head
-    std::vector<float> taps;           // [n_taps][qkv rows], the one for the current token last
+    const float* taps = nullptr;       // [n_taps][qkv rows], the one for the current token last
     std::vector<float> ones;           // [dim]
     std::vector<float> unit;           // [dim], weights that turn an RMS norm into an L2 norm
     int n_taps = 0;
@@ -156,7 +156,7 @@ void GatedDelta::forward(Pass& p, const Input& in, LayerState& state) const {
             if (i < heads) {
                 float* x = q + static_cast<size_t>(i) * head;
                 p.mul(qkv, in, row, row + dim, s.past.row(p.pos()) + row, width());
-                conv(s.past.row(p.pos(), 1 - n_taps) + row, taps.data() + row, width(), n_taps, p.n(), dim, x, size);
+                conv(s.past.row(p.pos(), 1 - n_taps) + row, taps + row, width(), n_taps, p.n(), dim, x, size);
                 for (size_t t = 0; t < n; ++t, x += size) {
                     ops.silu_mul(x, ones.data(), x, dim);
                     if (i < 2 * n_keys) {
@@ -265,7 +265,7 @@ std::unique_ptr<Mixer> load_gated_delta(Loader& f, const Arch&, const Hparams& h
     m->alpha_bias = f.floats("ssm_dt.bias", values);
     m->decay = f.floats("ssm_a", values);
     m->norm = f.norm("ssm_norm", dim);
-    m->taps = f.columns("ssm_conv1d.weight", taps, width);
+    m->taps = f.transposed("ssm_conv1d.weight", taps, width, 0, width);
     m->ones.assign(dim, 1.0f);
     m->unit.assign(dim, 1.0f / std::sqrt(static_cast<float>(dim)));
     return m;

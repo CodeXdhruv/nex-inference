@@ -199,17 +199,17 @@ const float* Loader::floats(const char* name, uint64_t count, Need need) {
     return take_floats(name, "", count, 1, need);
 }
 
-std::vector<float> Loader::columns(const char* name, uint64_t cols, uint64_t rows) {
+const float* Loader::transposed(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count) {
     const Tensor t = take(name, "", cols, rows, Required);
-    std::vector<float> out;
-    if (t.data != nullptr) {
-        out.resize(cols * rows);
-        std::vector<float> row(cols);
-        for (uint64_t r = 0; r < rows; ++r) {
-            dequantize_row(t.type, t.row(r), cols, row.data());
-            for (uint64_t c = 0; c < cols; ++c) {
-                out[c * rows + r] = row[c];
-            }
+    if (t.data == nullptr) {
+        return nullptr;
+    }
+    float* out = static_cast<float*>(store_.add(static_cast<size_t>(cols * count) * sizeof(float)));
+    std::vector<float> row(cols);
+    for (uint64_t r = 0; r < count; ++r) {
+        dequantize_row(t.type, t.row(first + r), cols, row.data());
+        for (uint64_t c = 0; c < cols; ++c) {
+            out[c * count + r] = row[c];
         }
     }
     return out;
