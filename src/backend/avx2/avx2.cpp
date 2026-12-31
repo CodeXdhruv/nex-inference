@@ -996,6 +996,19 @@ struct KvBlock {
         }
     }
 
+    // Rows of positions [pos, pos + n).
+    void convert(const KvRows& r, uint32_t pos, int n) {
+        const uint8_t* row = r.data + (pos - r.base) * r.stride;
+        switch (r.type) {
+        case KvType::F16:
+            return convert<KvType::F16>(row, r.stride, r.dim, n);
+        case KvType::Q8:
+            return convert<KvType::Q8>(row, r.stride, r.dim, n);
+        case KvType::F32:
+            return convert<KvType::F32>(row, r.stride, r.dim, n);
+        }
+    }
+
     // Calls fn(query, block row of its first position, first row to use, end) for each query and block.
     template <typename F>
     void run(const KvRows* r, const KvQuery* queries, int count, F fn) {
@@ -1007,18 +1020,7 @@ struct KvBlock {
         }
         for (uint32_t pos = begin; pos < end; pos += static_cast<uint32_t>(size)) {
             const int n = static_cast<int>(std::min(end - pos, static_cast<uint32_t>(size)));
-            const uint8_t* row = r->data + (pos - r->base) * r->stride;
-            switch (r->type) {
-            case KvType::F16:
-                convert<KvType::F16>(row, r->stride, r->dim, n);
-                break;
-            case KvType::Q8:
-                convert<KvType::Q8>(row, r->stride, r->dim, n);
-                break;
-            case KvType::F32:
-                convert<KvType::F32>(row, r->stride, r->dim, n);
-                break;
-            }
+            convert(*r, pos, n);
             for (const KvQuery* q = queries; q != queries + count; ++q) {
                 const int offset = static_cast<int>(static_cast<int64_t>(q->first) - pos); // of the query's first row
                 const int row0 = std::max(offset, 0);

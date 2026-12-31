@@ -192,62 +192,67 @@ void Executor::finish_logits(float* logits, size_t n) const {
     }
 }
 
+// Exact products of one token with the rows that share a limit. Returns how many there are.
+int Executor::group_logits(const Q8Act* x, int row, float* out) const {
+    const Weight& w = model_->output;
+    const int end = std::min(row + kLimitRows, w.rows());
+    params_.backend->matmul_packed(&w.t, w.packed, x, 0, 1, out, 0, row, end);
+    return end - row;
+}
+
+// The best logit among the groups with the highest limits.
+float Executor::promising_logit(const Q8Act* x, const float* limits) const {
+    int best[8]; // groups by falling limit
+    int found = 0;
+    for (int r = 0; r < model_->output.rows(); r += kLimitRows) {
+        int i = found;
+        for (; i > 0 && limits[r] > limits[best[i - 1]]; --i) {
+            if (i < 8) {
+                best[i] = best[i - 1];
+            }
+        }
+        if (i < 8) {
+            best[i] = r;
+            found = std::min(found + 1, 8);
+        }
+    }
+    float most = -std::numeric_limits<float>::infinity();
+    for (int i = 0; i < found; ++i) {
+        float logits[kLimitRows];
+        most = std::max(most, *std::max_element(logits, logits + group_logits(x, best[i], logits)));
+    }
+    return most;
+}
+
 // Reads the upper halves of all weights, which gives each group of rows a limit that its logits cannot exceed.
 // Then a few promising groups are computed exactly, and after them only those whose limit is not below the
 // best logit found so far. On generated text that is less than one group in a hundred.
 void Executor::best_logits(Pass& p, const Input& in, float* logits) {
-    constexpr int kTries = 8;
-    constexpr float inf = std::numeric_limits<float>::infinity();
     const BackendOps& ops = p.ops();
     const Weight& w = model_->output;
     const size_t n_vocab = model_->hp.n_vocab;
     const size_t blocks = static_cast<size_t>(in.cols) / 32;
-    const int rows = w.rows();
-    const auto exact = [&](size_t t, int row, float* out) {
-        const int end = std::min(row + kLimitRows, rows);
-        ops.matmul_packed(&w.t, w.packed, in.q + t * blocks, blocks, 1, out, kLimitRows, row, end);
-        return end - row;
-    };
-
     p.each(p.n(), p.grain(16 * in.cols), [&](int t0, int t1) {
         for (size_t t = static_cast<size_t>(t0); t < static_cast<size_t>(t1); ++t) {
             ops.slack(in.q + t * blocks, static_cast<uint64_t>(in.cols), slack_ + t * blocks);
         }
     });
-    p.each(rows, p.row_grain(in.cols), [&](int row0, int row1) {
+    p.each(w.rows(), p.row_grain(in.cols), [&](int row0, int row1) {
         ops.limits(&w.t, w.packed, in.q, slack_, blocks, p.n(), logits + row0, n_vocab, row0, row1);
     });
-    p.each(p.n(), p.grain(rows), [&](int t0, int t1) {
-        for (int t = t0; t < t1; ++t) {
-            const float* limits = logits + static_cast<size_t>(t) * n_vocab;
-            int best[kTries]; // rows with the highest limits, in falling order
-            int found = 0;
-            for (int r = 0; r < rows; r += kLimitRows) {
-                if (found == kTries && !(limits[r] > limits[best[kTries - 1]])) {
-                    continue;
-                }
-                int i = found < kTries ? found++ : kTries - 1;
-                for (; i > 0 && limits[r] > limits[best[i - 1]]; --i) {
-                    best[i] = best[i - 1];
-                }
-                best[i] = r;
-            }
-            float most = -inf;
-            for (const int* r = best; r != best + found; ++r) {
-                float some[kLimitRows];
-                most = std::max(most, *std::max_element(some, some + exact(static_cast<size_t>(t), *r, some)));
-            }
-            floor_[t] = most;
+    p.each(p.n(), p.grain(w.rows()), [&](int t0, int t1) {
+        for (size_t t = static_cast<size_t>(t0); t < static_cast<size_t>(t1); ++t) {
+            floor_[t] = promising_logit(in.q + t * blocks, logits + t * n_vocab);
         }
     });
-    p.each(rows, 64 * kLimitRows, [&](int row0, int row1) {
+    p.each(w.rows(), 64 * kLimitRows, [&](int row0, int row1) {
         for (size_t t = 0; t < static_cast<size_t>(p.n()); ++t) {
             for (int r = row0; r < row1; r += kLimitRows) {
                 float* l = logits + t * n_vocab + r;
                 if (*l < floor_[t]) {
-                    std::fill_n(l, std::min(kLimitRows, rows - r), -inf);
+                    std::fill_n(l, std::min(kLimitRows, row1 - r), -std::numeric_limits<float>::infinity());
                 } else {
-                    finish_logits(l, static_cast<size_t>(exact(t, r, l)));
+                    finish_logits(l, static_cast<size_t>(group_logits(in.q + t * blocks, r, l)));
                 }
             }
         }

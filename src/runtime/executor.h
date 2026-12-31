@@ -65,6 +65,8 @@ private:
 
     void run(Worker& w, const Batch& b);
     void best_logits(Pass& p, const Input& in, float* logits);
+    int group_logits(const Q8Act* x, int row, float* out) const;
+    float promising_logit(const Q8Act* x, const float* limits) const;
     void finish_logits(float* logits, size_t n) const;
 
     const Model* model_ = nullptr;
