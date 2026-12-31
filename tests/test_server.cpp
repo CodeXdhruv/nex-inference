@@ -153,25 +153,25 @@ void test_clients(uint16_t port) {
 }
 
 void test_limits(eng_model* model, ServerOptions o) {
-    o.timeout_ms = 300;
-    o.max_connections = 2;
-    Server server(model, o);
     std::string err;
-    CHECK(server.start(err));
+    o.timeout_ms = 300;
     {
+        Server server(model, o);
+        CHECK(server.start(err));
         Client slow(server.port());
         slow.send("GET / HTT");
         const double t0 = seconds();
         CHECK(status_of(slow.rest()) == 408 && seconds() - t0 < 20.0);
     }
+    o.timeout_ms = 60000;
+    o.max_connections = 2;
+    Server server(model, o);
+    CHECK(server.start(err));
     Client a(server.port());
     Client b(server.port());
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(status_of(Client(server.port()).rest()) == 503);
-    Server second(model, o);
-    ServerOptions same = o;
-    same.port = server.port();
-    CHECK(!Server(model, same).start(err) && !err.empty());
+    o.port = server.port();
+    CHECK(!Server(model, o).start(err) && !err.empty());
 }
 
 } // namespace
@@ -199,13 +199,15 @@ int main() {
         CHECK(server.start(err) && server.port() != 0);
         test_answers(server.port());
         test_clients(server.port());
-        // Stopping does not wait for the end of an answer.
+        // Stopping waits neither for the end of an answer nor for a slow client.
+        Client slow(server.port());
+        slow.send("POST ");
         Client c(server.port());
         c.send(chat("\"stream\": true"));
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         const double t0 = seconds();
         server.stop();
-        CHECK(seconds() - t0 < 20.0);
+        CHECK(seconds() - t0 < 10.0);
     }
     test_limits(model, o);
     eng_model_free(model);

@@ -253,6 +253,9 @@ int run_command(Options& o) {
     } else if (!read_all(stdin, prompt)) {
         return fail("cannot read the prompt");
     }
+    while (words == 1 && !o.raw && !prompt.empty() && prompt.back() == '\n') { // the end of the last line of a file
+        prompt.pop_back();
+    }
     if (o.words.size() == words + 1) { // the old way to give a limit
         char* end = nullptr;
         const unsigned long n = std::strtoul(o.words[words].c_str(), &end, 10);

@@ -17,6 +17,7 @@
 #include <mutex>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <random>
 #include <sys/socket.h>
@@ -121,7 +122,7 @@ struct Server::Impl {
     std::condition_variable finished; // a connection has ended
     std::deque<Job*> queue;
     eng_session* session = nullptr;
-    size_t connections = 0;
+    std::vector<int> connections; // their sockets
     uint64_t requests = 0;
     bool stopping = false;
 
@@ -329,6 +330,8 @@ struct Server::Impl {
 
     void serve(int fd) {
         Socket socket{fd, options.timeout_ms};
+        const int on = 1;
+        ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)); // every piece of text goes out at once
         RequestReader reader(options.max_body);
         const auto until = Clock::now() + std::chrono::milliseconds(options.timeout_ms);
         char buf[16384];
@@ -360,8 +363,12 @@ struct Server::Impl {
             serve(fd);
         } catch (const std::exception&) { // no memory: the connection is closed
         }
+        forget(fd);
+    }
+
+    void forget(int fd) {
         const std::lock_guard<std::mutex> guard(lock);
-        --connections;
+        connections.erase(std::find(connections.begin(), connections.end(), fd));
         finished.notify_all();
     }
 
@@ -384,16 +391,17 @@ struct Server::Impl {
             bool taken = false;
             {
                 const std::lock_guard<std::mutex> guard(lock);
-                taken = connections < options.max_connections;
-                connections += taken ? 1 : 0;
+                taken = connections.size() < options.max_connections;
+                if (taken) {
+                    connections.push_back(fd);
+                }
             }
             if (taken) {
                 try {
                     std::thread([this, fd] { connection(fd); }).detach();
                     continue;
                 } catch (const std::exception&) {
-                    const std::lock_guard<std::mutex> guard(lock);
-                    --connections;
+                    forget(fd);
                 }
             }
             Socket socket{fd, 0};
@@ -440,7 +448,10 @@ struct Server::Impl {
         }
         {
             std::unique_lock<std::mutex> guard(lock);
-            finished.wait(guard, [&] { return connections == 0; });
+            for (const int fd : connections) {
+                ::shutdown(fd, SHUT_RDWR); // nobody has to wait for a slow client
+            }
+            finished.wait(guard, [&] { return connections.empty(); });
         }
         if (worker.joinable()) {
             worker.join();
