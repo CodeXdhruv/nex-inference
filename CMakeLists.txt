@@ -37,6 +37,7 @@ if(NOT MSVC)
         src/model/layer.cpp
         src/model/loader.cpp
         src/model/model.cpp
+        src/app/models.cpp
         src/text/chat.cpp
         src/text/jinja.cpp
         src/text/jinja_parser.cpp
@@ -91,6 +92,13 @@ if(ENG_ENABLE_METAL AND APPLE)
     target_compile_definitions(eng PRIVATE ENG_ENABLE_METAL=1)
     target_link_libraries(eng PRIVATE "-framework Metal" "-framework Foundation")
 endif()
+
+# What nex and nex_server share.
+add_library(nex_app STATIC
+    src/app/models.cpp
+)
+target_link_libraries(nex_app PUBLIC eng)
+target_include_directories(nex_app PUBLIC src)
 
 add_executable(inspect tools/inspect.cpp)
 target_link_libraries(inspect PRIVATE eng)
@@ -153,3 +161,7 @@ add_executable(test_chat_template tests/test_chat_template.cpp)
 target_link_libraries(test_chat_template PRIVATE eng)
 target_include_directories(test_chat_template PRIVATE src)
 add_test(NAME test_chat_template COMMAND test_chat_template)
+
+add_executable(test_app tests/test_app.cpp)
+target_link_libraries(test_app PRIVATE nex_app)
+add_test(NAME test_app COMMAND test_app)

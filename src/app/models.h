@@ -1,0 +1,29 @@
+// Finds model files on this machine.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace eng::app {
+
+struct FoundModel {
+    std::string name; // to use on the command line, such as qwen2.5:0.5b
+    std::string path;
+    uint64_t size = 0;
+    std::string arch; // as the file names it, empty if it cannot be read
+    std::string type; // of most weights, such as Q4_K_M
+};
+
+// Looks at the models of Ollama, in NEX_MODELS_DIR and in the usual places. Sorted by name.
+std::vector<FoundModel> find_models();
+
+// `name` is a path, a name that find_models() gives, or a part of one that fits a single model.
+bool resolve_model(const std::string& name, FoundModel& out, std::string& err);
+
+// Searches a whole directory tree and remembers what it finds for find_models().
+bool scan_models(const std::string& dir, size_t& found, std::string& err);
+
+std::string size_text(uint64_t bytes);
+
+} // namespace eng::app

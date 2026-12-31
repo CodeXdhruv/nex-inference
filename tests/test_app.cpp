@@ -1,0 +1,138 @@
+// What the programs share: finding models.
+#include "app/models.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+using namespace eng::app;
+
+#define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
+
+namespace {
+
+void expect(const std::string& got, const std::string& want) {
+    if (got != want) {
+        std::fprintf(stderr, "FAIL\n  want: %s\n  got:  %s\n", want.c_str(), got.c_str());
+        std::exit(1);
+    }
+}
+
+// A directory tree that is removed again.
+struct Tree {
+    std::string root;
+    std::vector<std::string> made;
+
+    Tree() {
+        const char* temporary = std::getenv("TMPDIR");
+        root = std::string(temporary != nullptr ? temporary : "/tmp") + "/nex_app_test_XXXXXX";
+        CHECK(::mkdtemp(&root[0]) != nullptr);
+    }
+    ~Tree() {
+        for (size_t i = made.size(); i > 0; --i) {
+            ::remove(made[i - 1].c_str());
+        }
+        ::rmdir(root.c_str());
+    }
+    void file(const std::string& name, const std::string& content) {
+        for (size_t i = name.find('/'); i != name.npos; i = name.find('/', i + 1)) {
+            const std::string dir = root + "/" + name.substr(0, i);
+            if (::mkdir(dir.c_str(), 0755) == 0) {
+                made.push_back(dir);
+            }
+        }
+        made.push_back(root + "/" + name);
+        std::FILE* f = std::fopen(made.back().c_str(), "wb");
+        CHECK(f != nullptr);
+        std::fwrite(content.data(), 1, content.size(), f);
+        std::fclose(f);
+    }
+};
+
+void put(std::string& out, uint64_t v, size_t bytes) {
+    for (size_t i = 0; i < bytes; ++i) {
+        out += static_cast<char>(v >> (8 * i));
+    }
+}
+
+void put(std::string& out, const std::string& s) {
+    put(out, s.size(), 8);
+    out += s;
+}
+
+// The start of a GGUF file.
+std::string gguf(const std::string& arch, uint32_t type) {
+    std::string s = "GGUF";
+    put(s, 3, 4);
+    put(s, 0, 8);
+    put(s, 4, 8);
+    put(s, "general.tags");
+    put(s, 9, 4);
+    put(s, 8, 4);
+    put(s, 2, 8);
+    put(s, "a");
+    put(s, "b");
+    put(s, "general.sampling.temp");
+    put(s, 6, 4);
+    put(s, 0, 4);
+    put(s, "general.architecture");
+    put(s, 8, 4);
+    put(s, arch);
+    put(s, "general.file_type");
+    put(s, 4, 4);
+    put(s, type, 4);
+    return s;
+}
+
+std::string manifest(const std::string& digest) {
+    return R"({"schemaVersion": 2, "layers": [{"mediaType": "application/vnd.ollama.image.license", "digest": "sha256:0"},
+              {"mediaType": "application/vnd.ollama.image.model", "digest": ")" + digest + "\"}]}";
+}
+
+void test_models() {
+    Tree t;
+    t.file("manifests/registry.ollama.ai/library/small/1b", manifest("sha256:11"));
+    t.file("manifests/registry.ollama.ai/library/small/latest", manifest("sha256:12"));
+    t.file("manifests/registry.ollama.ai/ann/tuned/q8", manifest("sha256:13"));
+    t.file("manifests/hf.co/bob/other/q4", manifest("sha256:14"));
+    t.file("manifests/registry.ollama.ai/library/broken/1b", "{");
+    t.file("manifests/registry.ollama.ai/library/missing/1b", manifest("sha256:99"));
+    t.file("manifests/registry.ollama.ai/library/evil/1b", manifest("../secret.txt"));
+    t.file("secret.txt", "x");
+    t.file("blobs/sha256-11", gguf("llama", 15));
+    t.file("blobs/sha256-12", gguf("nosuch", 7));
+    t.file("blobs/sha256-13", gguf("llama", 7).substr(0, 60));
+    t.file("blobs/sha256-14", "GGUF");
+    t.file("a/b/File-Q4.GGUF", gguf("qwen2", 999));
+    t.file("a/b/readme.txt", "x");
+    CHECK(::setenv("NEX_MODELS_DIR", t.root.c_str(), 1) == 0 && ::setenv("HOME", (t.root + "/home").c_str(), 1) == 0);
+
+    std::string list;
+    for (const FoundModel& m : find_models()) {
+        if (m.path.compare(0, t.root.size(), t.root) == 0) { // there may be others on this machine
+            list += m.name + " " + m.arch + " " + m.type + "\n";
+        }
+    }
+    expect(list, "File-Q4 qwen2 ?\nann/tuned:q8  \nhf.co/bob/other:q4  \nsmall:1b llama Q4_K_M\nsmall:latest nosuch Q8_0\n");
+
+    FoundModel m;
+    std::string err;
+    CHECK(resolve_model("SMALL:1b", m, err) && m.arch == "llama");
+    CHECK(resolve_model("small", m, err) && m.name == "small:latest");
+    CHECK(resolve_model("le-q4", m, err) && m.name == "File-Q4");
+    CHECK(resolve_model(t.root + "/a/b/File-Q4.GGUF", m, err) && m.name == "File-Q4");
+    CHECK(!resolve_model("no such model", m, err) && err.find("no such model") != err.npos);
+    CHECK(!resolve_model("small:", m, err) && err.find("small:1b, small:latest") != err.npos);
+    CHECK(size_text(398064000) == "398 MB" && size_text(2040000000) == "2.0 GB");
+}
+
+} // namespace
+
+int main() {
+    test_models();
+    std::printf("app tests passed\n");
+    return 0;
+}
