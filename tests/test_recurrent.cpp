@@ -419,6 +419,12 @@ void test_bad_qwen() {
     refused(qwen35(), "blk.3.attn_q.weight has shape [64, 96], expected [64, 192]", [](tiny::File& f) {
         f.random("blk.3.attn_q.weight", {kEmbd, tiny::kHeads * tiny::kHeadDim}, 1.0f);
     });
+    // Values of another size than the gates that share the rows of attn_q with the queries.
+    refused(qwen35(), "value_length", [](tiny::File& f) {
+        f.u32("qwen35.attention.value_length", tiny::kHeadDim / 2);
+        f.random("blk.3.attn_v.weight", {kEmbd, tiny::kKvHeads * tiny::kHeadDim / 2}, 0.2f);
+        f.random("blk.3.attn_output.weight", {tiny::kHeads * tiny::kHeadDim / 2, kEmbd}, 0.09f);
+    });
     refused(qwen35(), "blk.3.", [](tiny::File& f) { f.i32s("qwen35.attention.recurrent_layers", {1, 1, 1, 1, 1}); });
     refused(qwen35(), "for every layer", [](tiny::File& f) { f.i32s("qwen35.attention.recurrent_layers", {1, 1, 1, 0}); });
 }
