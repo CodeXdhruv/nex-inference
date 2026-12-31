@@ -412,7 +412,7 @@ int info_command(const Options& o) {
             at->second += n;
         }
     }
-    std::sort(types.begin(), types.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    sort_few(types, [](const auto& a, const auto& b) { return a.second > b.second; });
     std::string mix;
     for (const auto& [name, n] : types) {
         char buf[64];
@@ -420,23 +420,20 @@ int info_command(const Options& o) {
         mix += buf;
     }
     const std::string arch = text("general.architecture");
-    const eng::GgufValue* chat = gguf.get_kv("tokenizer.chat_template");
     line("name", text("general.name"));
     line("file", found.path);
     line("size", size_text(file.size));
     line("architecture", arch + (eng::find_arch(arch) != nullptr ? "" : " (not supported)"));
     line("parameters", std::to_string(weights / 1000000) + " million");
     line("weights", mix);
-    line("layers", text(arch + ".block_count"));
-    line("embedding", text(arch + ".embedding_length"));
-    line("heads", text(arch + ".attention.head_count") + ", keys and values " + text(arch + ".attention.head_count_kv"));
-    line("experts", text(arch + ".expert_count"));
-    line("context", text(arch + ".context_length"));
-    line("tokenizer", text("tokenizer.ggml.model") + " " + text("tokenizer.ggml.pre"));
-    line("chat template", chat != nullptr ? "yes" : "no");
-    for (const char* name : {"temp", "top_k", "top_p", "min_p"}) {
-        line(name, text(std::string("general.sampling.") + name));
+    constexpr const char* rest[][2] = {{"layers", ".block_count"}, {"embedding", ".embedding_length"}, {"heads", ".attention.head_count"},
+                                       {"kv heads", ".attention.head_count_kv"}, {"experts", ".expert_count"}, {"context", ".context_length"},
+                                       {"tokenizer", "tokenizer.ggml.model"}, {"splits like", "tokenizer.ggml.pre"}, {"temperature", "general.sampling.temp"},
+                                       {"top-k", "general.sampling.top_k"}, {"top-p", "general.sampling.top_p"}, {"min-p", "general.sampling.min_p"}};
+    for (const auto& [name, key] : rest) {
+        line(name, text(key[0] == '.' ? arch + key : key));
     }
+    line("chat template", gguf.get_kv("tokenizer.chat_template") != nullptr ? "yes" : "no");
     return 0;
 }
 
@@ -483,7 +480,7 @@ int bench_command(Options& o) {
         speeds[1].push_back(o.bench_decode / (seconds() - t1));
     }
     for (int i = 0; i < 2; ++i) {
-        std::sort(speeds[i].begin(), speeds[i].end());
+        sort_few(speeds[i], [](double a, double b) { return a < b; });
         std::printf("%-8s %6u tokens  %8.1f tokens/s  (%.1f to %.1f in %u runs)\n", i == 0 ? "prompt" : "answer", i == 0 ? o.bench_prompt : o.bench_decode,
                     speeds[i][speeds[i].size() / 2], speeds[i].front(), speeds[i].back(), o.bench_repeat);
     }

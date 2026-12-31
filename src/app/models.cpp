@@ -116,9 +116,8 @@ struct Finder {
         models.push_back(std::move(m));
     }
 
-    // Calls file(path, name) for everything below `dir` that is no directory.
-    template <class F>
-    void walk(const std::string& dir, int depth, const F& file) {
+    // Adds the GGUF files below `dir`, or all models whose Ollama manifests are there.
+    void walk(const std::string& dir, int depth, const std::string* ollama = nullptr) {
         DIR* d = ::opendir(dir.c_str());
         if (d == nullptr) {
             return;
@@ -130,53 +129,47 @@ struct Finder {
             if (name[0] == '.' || ::lstat(path.c_str(), &st) != 0) {
                 continue;
             }
-            if (!S_ISDIR(st.st_mode)) {
-                file(path, name);
-            } else if (depth > 0 && name != "node_modules") {
-                walk(path, depth - 1, file);
+            if (S_ISDIR(st.st_mode)) {
+                if (depth > 0 && name != "node_modules") {
+                    walk(path, depth - 1, ollama);
+                }
+            } else if (ollama != nullptr) {
+                manifest(path, name, *ollama);
+            } else if (ends_with(lower(name), ".gguf")) {
+                add(name.substr(0, name.size() - 5), path);
             }
         }
         ::closedir(d);
     }
 
-    void gguf_files(const std::string& dir, int depth) {
-        walk(dir, depth, [&](const std::string& path, const std::string& name) {
-            if (ends_with(lower(name), ".gguf")) {
-                add(name.substr(0, name.size() - 5), path);
-            }
-        });
-    }
-
     // manifests/<registry>/<owner>/<model>/<tag> names the file in blobs/.
-    void ollama(const std::string& dir) {
-        const std::string manifests = dir + "/manifests/";
-        walk(manifests.substr(0, manifests.size() - 1), 6, [&](const std::string& path, const std::string& tag) {
-            const std::string json = read_start(path, 1 << 20);
-            text::Arena arena;
-            text::Value root;
-            std::string err;
-            if (!text::parse_json(arena, json, root, err)) {
-                return;
+    void manifest(const std::string& path, const std::string& tag, const std::string& dir) {
+        const std::string json = read_start(path, 1 << 20);
+        text::Arena arena;
+        text::Value root;
+        std::string err;
+        if (!text::parse_json(arena, json, root, err)) {
+            return;
+        }
+        const text::Value* layers = root.find("layers");
+        for (uint32_t i = 0; layers != nullptr && layers->is(text::Type::List) && i < layers->list->size; ++i) {
+            const text::Value* kind = layers->list->at[i].find("mediaType");
+            const text::Value* digest = layers->list->at[i].find("digest");
+            if (kind == nullptr || digest == nullptr || kind->str() != "application/vnd.ollama.image.model") {
+                continue;
             }
-            const text::Value* layers = root.find("layers");
-            for (uint32_t i = 0; layers != nullptr && layers->is(text::Type::List) && i < layers->list->size; ++i) {
-                const text::Value* kind = layers->list->at[i].find("mediaType");
-                const text::Value* digest = layers->list->at[i].find("digest");
-                if (kind == nullptr || digest == nullptr || kind->str() != "application/vnd.ollama.image.model") {
-                    continue;
-                }
-                std::string name = path.substr(manifests.size(), path.size() - manifests.size() - tag.size() - 1);
-                for (const char* usual : {"registry.ollama.ai/", "library/"}) {
-                    name.erase(0, name.compare(0, std::strlen(usual), usual) == 0 ? std::strlen(usual) : 0);
-                }
-                std::string blob(digest->str());
-                std::replace(blob.begin(), blob.end(), ':', '-');
-                if (blob.find('/') == blob.npos) {
-                    add(name + ":" + tag, dir + "/blobs/" + blob);
-                }
-                return;
+            std::string name = path.substr(dir.size() + std::strlen("/manifests/"));
+            name[name.size() - tag.size() - 1] = ':';
+            for (const char* usual : {"registry.ollama.ai/", "library/"}) {
+                name.erase(0, name.compare(0, std::strlen(usual), usual) == 0 ? std::strlen(usual) : 0);
             }
-        });
+            std::string blob(digest->str());
+            std::replace(blob.begin(), blob.end(), ':', '-');
+            if (blob.find('/') == blob.npos) {
+                add(name, text::join({dir, "/blobs/", blob}));
+            }
+            return;
+        }
     }
 };
 
@@ -193,21 +186,21 @@ std::vector<FoundModel> find_models() {
     const std::string own = environment("NEX_MODELS_DIR");
     for (const std::string& dir : {own, environment("OLLAMA_MODELS"), home + "/.ollama/models", std::string("/usr/share/ollama/.ollama/models")}) {
         if (!dir.empty()) {
-            f.ollama(dir);
+            f.walk(dir + "/manifests", 6, &dir);
         }
     }
     if (!own.empty()) {
-        f.gguf_files(own, 3);
+        f.walk(own, 3);
     }
-    f.gguf_files(".", 0);
-    f.gguf_files("models", 2);
+    f.walk(".", 0);
+    f.walk("models", 2);
     if (!home.empty()) {
-        f.gguf_files(home + "/models", 2);
-        f.gguf_files(home + "/Documents/nex-inference/models", 2);
-        f.gguf_files(home + "/Downloads", 2);
-        f.gguf_files(home + "/.lmstudio/models", 4);
-        f.gguf_files(home + "/.cache/lm-studio/models", 4);
-        f.gguf_files(home + "/.cache/huggingface/hub", 5);
+        f.walk(home + "/models", 2);
+        f.walk(home + "/Documents/nex-inference/models", 2);
+        f.walk(home + "/Downloads", 2);
+        f.walk(home + "/.lmstudio/models", 4);
+        f.walk(home + "/.cache/lm-studio/models", 4);
+        f.walk(home + "/.cache/huggingface/hub", 5);
     }
     const std::string scanned = read_start(scan_file(), 1 << 20);
     for (size_t pos = 0; pos < scanned.size();) {
@@ -219,8 +212,9 @@ std::vector<FoundModel> find_models() {
         }
         pos = end + 1;
     }
-    std::sort(f.models.begin(), f.models.end(), [](const FoundModel& a, const FoundModel& b) {
-        return a.name != b.name ? a.name < b.name : a.path < b.path;
+    sort_few(f.models, [](const FoundModel& a, const FoundModel& b) {
+        const int order = a.name.compare(b.name);
+        return order < 0 || (order == 0 && a.path < b.path);
     });
     return std::move(f.models);
 }
@@ -264,7 +258,7 @@ bool scan_models(const std::string& dir, size_t& found, std::string& err) {
         return false;
     }
     Finder f;
-    f.gguf_files(full, 8);
+    f.walk(full, 8);
     std::free(full);
     for (size_t i = file.find('/', 1); i != file.npos; i = file.find('/', i + 1)) {
         ::mkdir(file.substr(0, i).c_str(), 0755);

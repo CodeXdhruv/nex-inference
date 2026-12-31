@@ -12,7 +12,6 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
-#include <deque>
 #include <fcntl.h>
 #include <mutex>
 #include <netdb.h>
@@ -23,6 +22,7 @@
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace eng::app {
 
@@ -120,7 +120,7 @@ struct Server::Impl {
     std::mutex lock;
     std::condition_variable work;     // for the worker
     std::condition_variable finished; // a connection has ended
-    std::deque<Job*> queue;
+    std::vector<Job*> queue;
     eng_session* session = nullptr;
     std::vector<int> connections; // their sockets
     uint64_t requests = 0;
@@ -181,7 +181,7 @@ struct Server::Impl {
                 return;
             }
             Job& job = *queue.front();
-            queue.pop_front();
+            queue.erase(queue.begin());
             try {
                 run(job, guard);
             } catch (const std::exception&) {

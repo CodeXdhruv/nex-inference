@@ -3,9 +3,20 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace eng::app {
+
+// For short lists: std::sort is ten times the code.
+template <class T, class Less>
+void sort_few(std::vector<T>& v, Less less) {
+    for (size_t i = 1; i < v.size(); ++i) {
+        for (size_t k = i; k > 0 && less(v[k], v[k - 1]); --k) {
+            std::swap(v[k], v[k - 1]);
+        }
+    }
+}
 
 struct FoundModel {
     std::string name; // to use on the command line, such as qwen2.5:0.5b
