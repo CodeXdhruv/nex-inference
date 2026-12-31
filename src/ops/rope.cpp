@@ -44,13 +44,21 @@ std::vector<float> rope_frequencies(const RopeSpec& spec, uint32_t n_ctx) {
 }
 
 void rotate(float* x, const float* cos, const float* sin, int half, bool pairs) {
-    for (int i = 0; i < half; ++i) {
-        float& a = pairs ? x[2 * i] : x[i];
-        float& b = pairs ? x[2 * i + 1] : x[i + half];
+    const auto turn = [&](float& a, float& b, int i) {
         const float a0 = a;
         const float b0 = b;
         a = a0 * cos[i] - b0 * sin[i];
         b = a0 * sin[i] + b0 * cos[i];
+    };
+    // Two loops, because the compiler vectorizes them only if the distance does not depend on i.
+    if (pairs) {
+        for (int i = 0; i < half; ++i) {
+            turn(x[2 * i], x[2 * i + 1], i);
+        }
+    } else {
+        for (int i = 0; i < half; ++i) {
+            turn(x[i], x[i + half], i);
+        }
     }
 }
 

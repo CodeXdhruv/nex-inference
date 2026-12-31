@@ -253,6 +253,62 @@ void test_packed_weights() {
     }
 }
 
+// With set_best_only the largest logit is where it was, to the bit, and every other one is either the same or
+// -infinity. For the backends that can, most must be -infinity.
+void test_best_only() {
+    constexpr uint32_t kWords = 1003; // the last group of rows is not full
+    for (const char* arch : {"llama", "granite"}) {
+        tiny::File f = tiny::transformer(arch, 1);
+        std::vector<std::string> tokens;
+        for (uint32_t i = 0; i < kWords; ++i) tokens.push_back("<" + std::to_string(i) + ">");
+        f.strings("tokenizer.ggml.tokens", tokens);
+        f.random("token_embd.weight", {tiny::kEmbd, kWords}, 1.0f);
+        f.random("output.weight", {tiny::kEmbd, kWords}, 0.25f);
+        f.quantize("output.weight");
+        f.f32("granite.logit_scale", 3.0f);
+        f.f32("granite.attention.scale", 0.2f);
+        f.f32("granite.embedding_scale", 1.0f);
+        f.f32("granite.residual_scale", 1.0f);
+        Model m;
+        load(m, f);
+        const std::vector<uint32_t> ids = some_tokens(40);
+        std::vector<float> want, reduced;
+        for (uint32_t threads : {1u, 3u}) {
+            for (uint32_t batch : {32u, 7u, 1u}) {
+                Executor exec;
+                ExecParams p;
+                p.n_threads = threads;
+                p.n_batch = batch;
+                init(exec, m, p);
+                if (want.empty()) want = all_logits(exec, ids, 40);
+                exec.set_best_only(true);
+                const std::vector<float> got = all_logits(exec, ids, 40);
+                if (reduced.empty()) reduced = got;
+                CHECK(got == reduced);
+            }
+        }
+        size_t left = 0;
+        for (size_t t = 0; t < ids.size(); ++t) {
+            const float best = *std::max_element(&want[t * kWords], &want[t * kWords] + kWords);
+            for (size_t i = t * kWords; i < (t + 1) * kWords; ++i) {
+                CHECK(reduced[i] == want[i] || (std::isinf(reduced[i]) && reduced[i] < 0.0f && want[i] < best));
+                left += std::isinf(reduced[i]) ? 0 : 1;
+            }
+        }
+        CHECK(left < want.size() / (m.backend->limits != nullptr ? 2 : 1) + 1);
+
+        // A low cap makes many logits equal, and then the first of them counts.
+        f.f32(std::string(arch) + ".final_logit_softcapping", 0.01f);
+        Model capped;
+        load(capped, f);
+        Executor exec;
+        init(exec, capped, {});
+        want = all_logits(exec, ids, 40);
+        exec.set_best_only(true);
+        CHECK(all_logits(exec, ids, 40) == want);
+    }
+}
+
 // Every file must load or be refused with a message; none may read or write out of bounds.
 void test_bad_files() {
     using Change = std::function<void(tiny::File&)>;
@@ -420,6 +476,7 @@ int main() {
     test_bounds();
     test_no_allocation();
     test_packed_weights();
+    test_best_only();
     test_bad_files();
     test_layouts();
     test_generate();

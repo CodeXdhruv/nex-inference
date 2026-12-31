@@ -195,7 +195,7 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, Need need)
     return weight(name, cols, rows, 0, rows, need);
 }
 
-Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need) {
+Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need, bool split) {
     Weight w;
     w.t = take(name, ".weight", cols, rows, need);
     if (!w) {
@@ -203,13 +203,14 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t f
     }
     // The bias of a tensor that holds equal matrices one behind the other may be [count, matrices].
     const GgufTensorInfo* bias = gguf_.get_tensor(scope_ + name + ".bias");
-    const bool split = bias != nullptr && bias->dims.size() == 2;
-    w.bias = take_floats(name, ".bias", split ? count : rows, split ? rows / count : 1, Optional);
+    const bool each = bias != nullptr && bias->dims.size() == 2;
+    w.bias = take_floats(name, ".bias", each ? count : rows, each ? rows / count : 1, Optional);
     if (w.bias != nullptr) {
         w.bias += first;
     }
     w.t.data = w.t.row(first);
     w.t.rows = count;
+    w.t.split = split && w.t.type == TensorType::Q8_0;
     if (backend_->pack_bytes != nullptr) {
         if (const size_t bytes = backend_->pack_bytes(&w.t)) {
             void* p = store_.add(bytes);

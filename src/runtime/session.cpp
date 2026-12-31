@@ -68,6 +68,7 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
     }
     params.n_ctx = exec.params().n_ctx;
     exec.set_logit_cap(p.temperature > 0.0f);
+    exec.set_best_only(p.temperature <= 0.0f && !use_json);
 
     SamplerParams sp{};
     sp.temperature = p.temperature;

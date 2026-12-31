@@ -25,6 +25,7 @@ struct Tensor {
     TensorType type = TensorType::F32;
     uint64_t cols = 0; // dims[0], contiguous row length
     uint64_t rows = 1; // dims[1]
+    bool split = false; // Q8_0 only: pack the two halves of each weight apart, see BackendOps::limits
 
     const uint8_t* row(uint64_t r) const {
         return static_cast<const uint8_t*>(data) + static_cast<size_t>(r) * tensor_row_bytes(type, cols);
@@ -74,6 +75,12 @@ struct Q8Act {
     int8_t qs[32];
 };
 
+// For one block of 32 inputs: how much the part of the weights that limits() does not read can add to a sum.
+struct Slack {
+    float fixed;
+    float slope; // times the squared length of that part
+};
+
 struct AttnArgs {
     const float* q = nullptr;       // [n_heads * head_dim]
     const uint16_t* k_cache = nullptr; // [max_ctx * n_kv_heads * head_dim] F16
@@ -86,6 +93,30 @@ struct AttnArgs {
     int seq_len = 0; // number of tokens in cache including current token
     int max_ctx = 0;
     float scale = 0.0f;
+};
+
+enum class KvType {
+    F16 = 0,
+    Q8 = 1,  // one scale per head and token
+    F32 = 2, // exact; for checking the maths of a model
+};
+
+// Keys or values of one head: `dim` values per position. A Q8 row starts with its scale, a float.
+struct KvRows {
+    KvType type = KvType::F16;
+    int dim = 0;
+    size_t stride = 0;             // bytes from one row to the next
+    uint32_t base = 0;             // position of the first row
+    const uint8_t* data = nullptr;
+};
+
+// What one query reads: positions [first, first + n).
+struct KvQuery {
+    const float* q = nullptr; // [dim]
+    uint32_t first = 0;
+    int n = 0;
+    float* scores = nullptr;  // [n]
+    float* out = nullptr;     // [dim]
 };
 
 struct BackendOps {
@@ -102,10 +133,10 @@ struct BackendOps {
 
     // The members below may be nullptr.
 
-    // Attention over n consecutive F16 rows of `dim` values.
-    // out[i] = scale * dot(q, row i), and out = sum of weights[i] * row i.
-    void (*dot_f16)(const float* q, const uint16_t* rows, int n, int dim, float scale, float* out) = nullptr;
-    void (*sum_f16)(const float* weights, const uint16_t* rows, int n, int dim, float* out) = nullptr;
+    // Attention of several queries over the same head: scores[i] = scale * dot(q, row first + i), and
+    // out = sum of scores[i] * row first + i. A query gives the same bits alone and among others.
+    void (*kv_score)(const KvRows* k, const KvQuery* queries, int count, float scale) = nullptr;
+    void (*kv_mix)(const KvRows* v, const KvQuery* queries, int count) = nullptr;
 
     // Repacked weights. pack_bytes returns the size of the private copy, 0 to use the tensor as it is; pack
     // fills it (64-byte aligned). matmul_packed multiplies rows [row0, row1) with n inputs that are x_stride
@@ -115,6 +146,20 @@ struct BackendOps {
     void (*pack)(const Tensor* w, void* dst) = nullptr;
     void (*matmul_packed)(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n,
                           float* out, size_t out_stride, int row0, int row1) = nullptr;
+
+    void (*kv_write)(KvType type, const float* x, int dim, uint8_t* row) = nullptr;
+    void (*softmax)(float* x, int n) = nullptr;
+    // out = x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x^3))) / 2 * up; up may be nullptr.
+    void (*gelu_mul)(const float* x, const float* up, float* out, int n) = nullptr;
+
+    // Finding the largest product without reading all weights, for packed matrices with Tensor::split.
+    // Works like matmul_packed, but reads only the upper half of each weight. For every multiple i of 8,
+    // out[t * out_stride + i] receives a number that none of the products of rows row0 + i .. + 7 exceeds, or
+    // infinity. The rest of `out` is left alone. `slack` is what slack() makes of x. After this,
+    // matmul_packed takes any multiple of 8 for the first and last row of such a matrix.
+    void (*slack)(const Q8Act* x, uint64_t cols, Slack* out) = nullptr;
+    void (*limits)(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride,
+                   int n, float* out, size_t out_stride, int row0, int row1) = nullptr;
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.

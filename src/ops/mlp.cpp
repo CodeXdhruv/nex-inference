@@ -12,12 +12,6 @@ namespace eng {
 
 namespace {
 
-float gelu(float x) {
-    constexpr float kSqrt2OverPi = 0.7978845608f;
-    constexpr float kCoeff = 0.044715f;
-    return 0.5f * x * (1.0f + std::tanh(kSqrt2OverPi * (x + kCoeff * x * x * x)));
-}
-
 template <typename F>
 void apply(const float* gate, const float* up, float* out, int n, F act) {
     for (int i = 0; i < n; ++i) {
@@ -71,7 +65,7 @@ void activate(const BackendOps& ops, Activation a, const float* gate, const floa
         }
         break;
     case Activation::Gelu:
-        apply(gate, up, out, n, gelu);
+        (ops.gelu_mul != nullptr ? ops.gelu_mul : scalar_backend()->gelu_mul)(gate, up, out, n);
         break;
     case Activation::Relu:
         apply(gate, up, out, n, [](float x) { return std::max(x, 0.0f); });

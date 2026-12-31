@@ -41,6 +41,11 @@ public:
     // The final c * tanh(logit / c) of some models does not change their order; greedy callers can skip it.
     void set_logit_cap(bool on) { logit_cap_ = on; }
 
+    // Promises that only the largest logit of each token matters. The others may then be -infinity, which
+    // saves reading almost half of the output matrix. The largest one is the same to the bit, and so are all
+    // that equal it. While the cap above applies, every logit is computed.
+    void set_best_only(bool on) { best_only_ = on; }
+
     State& state() { return state_; }
     const ExecParams& params() const { return params_; }
 
@@ -59,6 +64,10 @@ private:
     };
 
     void run(Worker& w, const Batch& b);
+    void best_logits(Pass& p, const Input& in, float* logits);
+    int group_logits(const Q8Act* x, int row, float* out) const;
+    float promising_logit(const Q8Act* x, const float* limits) const;
+    void finish_logits(float* logits, size_t n) const;
 
     const Model* model_ = nullptr;
     ExecParams params_;
@@ -70,6 +79,9 @@ private:
     std::vector<RopeAngles> angles_;
     std::vector<float> logits_;
     bool logit_cap_ = true;
+    bool best_only_ = false;
+    Slack* slack_ = nullptr; // for best_logits(): [n_batch][n_embd / 32], nullptr if the output matrix has no limits
+    float* floor_ = nullptr; // [n_batch], a logit that the best one of a token cannot be below
 };
 
 } // namespace eng

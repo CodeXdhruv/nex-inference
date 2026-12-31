@@ -41,9 +41,9 @@ private:
     void norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads, bool per_head) const;
     void place(Pass& p, uint32_t t, float* q, float* k, float* v) const;
     void apply_gate(const float* g, int head, float* o) const;
-    void attend(Pass& p, const KvState& kv, int head, uint32_t pos, const float* q, float* o, float* scores) const;
+    void attend(Pass& p, const KvState& kv, int kv_head, const KvQuery* queries, int count) const;
 };
 
-void softmax(float* x, int n);
+void softmax(const BackendOps& ops, float* x, int n);
 
 } // namespace eng

@@ -131,7 +131,9 @@ void avx2_quantize_q8(const float* x, Q8Act* out, uint64_t cols) {
 
         const __m256i p01 = _mm256_permute4x64_epi64(_mm256_packs_epi32(i0, i1), 0xD8);
         const __m256i p23 = _mm256_permute4x64_epi64(_mm256_packs_epi32(i2, i3), 0xD8);
-        const __m256i packed = _mm256_permute4x64_epi64(_mm256_packs_epi16(p01, p23), 0xD8);
+        // Overflow gives -128, which only happens if x is not finite. The kernels rely on [-127, 127].
+        const __m256i packed = _mm256_max_epi8(_mm256_permute4x64_epi64(_mm256_packs_epi16(p01, p23), 0xD8),
+                                               _mm256_set1_epi8(-127));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out[b].qs), packed);
     }
 }
@@ -918,36 +920,244 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
     }
 }
 
-void avx2_dot_f16(const float* q, const uint16_t* rows, int n, int dim, float scale, float* out) {
-    for (int i = 0; i < n; ++i, rows += dim) {
-        __m256 acc = _mm256_setzero_ps();
-        int d = 0;
-        for (; d + 8 <= dim; d += 8) {
-            acc = fmadd_f32(_mm256_loadu_ps(q + d), load_f16x8(rows + d), acc);
-        }
-        float dot = hsum_f32(acc);
-        for (; d < dim; ++d) {
-            dot += q[d] * load_f16(rows[d]);
-        }
-        out[i] = dot * scale;
+// Attention converts a few rows of the cache to floats and lets every query read them before it goes on.
+// Rows are interleaved in groups of eight: columns 0..7 of each row, then columns 8..15, and so on.
+constexpr int kTile = 8;
+constexpr int kBlockFloats = 4096; // half of the L1 cache
+
+// Reads or writes the first min(n, 8) values.
+inline __m256i first_lanes(int n) {
+    return _mm256_cmpgt_epi32(_mm256_set1_epi32(n), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+}
+
+inline __m256 load_part(const float* p, int n) {
+    return n >= 8 ? _mm256_loadu_ps(p) : _mm256_maskload_ps(p, first_lanes(n));
+}
+
+inline void store_part(float* p, __m256 v, int n) {
+    if (n >= 8) {
+        _mm256_storeu_ps(p, v);
+    } else {
+        _mm256_maskstore_ps(p, first_lanes(n), v);
     }
 }
 
-void avx2_sum_f16(const float* weights, const uint16_t* rows, int n, int dim, float* out) {
-    std::fill_n(out, dim, 0.0f);
-    for (int i = 0; i < n; ++i, rows += dim) {
-        const __m256 w = _mm256_set1_ps(weights[i]);
-        int d = 0;
-        for (; d + 8 <= dim; d += 8) {
-            _mm256_storeu_ps(out + d, fmadd_f32(w, load_f16x8(rows + d), _mm256_loadu_ps(out + d)));
+// Eight values of a row, without its scale.
+inline __m256 load_kv(KvType type, const uint8_t* row, int d) {
+    switch (type) {
+    case KvType::F16:
+        return load_f16x8(reinterpret_cast<const uint16_t*>(row) + d);
+    case KvType::Q8: {
+        const __m128i q = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(row + sizeof(float) + d));
+        return _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q));
+    }
+    case KvType::F32:
+        break;
+    }
+    return _mm256_loadu_ps(reinterpret_cast<const float*>(row) + d);
+}
+
+struct KvBlock {
+    alignas(32) float x[kBlockFloats];
+    float scale[kBlockFloats / 8];
+    int chunks; // of eight columns
+    int size;   // most rows it can hold, a multiple of eight; 0 if they are too long
+
+    explicit KvBlock(int dim) : chunks((dim + 7) / 8), size(kBlockFloats / 8 / chunks / kTile * kTile) {}
+
+    const float* tile(int row) const { return x + row / kTile * kTile * 8 * chunks; }
+
+    // Converts n rows. The last one is repeated to fill up its tile.
+    template <KvType type>
+    void convert(const uint8_t* rows, size_t stride, int dim, int n) {
+        constexpr int header = type == KvType::Q8 ? 4 : 0;
+        constexpr int value = type == KvType::F16 ? 2 : type == KvType::Q8 ? 1 : 4;
+        float* out = x;
+        for (int first = 0; first < n; first += kTile) {
+            const uint8_t* row[kTile];
+            for (int i = 0; i < kTile; ++i) {
+                row[i] = rows + static_cast<size_t>(std::min(first + i, n - 1)) * stride;
+                scale[first + i] = 1.0f;
+                std::memcpy(&scale[first + i], row[i], header);
+            }
+            for (int d = 0; d + 8 <= dim; d += 8, out += 8 * kTile) {
+#pragma GCC unroll 8
+                for (int i = 0; i < kTile; ++i) {
+                    _mm256_store_ps(out + 8 * i, load_kv(type, row[i], d));
+                }
+            }
+            if (const int rest = dim % 8; rest != 0) {
+                for (int i = 0; i < kTile; ++i, out += 8) {
+                    uint8_t last[header + 8 * value] = {};
+                    std::memcpy(last + header, row[i] + header + (dim - rest) * value, static_cast<size_t>(rest * value));
+                    _mm256_store_ps(out, load_kv(type, last, 0));
+                }
+            }
         }
-        for (; d < dim; ++d) {
-            out[d] += weights[i] * load_f16(rows[d]);
+    }
+
+    // Rows of positions [pos, pos + n).
+    void convert(const KvRows& r, uint32_t pos, int n) {
+        const uint8_t* row = r.data + (pos - r.base) * r.stride;
+        switch (r.type) {
+        case KvType::F16:
+            return convert<KvType::F16>(row, r.stride, r.dim, n);
+        case KvType::Q8:
+            return convert<KvType::Q8>(row, r.stride, r.dim, n);
+        case KvType::F32:
+            return convert<KvType::F32>(row, r.stride, r.dim, n);
         }
+    }
+
+    // Calls fn(query, block row of its first position, first row to use, end) for each query and block.
+    template <typename F>
+    void run(const KvRows* r, const KvQuery* queries, int count, F fn) {
+        uint32_t begin = queries[0].first;
+        uint32_t end = begin;
+        for (const KvQuery* q = queries; q != queries + count; ++q) {
+            begin = std::min(begin, q->first);
+            end = std::max(end, q->first + static_cast<uint32_t>(q->n));
+        }
+        for (uint32_t pos = begin; pos < end; pos += static_cast<uint32_t>(size)) {
+            const int n = static_cast<int>(std::min(end - pos, static_cast<uint32_t>(size)));
+            convert(*r, pos, n);
+            for (const KvQuery* q = queries; q != queries + count; ++q) {
+                const int offset = static_cast<int>(static_cast<int64_t>(q->first) - pos); // of the query's first row
+                const int row0 = std::max(offset, 0);
+                const int row1 = std::min(offset + q->n, n);
+                if (row0 < row1) {
+                    fn(*q, offset, row0, row1);
+                }
+            }
+        }
+    }
+};
+
+// Dot products of q with eight rows. Each row is summed in the same order whatever its place in the tile.
+inline __m256 dot_tile(const float* q, const float* tile, int dim) {
+    __m256 a[kTile];
+    for (__m256& v : a) {
+        v = _mm256_setzero_ps();
+    }
+    const auto add = [&](__m256 qd) {
+#pragma GCC unroll 8
+        for (int i = 0; i < kTile; ++i) {
+            a[i] = fmadd_f32(qd, _mm256_load_ps(tile + 8 * i), a[i]);
+        }
+        tile += 8 * kTile;
+    };
+    const float* const end = q + dim / 8 * 8;
+    for (; q != end; q += 8) {
+        add(_mm256_loadu_ps(q));
+    }
+    if (dim % 8 != 0) {
+        add(load_part(q, dim % 8));
+    }
+    const __m256 lo = _mm256_hadd_ps(_mm256_hadd_ps(a[0], a[1]), _mm256_hadd_ps(a[2], a[3]));
+    const __m256 hi = _mm256_hadd_ps(_mm256_hadd_ps(a[4], a[5]), _mm256_hadd_ps(a[6], a[7]));
+    return _mm256_add_ps(_mm256_permute2f128_ps(lo, hi, 0x20), _mm256_permute2f128_ps(lo, hi, 0x31));
+}
+
+void avx2_kv_score(const KvRows* k, const KvQuery* queries, int count, float scale) {
+    KvBlock block(k->dim);
+    if (block.size == 0) {
+        scalar_backend()->kv_score(k, queries, count, scale);
+        return;
+    }
+    block.run(k, queries, count, [&](const KvQuery& q, int offset, int row0, int row1) {
+        for (int r = row0 / kTile * kTile; r < row1; r += kTile) {
+            const __m256 s = _mm256_mul_ps(_mm256_set1_ps(scale), _mm256_loadu_ps(block.scale + r));
+            const __m256 dots = _mm256_mul_ps(dot_tile(q.q, block.tile(r), k->dim), s);
+            if (r >= row0 && r + kTile <= row1) {
+                _mm256_storeu_ps(q.scores + (r - offset), dots);
+            } else {
+                float some[kTile];
+                _mm256_storeu_ps(some, dots);
+                const int from = std::max(r, row0);
+                std::copy(some + (from - r), some + (std::min(r + kTile, row1) - r), q.scores + (from - offset));
+            }
+        }
+    });
+}
+
+// Adds rows [row0, row1), weighted, to N chunks of eight columns starting with chunk c.
+template <int N>
+inline void mix_chunks(const KvBlock& block, const float* weights, int row0, int row1, int c, float* out, int dim) {
+    __m256 sum[N];
+    for (int i = 0; i < N; ++i) {
+        sum[i] = load_part(out + 8 * (c + i), dim - 8 * (c + i));
+    }
+    for (int r = row0; r < row1;) {
+        const float* row = block.tile(r) + (c * kTile + r % kTile) * 8;
+        for (const int end = std::min(row1, r / kTile * kTile + kTile); r < end; ++r, row += 8) {
+            const __m256 w = _mm256_broadcast_ss(weights + r);
+#pragma GCC unroll 8
+            for (int i = 0; i < N; ++i) {
+                sum[i] = fmadd_f32(w, _mm256_load_ps(row + i * 8 * kTile), sum[i]);
+            }
+        }
+    }
+    for (int i = 0; i < N; ++i) {
+        store_part(out + 8 * (c + i), sum[i], dim - 8 * (c + i));
     }
 }
 
-// The engine uses the two functions above; this one only completes the table.
+void avx2_kv_mix(const KvRows* v, const KvQuery* queries, int count) {
+    KvBlock block(v->dim);
+    if (block.size == 0) {
+        scalar_backend()->kv_mix(v, queries, count);
+        return;
+    }
+    for (const KvQuery* q = queries; q != queries + count; ++q) {
+        std::fill_n(q->out, v->dim, 0.0f);
+    }
+    block.run(v, queries, count, [&](const KvQuery& q, int offset, int row0, int row1) {
+        float weights[kBlockFloats / 8];
+        for (int r = row0; r < row1; ++r) {
+            weights[r] = q.scores[r - offset] * block.scale[r];
+        }
+        int c = 0;
+        for (; c + 8 <= block.chunks; c += 8) {
+            mix_chunks<8>(block, weights, row0, row1, c, q.out, v->dim);
+        }
+        for (; c < block.chunks; ++c) {
+            mix_chunks<1>(block, weights, row0, row1, c, q.out, v->dim);
+        }
+    });
+}
+
+void avx2_kv_write(KvType type, const float* x, int dim, uint8_t* row) {
+    if (type == KvType::F32) {
+        std::memcpy(row, x, static_cast<size_t>(dim) * sizeof(float));
+        return;
+    }
+    float inv = 0.0f;
+    if (type == KvType::Q8) {
+        __m256 max = _mm256_setzero_ps();
+        for (int i = 0; i < dim; i += 8) {
+            max = _mm256_max_ps(max, _mm256_andnot_ps(_mm256_set1_ps(-0.0f), load_part(x + i, dim - i)));
+        }
+        const float scale = hmax_f32(max) / 127.0f;
+        inv = scale > 0.0f ? 1.0f / scale : 0.0f;
+        std::memcpy(row, &scale, sizeof(scale));
+        row += sizeof(scale);
+    }
+    const int bytes = type == KvType::F16 ? 2 : 1;
+    for (int i = 0; i < dim; i += 8, row += 8 * bytes) {
+        const __m256 v = load_part(x + i, dim - i);
+        __m128i eight;
+        if (type == KvType::F16) {
+            eight = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
+        } else {
+            const __m256i q = _mm256_cvtps_epi32(_mm256_mul_ps(v, _mm256_set1_ps(inv)));
+            eight = _mm_packs_epi32(_mm256_castsi256_si128(q), _mm256_extracti128_si256(q, 1));
+            eight = _mm_max_epi8(_mm_packs_epi16(eight, eight), _mm_set1_epi8(-127));
+        }
+        std::memcpy(row, &eight, static_cast<size_t>(std::min(8, dim - i) * bytes));
+    }
+}
+
+// The engine uses the functions above; this one only completes the table.
 void avx2_attention(const AttnArgs* a, int head0, int head1) {
     scalar_backend()->attention(a, head0, head1);
 }
@@ -1016,23 +1226,64 @@ void avx2_silu_mul(const float* gate, const float* up, float* out, int n) {
     scalar_backend()->silu_mul(gate + i, up + i, out + i, n - i);
 }
 
-const PackedKernel* packed_kernel(TensorType type) {
-    const PackedKernel* k = packed_kernel_k(type);
-    return k != nullptr ? k : packed_kernel_plain(type);
+void avx2_gelu_mul(const float* x, const float* up, float* out, int n) {
+    // (1 + tanh(u)) / 2 = 1 / (1 + exp(-2u)). The limit keeps the result a normal number.
+    const __m256 one = _mm256_set1_ps(1.0f);
+    for (int i = 0; i < n; i += 8) {
+        const __m256 v = load_part(x + i, n - i);
+        const __m256 cubic = fmadd_f32(_mm256_mul_ps(v, v), _mm256_set1_ps(0.044715f), one);
+        const __m256 minus_2u = _mm256_mul_ps(_mm256_mul_ps(v, _mm256_set1_ps(-2.0f * 0.7978845608f)), cubic);
+        const __m256 e = exp_f32(_mm256_min_ps(minus_2u, _mm256_set1_ps(64.0f)));
+        __m256 y = _mm256_div_ps(v, _mm256_add_ps(one, e));
+        if (up != nullptr) {
+            y = _mm256_mul_ps(y, load_part(up + i, n - i));
+        }
+        store_part(out + i, y, n - i);
+    }
+}
+
+void avx2_softmax(float* x, int n) {
+    __m256 max = _mm256_set1_ps(x[0]);
+    int whole = 0;
+    for (; whole + 8 <= n; whole += 8) {
+        max = _mm256_max_ps(max, _mm256_loadu_ps(x + whole));
+    }
+    max = _mm256_set1_ps(std::max(hmax_f32(max), *std::max_element(x + std::min(whole, n - 1), x + n)));
+    __m256 sum = _mm256_setzero_ps();
+    for (int i = 0; i < n; i += 8) {
+        const __m256 v = _mm256_sub_ps(load_part(x + i, n - i), max);
+        // Below e^-87 the result would not be a normal number. Lanes past the end count as such.
+        __m256 keep = _mm256_cmp_ps(v, _mm256_set1_ps(-87.0f), _CMP_GT_OQ);
+        if (n - i < 8) {
+            keep = _mm256_and_ps(keep, _mm256_castsi256_ps(first_lanes(n - i)));
+        }
+        const __m256 e = _mm256_and_ps(exp_f32(v), keep);
+        sum = _mm256_add_ps(sum, e);
+        store_part(x + i, e, n - i);
+    }
+    const __m256 inv = _mm256_set1_ps(1.0f / hsum_f32(sum));
+    for (int i = 0; i < n; i += 8) {
+        store_part(x + i, _mm256_mul_ps(load_part(x + i, n - i), inv), n - i);
+    }
+}
+
+const PackedKernel* packed_kernel(const Tensor* w) {
+    const PackedKernel* k = packed_kernel_k(w->type);
+    return k != nullptr ? k : packed_kernel_plain(w);
 }
 
 size_t avx2_pack_bytes(const Tensor* w) {
-    const PackedKernel* k = packed_kernel(w->type);
+    const PackedKernel* k = packed_kernel(w);
     return k != nullptr ? k->bytes(w) : 0;
 }
 
 void avx2_pack(const Tensor* w, void* dst) {
-    packed_kernel(w->type)->pack(w, dst);
+    packed_kernel(w)->pack(w, dst);
 }
 
 void avx2_matmul_packed(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out,
                         size_t out_stride, int row0, int row1) {
-    packed_kernel(w->type)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
+    packed_kernel(w)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
 }
 
 } // namespace
@@ -1048,11 +1299,16 @@ const BackendOps* avx2_backend() {
         avx2_silu_mul,
         avx2_quantize_q8,
         avx2_matmul_q8,
-        avx2_dot_f16,
-        avx2_sum_f16,
+        avx2_kv_score,
+        avx2_kv_mix,
         avx2_pack_bytes,
         avx2_pack,
         avx2_matmul_packed,
+        avx2_kv_write,
+        avx2_softmax,
+        avx2_gelu_mul,
+        packed_slack,
+        packed_limits,
     };
     return &ops;
 }

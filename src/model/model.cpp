@@ -69,7 +69,7 @@ bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
     layer_inputs = load_layer_inputs(f, hp);
     output_norm = f.norm("output_norm", hp.n_embd);
     const bool tied = !arch->untied && !f.has_tensor("output.weight");
-    output = f.weight(tied ? "token_embd" : "output", hp.n_embd, hp.n_vocab);
+    output = f.weight(tied ? "token_embd" : "output", hp.n_embd, hp.n_vocab, 0, hp.n_vocab, Loader::Required, true);
     layers.reserve(hp.n_layers);
     for (uint32_t i = 0; i < hp.n_layers && f.ok(); ++i) {
         layers.push_back(load_layer(f, *arch, hp, i));

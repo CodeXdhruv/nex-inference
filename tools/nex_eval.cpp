@@ -25,6 +25,7 @@ struct Options {
     size_t from = 0;
     bool one = false;
     bool bench = false;
+    bool best = false;
     size_t prompt = 256;
     size_t decode = 64;
     int reps = 5;
@@ -40,6 +41,7 @@ int usage() {
         "  --top K          entries per token (10)\n"
         "  --from N         leave out the first N tokens of each sequence\n"
         "  --logits FILE    also write all logits as float32\n"
+        "  --best           only the largest logit matters, as in greedy decoding; others may be -infinity\n"
         "  --one            evaluate token by token instead of in batches\n"
         "  --batch N        tokens per batch (32)\n"
         "  --threads N      (1)\n"
@@ -57,7 +59,9 @@ bool parse(int argc, char** argv, Options& o) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const auto number = [&] { return i + 1 < argc ? static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10)) : 0u; };
-        if (a == "--one") {
+        if (a == "--best") {
+            o.best = true;
+        } else if (a == "--one") {
             o.one = true;
         } else if (a == "--bench") {
             o.bench = true;
@@ -236,5 +240,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", err.c_str());
         return 1;
     }
+    exec.set_best_only(o.best);
     return o.bench ? bench(exec, o) : evaluate(exec, o);
 }

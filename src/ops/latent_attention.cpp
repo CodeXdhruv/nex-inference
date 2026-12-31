@@ -84,7 +84,7 @@ void LatentAttention::forward(Pass& p, const Input& in, LayerState& state) const
             float* c = cs + t * stored;
             apply_norm(ops, pack_norm, c, c);
             rotate(c + rank, angles.cos + t * half, angles.sin + t * half, angles.half, angles.pairs);
-            kv.store(p.pos() + static_cast<uint32_t>(t), c, nullptr);
+            kv.store(p.pos() + static_cast<uint32_t>(t), c, nullptr, ops);
             if (squeeze) {
                 apply_norm(ops, squeeze_norm, ss + t * narrow, ss + t * narrow);
             }
@@ -122,10 +122,11 @@ void LatentAttention::forward(Pass& p, const Input& in, LayerState& state) const
                 std::memcpy(x + rank, qs + t * q.t.rows + h * head + fixed, rot * sizeof(float));
                 rotate(x + rank, angles.cos + t * half, angles.sin + t * half, angles.half, angles.pairs);
                 const float s = scale * (1.0f + temperature * std::log(1.0f + static_cast<float>(pos / temperature_ctx)));
-                kv.score(ops, 0, 0, static_cast<int>(pos + 1), x, s, scores);
-                softmax(scores, static_cast<int>(pos + 1));
-                // This also sums the parts with positions, which nobody needs; the next token overwrites them.
-                kv.mix(ops, 0, 0, static_cast<int>(pos + 1), scores, sum + t * rank);
+                // `out` also receives the parts with positions, which nobody needs; the next token overwrites them.
+                const KvQuery one{x, 0, static_cast<int>(pos + 1), scores, sum + t * rank};
+                kv.score(ops, 0, &one, 1, s);
+                softmax(ops, scores, one.n);
+                kv.mix(ops, 0, &one, 1);
                 if (p.takes_int8(back[h])) {
                     ops.quantize_q8(sum + t * rank, sumq + t * (rank / 32), rank);
                 }
