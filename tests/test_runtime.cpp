@@ -585,6 +585,16 @@ static void test_json_grammar() {
     CHECK(closable == 20);
     CHECK(after("{\"a\":[1").can_close() == false && after("{\"a\":[1,").can_close() == false && after("{\"a").can_close() == false);
     CHECK(after("{\"a\":[1 ").closing() == "]}" && after("[\"x").closing() == "\"]");
+    for (const char* number : {"[0", "[12", "{\"a\":-1.5", "[1e5"}) {
+        g = after(number);
+        g.end_number();
+        CHECK(g.can_close() && !g.can_append("1") && g.can_append(","));
+    }
+    for (const char* other : {"[-", "[1.", "[1e", "[1e+", "[t", "{\"a\"", "{\"1"}) { // half a number, or none
+        g = after(other);
+        g.end_number();
+        CHECK(!g.can_close() && g.can_append(other[1] == 't' ? "rue" : other[1] == '"' ? (other[2] == '1' ? "1" : ":") : "1"));
+    }
     for (const char* scalar : {"", "t", "fals", "-", "0.", "1e", "1e-", "12", "\"abc"}) {
         CHECK(after(std::string(scalar) + after(scalar).closing()).is_complete());
     }

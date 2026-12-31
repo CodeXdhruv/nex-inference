@@ -403,6 +403,21 @@ void test_json_mode() {
     CHECK(n.text == "1234567" && n.stats.finish == ENG_FINISH_STOP);
     p.max_tokens = 3;
     CHECK(run(*session(numbers, p), "a").text == "123");
+
+    // A cut array keeps the numbers that are known to be whole, and gives them out as soon as that is known.
+    Model array;
+    load(array, scripted([](uint32_t c) -> uint32_t {
+        const char ch = static_cast<char>('!' + c);
+        return ch == 'a' ? '[' - '!' : ch == '[' || ch == ',' ? '1' - '!' : ch == '1' ? '2' - '!' : ch == '2' ? ',' - '!' : c;
+    }));
+    p.max_tokens = 9;
+    std::vector<std::string> pieces;
+    std::string err;
+    CHECK(session(array, p)->generate("a", [](const char* text, size_t size, void* user) {
+        static_cast<std::vector<std::string>*>(user)->emplace_back(text, size);
+        return 0;
+    }, &pieces, err) == ENG_OK);
+    CHECK((pieces == std::vector<std::string>{"[", "12", ",12", "]"})); // [12,12,12 was generated
 }
 
 void test_finish_reasons() {

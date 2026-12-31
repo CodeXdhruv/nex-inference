@@ -300,14 +300,21 @@ eng_status Session::decode(eng_token_cb cb, void* user, std::string& err) {
         if (json) {
             JsonGrammar g = json_->grammar();
             size_t safe = 0;
-            for (char c : piece) {
-                g.advance(c);
-                out.held += c;
+            const auto try_close = [&] {
                 if (g.can_close()) {
                     closer = g;
                     closable = true;
                     safe = out.held.size();
                 }
+            };
+            for (char c : piece) {
+                if (c == ',') { // only now a number before it is known to be whole
+                    g.end_number();
+                    try_close();
+                }
+                g.advance(c);
+                out.held += c;
+                try_close();
             }
             json_->set(g);
             out.give(safe);

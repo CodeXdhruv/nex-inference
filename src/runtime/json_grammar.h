@@ -30,8 +30,7 @@ public:
 
     // The text is a whole value. A number may still go on.
     bool is_complete() const {
-        return state_ == State::Done || (depth_ == 0 && (state_ == State::Zero || state_ == State::Int ||
-                                                         state_ == State::Fraction || state_ == State::Exponent));
+        return state_ == State::Done || (depth_ == 0 && in_whole_number());
     }
     // Nothing but white space can follow.
     bool is_done() const { return state_ == State::Done; }
@@ -41,6 +40,12 @@ public:
     bool can_close() const;
     // What completes the text, if can_close() or outside of all arrays and objects.
     std::string closing() const;
+    // If the text ends with a number that may be whole, takes it as such: something else than a digit follows.
+    void end_number() {
+        if (in_whole_number()) {
+            end_value();
+        }
+    }
 
 private:
     enum class State : uint8_t {
@@ -71,6 +76,9 @@ private:
     bool to(State s) {
         state_ = s;
         return s != State::Error;
+    }
+    bool in_whole_number() const {
+        return state_ == State::Zero || state_ == State::Int || state_ == State::Fraction || state_ == State::Exponent;
     }
     bool in_object() const { return (objects_ >> (depth_ - 1) & 1) != 0; }
     bool open(bool object);
