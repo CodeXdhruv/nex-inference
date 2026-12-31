@@ -40,30 +40,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     endif()
 endif()
 
-# These run once, while loading or between answers.
+# Release builds use -O3 for the kernels, -Os for what runs once or between answers, and -O2 for the rest, which -O3 makes
+# larger but not faster.
 if(NOT MSVC)
-    set_source_files_properties(
-        src/api/engine.cpp
-        src/model/arch.cpp
-        src/model/gguf.cpp
-        src/model/hparams.cpp
-        src/model/layer.cpp
-        src/model/loader.cpp
-        src/model/model.cpp
-        src/app/http.cpp
-        src/app/models.cpp
-        src/app/options.cpp
-        src/app/reply.cpp
-        src/app/serve.cpp
-        src/app/server.cpp
-        src/text/chat.cpp
-        src/text/jinja.cpp
-        src/text/jinja_parser.cpp
-        src/text/json.cpp
-        src/text/value.cpp
-        tools/nex.cpp
-        tools/nex_server.cpp
-        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
+    string(REPLACE "-O3" "-O2" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+    file(GLOB kernels CONFIGURE_DEPENDS src/backend/*.cpp src/backend/*/*.cpp)
+    file(GLOB rarely_used CONFIGURE_DEPENDS src/api/*.cpp src/app/*.cpp src/model/*.cpp src/text/*.cpp)
+    list(REMOVE_ITEM rarely_used ${CMAKE_CURRENT_SOURCE_DIR}/src/model/tokenizer.cpp)
+    list(APPEND rarely_used src/runtime/prefix_cache.cpp src/runtime/session.cpp tools/nex.cpp tools/nex_server.cpp)
+    set_property(SOURCE ${kernels} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
+    set_property(SOURCE ${rarely_used} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
 endif()
 
 add_library(eng STATIC
