@@ -29,6 +29,7 @@ endif()
 
 add_library(eng STATIC
     src/platform/posix/platform_posix.cpp
+    src/backend/quant.cpp
     src/backend/scalar/scalar.cpp
     src/backend/neon/neon.cpp
     src/backend/avx2/avx2.cpp

@@ -7,6 +7,7 @@ namespace eng {
 
 enum class TensorType : uint32_t {
     F32 = 0,
+    F16 = 1,
     Q4_0 = 2,
     Q4_1 = 3,
     Q5_0 = 6,
@@ -15,11 +16,19 @@ enum class TensorType : uint32_t {
     Q6_K = 14,
 };
 
+
+// Returns the byte size of one row of `cols` elements of `type`, or 0 on invalid/overflow.
+size_t tensor_row_bytes(TensorType type, uint64_t cols);
+
 struct Tensor {
     const void* data = nullptr;
     TensorType type = TensorType::F32;
     uint64_t cols = 0; // dims[0], contiguous row length
     uint64_t rows = 1; // dims[1]
+
+    const uint8_t* row(uint64_t r) const {
+        return static_cast<const uint8_t*>(data) + static_cast<size_t>(r) * tensor_row_bytes(type, cols);
+    }
 };
 
 struct Q8Block {
@@ -96,8 +105,29 @@ struct BackendOps {
 float f16_to_f32(uint16_t h);
 uint16_t f32_to_f16(float f);
 
-// Returns the byte size of one row of `cols` elements of `type`, or 0 on invalid/overflow.
-size_t tensor_row_bytes(TensorType type, uint64_t cols);
+// Storage of one weight type: `block` consecutive values take `bytes` bytes.
+struct TypeInfo {
+    TensorType type;
+    uint32_t block;
+    uint32_t bytes;
+};
+// Looks up a GGUF type id; nullptr when the engine cannot read that type.
+const TypeInfo* type_info(uint32_t raw_type);
+
+// Scale and minimum of sub-block j (0..7) of a Q4_K block, 6 bits each.
+inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
+    if (j < 4) {
+        d = q[j] & 63;
+        m = q[j + 4] & 63;
+    } else {
+        d = static_cast<uint8_t>((q[j + 4] & 0x0Fu) | ((q[j - 4] >> 6) << 4));
+        m = static_cast<uint8_t>((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
+    }
+}
+
+// Converts n values (a multiple of the block size) to float.
+void dequantize_row(TensorType type, const void* src, uint64_t n, float* out);
+
 // Returns the total byte size of `rows * cols` elements of `type`, or 0 on invalid/overflow.
 size_t tensor_total_bytes(TensorType type, uint64_t cols, uint64_t rows);
 

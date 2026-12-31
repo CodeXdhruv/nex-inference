@@ -13,21 +13,21 @@ namespace eng {
 
 namespace {
 
-inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
-    if (j < 4) {
-        d = q[j] & 63;
-        m = q[j + 4] & 63;
-    } else {
-        d = static_cast<uint8_t>((q[j + 4] & 0x0Fu) | ((q[j - 4] >> 6) << 4));
-        m = static_cast<uint8_t>((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
-    }
-}
-
 inline float load_f16(uint16_t h) {
 #if defined(__F16C__)
     return _cvtsh_ss(h);
 #else
     return f16_to_f32(h);
+#endif
+}
+
+inline __m256 load_f16x8(const uint16_t* p) {
+#if defined(__F16C__)
+    return _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
+#else
+    float f[8];
+    dequantize_row(TensorType::F16, p, 8, f);
+    return _mm256_loadu_ps(f);
 #endif
 }
 
@@ -567,7 +567,8 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
     }
 
     case TensorType::F32:
-        break;
+    case TensorType::F16:
+        break; // float weights take float activations
     }
 }
 
@@ -801,6 +802,24 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
             float sum = hsum_f32(acc);
             for (; c < cols; ++c) {
                 sum += row[c] * xf[c];
+            }
+            out[r] = sum;
+        }
+        break;
+
+    case TensorType::F16:
+        for (int r = row0; r < row1; ++r) {
+            const uint16_t* row = reinterpret_cast<const uint16_t*>(base + static_cast<size_t>(r) * row_bytes);
+            __m256 acc0 = _mm256_setzero_ps();
+            __m256 acc1 = _mm256_setzero_ps();
+            uint64_t c = 0;
+            for (; c + 16 <= cols; c += 16) {
+                acc0 = fmadd_f32(load_f16x8(row + c), _mm256_loadu_ps(xf + c), acc0);
+                acc1 = fmadd_f32(load_f16x8(row + c + 8), _mm256_loadu_ps(xf + c + 8), acc1);
+            }
+            float sum = hsum_f32(_mm256_add_ps(acc0, acc1));
+            for (; c < cols; ++c) {
+                sum += load_f16(row[c]) * xf[c];
             }
             out[r] = sum;
         }

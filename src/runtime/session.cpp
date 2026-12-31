@@ -13,142 +13,8 @@ namespace eng {
 
 namespace {
 
-inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
-    if (j < 4) {
-        d = q[j] & 63;
-        m = q[j + 4] & 63;
-    } else {
-        d = static_cast<uint8_t>((q[j + 4] & 0x0Fu) | ((q[j - 4] >> 6) << 4));
-        m = static_cast<uint8_t>((q[j + 4] >> 4) | ((q[j] >> 6) << 4));
-    }
-}
-
-void embed_token(const Tensor& embd, uint32_t token, float* out) {
-    const size_t row_bytes = tensor_row_bytes(embd.type, embd.cols);
-    const uint8_t* row = static_cast<const uint8_t*>(embd.data) + static_cast<size_t>(token) * row_bytes;
-    const uint64_t cols = embd.cols;
-
-    switch (embd.type) {
-    case TensorType::F32:
-        std::memcpy(out, row, static_cast<size_t>(cols) * sizeof(float));
-        break;
-    case TensorType::Q8_0: {
-        const auto* blocks = reinterpret_cast<const Q8Block*>(row);
-        const uint64_t n_blocks = cols / 32;
-        for (uint64_t b = 0; b < n_blocks; ++b) {
-            const float d = f16_to_f32(blocks[b].scale);
-            float* dst = out + b * 32;
-            for (int j = 0; j < 32; ++j) {
-                dst[j] = d * static_cast<float>(blocks[b].qs[j]);
-            }
-        }
-        break;
-    }
-    case TensorType::Q4_0: {
-        const auto* blocks = reinterpret_cast<const Q4Block*>(row);
-        const uint64_t n_blocks = cols / 32;
-        for (uint64_t b = 0; b < n_blocks; ++b) {
-            const float d = f16_to_f32(blocks[b].scale);
-            float* dst = out + b * 32;
-            for (int j = 0; j < 16; ++j) {
-                const uint8_t byte = blocks[b].qs[j];
-                dst[j] = d * static_cast<float>(static_cast<int>(byte & 0x0F) - 8);
-                dst[j + 16] = d * static_cast<float>(static_cast<int>(byte >> 4) - 8);
-            }
-        }
-        break;
-    }
-    case TensorType::Q4_1: {
-        const auto* blocks = reinterpret_cast<const Q4_1Block*>(row);
-        const uint64_t n_blocks = cols / 32;
-        for (uint64_t b = 0; b < n_blocks; ++b) {
-            const float d = f16_to_f32(blocks[b].scale);
-            const float m = f16_to_f32(blocks[b].min);
-            float* dst = out + b * 32;
-            for (int j = 0; j < 16; ++j) {
-                const uint8_t byte = blocks[b].qs[j];
-                dst[j] = d * static_cast<float>(byte & 0x0Fu) + m;
-                dst[j + 16] = d * static_cast<float>(byte >> 4) + m;
-            }
-        }
-        break;
-    }
-    case TensorType::Q5_0: {
-        const auto* blocks = reinterpret_cast<const Q5_0Block*>(row);
-        const uint64_t n_blocks = cols / 32;
-        for (uint64_t b = 0; b < n_blocks; ++b) {
-            const float d = f16_to_f32(blocks[b].scale);
-            uint32_t qh = 0;
-            std::memcpy(&qh, blocks[b].qh, sizeof(qh));
-            float* dst = out + b * 32;
-            for (int j = 0; j < 16; ++j) {
-                const uint8_t byte = blocks[b].qs[j];
-                const uint8_t xh0 = static_cast<uint8_t>(((qh >> j) << 4) & 0x10u);
-                const uint8_t xh1 = static_cast<uint8_t>((qh >> (j + 12)) & 0x10u);
-                dst[j] = d * static_cast<float>(static_cast<int>((byte & 0x0Fu) | xh0) - 16);
-                dst[j + 16] = d * static_cast<float>(static_cast<int>((byte >> 4) | xh1) - 16);
-            }
-        }
-        break;
-    }
-    case TensorType::Q4_K: {
-        const auto* blocks = reinterpret_cast<const Q4KBlock*>(row);
-        const uint64_t n_blocks = cols / 256;
-        for (uint64_t b = 0; b < n_blocks; ++b) {
-            const Q4KBlock& blk = blocks[b];
-            const float d = f16_to_f32(blk.d);
-            const float dmin = f16_to_f32(blk.dmin);
-            float* dst = out + b * 256;
-            for (int is = 0; is < 8; is += 2) {
-                uint8_t sc = 0;
-                uint8_t m = 0;
-                get_scale_min_k4(is, blk.scales, sc, m);
-                const float d1 = d * static_cast<float>(sc);
-                const float min1 = dmin * static_cast<float>(m);
-                get_scale_min_k4(is + 1, blk.scales, sc, m);
-                const float d2 = d * static_cast<float>(sc);
-                const float min2 = dmin * static_cast<float>(m);
-                const uint8_t* q = blk.qs + is * 16;
-                float* y = dst + is * 32;
-                for (int l = 0; l < 32; ++l) {
-                    y[l] = d1 * static_cast<float>(q[l] & 0x0Fu) - min1;
-                    y[l + 32] = d2 * static_cast<float>(q[l] >> 4) - min2;
-                }
-            }
-        }
-        break;
-    }
-    case TensorType::Q6_K: {
-        const auto* blocks = reinterpret_cast<const Q6KBlock*>(row);
-        const uint64_t n_blocks = cols / 256;
-        for (uint64_t b = 0; b < n_blocks; ++b) {
-            const Q6KBlock& blk = blocks[b];
-            const float d = f16_to_f32(blk.d);
-            const uint8_t* ql = blk.ql;
-            const uint8_t* qh = blk.qh;
-            const int8_t* sc = blk.scales;
-            float* dst = out + b * 256;
-            for (int n = 0; n < 256; n += 128) {
-                float* y = dst + n;
-                for (int l = 0; l < 32; ++l) {
-                    const int is = l / 16;
-                    const int q1 = static_cast<int>((ql[l + 0] & 0x0Fu) | (((qh[l] >> 0) & 3u) << 4)) - 32;
-                    const int q2 = static_cast<int>((ql[l + 32] & 0x0Fu) | (((qh[l] >> 2) & 3u) << 4)) - 32;
-                    const int q3 = static_cast<int>((ql[l + 0] >> 4) | (((qh[l] >> 4) & 3u) << 4)) - 32;
-                    const int q4 = static_cast<int>((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3u) << 4)) - 32;
-                    y[l + 0] = d * static_cast<float>(sc[is + 0]) * static_cast<float>(q1);
-                    y[l + 32] = d * static_cast<float>(sc[is + 2]) * static_cast<float>(q2);
-                    y[l + 64] = d * static_cast<float>(sc[is + 4]) * static_cast<float>(q3);
-                    y[l + 96] = d * static_cast<float>(sc[is + 6]) * static_cast<float>(q4);
-                }
-                ql += 64;
-                qh += 32;
-                sc += 8;
-            }
-        }
-        break;
-    }
-    }
+bool takes_q8(TensorType t) {
+    return t != TensorType::F32 && t != TensorType::F16;
 }
 
 void add_bias(float* dst, const Tensor& bias, uint64_t n) {
@@ -367,7 +233,7 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
     };
 
     auto matmul_q8_par = [&](const Tensor* w, const float* in, bool already_quantized, float* out) {
-        if (!has_q8_mm || w->type == TensorType::F32 || (w->cols % 32 != 0)) {
+        if (!has_q8_mm || !takes_q8(w->type) || (w->cols % 32 != 0)) {
             matmul_par(w, in, out);
             return;
         }
@@ -397,7 +263,7 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
         }
     };
 
-    embed_token(model->token_embd, token, x.data());
+    dequantize_row(model->token_embd.type, model->token_embd.row(token), cfg.n_embd, x.data());
     if (cfg.arch == Arch::Gemma) {
         const float emb_scale = std::sqrt(static_cast<float>(n_embd));
         for (int i = 0; i < n_embd; ++i) {
@@ -414,9 +280,9 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
 
         // 2. Q, K, V projections (share one Q8 activation quantization and one barrier).
         {
-            const bool q_q8 = can_q8_embd && layer.wq.type != TensorType::F32;
-            const bool k_q8 = can_q8_embd && layer.wk.type != TensorType::F32;
-            const bool v_q8 = can_q8_embd && layer.wv.type != TensorType::F32;
+            const bool q_q8 = can_q8_embd && takes_q8(layer.wq.type);
+            const bool k_q8 = can_q8_embd && takes_q8(layer.wk.type);
+            const bool v_q8 = can_q8_embd && takes_q8(layer.wv.type);
             if (q_q8 || k_q8 || v_q8) {
                 ops->quantize_q8(xb.data(), x_q8.data(), cfg.n_embd);
             }
@@ -486,8 +352,8 @@ void Session::forward_token(uint32_t token, uint32_t pos) {
 
         // 9. Gate and Up projections (share one Q8 activation quantization and one barrier).
         {
-            const bool g_q8 = can_q8_embd && layer.w_gate.type != TensorType::F32;
-            const bool u_q8 = can_q8_embd && layer.w_up.type != TensorType::F32;
+            const bool g_q8 = can_q8_embd && takes_q8(layer.w_gate.type);
+            const bool u_q8 = can_q8_embd && takes_q8(layer.w_up.type);
             if (g_q8 || u_q8) {
                 ops->quantize_q8(xb.data(), x_q8.data(), cfg.n_embd);
             }
@@ -587,7 +453,7 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
     };
 
     auto matmul_q8_par = [&](const Tensor* w, const float* in, float* out) {
-        if (!has_q8_mm || w->type == TensorType::F32 || (w->cols % 32 != 0)) {
+        if (!has_q8_mm || !takes_q8(w->type) || (w->cols % 32 != 0)) {
             matmul_par(w, in, out);
             return;
         }
@@ -618,7 +484,7 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
         bool any_q8 = false;
         for (const Projection& p : projs) {
             total_rows += static_cast<int>(p.w->rows);
-            any_q8 = any_q8 || (can_q8 && p.w->type != TensorType::F32);
+            any_q8 = any_q8 || (can_q8 && takes_q8(p.w->type));
         }
         if (any_q8) {
             if (x_q8.size() < count * act_stride) {
@@ -636,7 +502,7 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
                 const int rows = static_cast<int>(p.w->rows);
                 const int begin = std::max(i0 - first, 0);
                 const int end = std::min(i1 - first, rows);
-                const bool use_q8 = can_q8 && p.w->type != TensorType::F32;
+                const bool use_q8 = can_q8 && takes_q8(p.w->type);
                 for (int r0 = begin; r0 < end; r0 += kRowBlock) {
                     const int r1 = std::min(r0 + kRowBlock, end);
                     for (size_t t = 0; t < count; ++t) {
@@ -664,7 +530,7 @@ void Session::forward_batch(const uint32_t* tokens, size_t count, uint32_t start
     const float emb_scale = is_gemma ? std::sqrt(static_cast<float>(n_embd)) : 1.0f;
     for (size_t t = 0; t < count; ++t) {
         float* xt = x_batch.data() + t * embd_sz;
-        embed_token(model->token_embd, tokens[t], xt);
+        dequantize_row(model->token_embd.type, model->token_embd.row(tokens[t]), cfg.n_embd, xt);
         if (is_gemma) {
             for (int i = 0; i < n_embd; ++i) {
                 xt[i] *= emb_scale;

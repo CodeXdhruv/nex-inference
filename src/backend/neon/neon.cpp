@@ -139,16 +139,6 @@ inline float hsum_f32_32(const float* xp) {
     return hsum_f32(vaddq_f32(s0, s1));
 }
 
-inline void get_scale_min_k4(int is, const uint8_t* q, uint8_t& sc, uint8_t& m) {
-    if (is < 4) {
-        sc = static_cast<uint8_t>(q[is] & 63u);
-        m = static_cast<uint8_t>(q[is + 4] & 63u);
-    } else {
-        sc = static_cast<uint8_t>((q[is + 4] & 0x0Fu) | ((q[is - 4] >> 6) << 4));
-        m = static_cast<uint8_t>((q[is + 4] >> 4) | ((q[is] >> 6) << 4));
-    }
-}
-
 inline float dot_q5_0_q8_block(const Q5_0Block& w, const Q8Act& x) {
     uint32_t qh = 0;
     __builtin_memcpy(&qh, w.qh, sizeof(qh));
@@ -562,6 +552,10 @@ void neon_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
     const uint64_t cols = w->cols;
 
     switch (w->type) {
+    case TensorType::F16:
+        scalar_backend()->matmul(w, x, out, row0, row1);
+        break;
+
     case TensorType::F32:
         for (int r = row0; r < row1; ++r) {
             const float* row = reinterpret_cast<const float*>(base + static_cast<size_t>(r) * row_bytes);

@@ -1,0 +1,238 @@
+// Weight storage formats: sizes, half-float conversion and conversion of rows to float.
+#include "backend/backend.h"
+
+#include <cstring>
+#include <limits>
+
+namespace eng {
+
+namespace {
+
+constexpr TypeInfo kTypes[] = {
+    {TensorType::F32, 1, 4},
+    {TensorType::F16, 1, 2},
+    {TensorType::Q4_0, 32, sizeof(Q4Block)},
+    {TensorType::Q4_1, 32, sizeof(Q4_1Block)},
+    {TensorType::Q5_0, 32, sizeof(Q5_0Block)},
+    {TensorType::Q8_0, 32, sizeof(Q8Block)},
+    {TensorType::Q4_K, 256, sizeof(Q4KBlock)},
+    {TensorType::Q6_K, 256, sizeof(Q6KBlock)},
+};
+
+inline float bits_to_f32(uint32_t bits) {
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+inline uint32_t f32_to_bits(float f) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    return bits;
+}
+
+void dequantize(const Q8Block& b, float* out) {
+    const float d = f16_to_f32(b.scale);
+    for (int j = 0; j < 32; ++j) {
+        out[j] = d * static_cast<float>(b.qs[j]);
+    }
+}
+
+void dequantize(const Q4Block& b, float* out) {
+    const float d = f16_to_f32(b.scale);
+    for (int j = 0; j < 16; ++j) {
+        out[j] = d * static_cast<float>((b.qs[j] & 0x0F) - 8);
+        out[j + 16] = d * static_cast<float>((b.qs[j] >> 4) - 8);
+    }
+}
+
+void dequantize(const Q4_1Block& b, float* out) {
+    const float d = f16_to_f32(b.scale);
+    const float m = f16_to_f32(b.min);
+    for (int j = 0; j < 16; ++j) {
+        out[j] = d * static_cast<float>(b.qs[j] & 0x0F) + m;
+        out[j + 16] = d * static_cast<float>(b.qs[j] >> 4) + m;
+    }
+}
+
+void dequantize(const Q5_0Block& b, float* out) {
+    const float d = f16_to_f32(b.scale);
+    uint32_t qh = 0;
+    std::memcpy(&qh, b.qh, sizeof(qh));
+    for (int j = 0; j < 16; ++j) {
+        const int hi0 = static_cast<int>((qh >> j) & 1u) << 4;
+        const int hi1 = static_cast<int>((qh >> (j + 16)) & 1u) << 4;
+        out[j] = d * static_cast<float>(((b.qs[j] & 0x0F) | hi0) - 16);
+        out[j + 16] = d * static_cast<float>(((b.qs[j] >> 4) | hi1) - 16);
+    }
+}
+
+void dequantize(const Q4KBlock& b, float* out) {
+    const float d = f16_to_f32(b.d);
+    const float dmin = f16_to_f32(b.dmin);
+    for (int is = 0; is < 8; ++is) {
+        uint8_t scale = 0;
+        uint8_t min = 0;
+        get_scale_min_k4(is, b.scales, scale, min);
+        const float ds = d * static_cast<float>(scale);
+        const float ms = dmin * static_cast<float>(min);
+        const uint8_t* q = b.qs + (is / 2) * 32;
+        const int shift = (is % 2) * 4; // even sub-blocks sit in the low nibbles
+        for (int l = 0; l < 32; ++l) {
+            out[is * 32 + l] = ds * static_cast<float>((q[l] >> shift) & 0x0F) - ms;
+        }
+    }
+}
+
+void dequantize(const Q6KBlock& b, float* out) {
+    const float d = f16_to_f32(b.d);
+    for (int i = 0; i < 256; ++i) {
+        const int half = i / 128;       // each half has 64 low bytes and 32 high bytes
+        const int part = (i % 128) / 32; // four groups of 32 share them
+        const int l = i % 32;
+        const int lo = b.ql[half * 64 + (part % 2) * 32 + l] >> ((part / 2) * 4) & 0x0F;
+        const int hi = b.qh[half * 32 + l] >> (part * 2) & 3;
+        out[i] = d * static_cast<float>(b.scales[i / 16]) * static_cast<float>((lo | (hi << 4)) - 32);
+    }
+}
+
+template <typename Block>
+void dequantize_blocks(const void* src, uint64_t n, uint64_t block, float* out) {
+    const auto* blocks = static_cast<const Block*>(src);
+    for (uint64_t b = 0; b < n / block; ++b) {
+        dequantize(blocks[b], out + b * block);
+    }
+}
+
+} // namespace
+
+const TypeInfo* type_info(uint32_t raw_type) {
+    for (const TypeInfo& t : kTypes) {
+        if (static_cast<uint32_t>(t.type) == raw_type) {
+            return &t;
+        }
+    }
+    return nullptr;
+}
+
+size_t tensor_row_bytes(TensorType type, uint64_t cols) {
+    const TypeInfo* t = type_info(static_cast<uint32_t>(type));
+    if (t == nullptr || cols % t->block != 0 ||
+        cols / t->block > std::numeric_limits<size_t>::max() / t->bytes) {
+        return 0;
+    }
+    return static_cast<size_t>(cols / t->block) * t->bytes;
+}
+
+size_t tensor_total_bytes(TensorType type, uint64_t cols, uint64_t rows) {
+    const size_t row_bytes = tensor_row_bytes(type, cols);
+    if (row_bytes == 0 || rows == 0 || rows > std::numeric_limits<size_t>::max() / row_bytes) {
+        return 0;
+    }
+    return row_bytes * static_cast<size_t>(rows);
+}
+
+void dequantize_row(TensorType type, const void* src, uint64_t n, float* out) {
+    switch (type) {
+    case TensorType::F32:
+        std::memcpy(out, src, static_cast<size_t>(n) * sizeof(float));
+        break;
+    case TensorType::F16:
+        for (uint64_t i = 0; i < n; ++i) {
+            out[i] = f16_to_f32(static_cast<const uint16_t*>(src)[i]);
+        }
+        break;
+    case TensorType::Q4_0: dequantize_blocks<Q4Block>(src, n, 32, out); break;
+    case TensorType::Q4_1: dequantize_blocks<Q4_1Block>(src, n, 32, out); break;
+    case TensorType::Q5_0: dequantize_blocks<Q5_0Block>(src, n, 32, out); break;
+    case TensorType::Q8_0: dequantize_blocks<Q8Block>(src, n, 32, out); break;
+    case TensorType::Q4_K: dequantize_blocks<Q4KBlock>(src, n, 256, out); break;
+    case TensorType::Q6_K: dequantize_blocks<Q6KBlock>(src, n, 256, out); break;
+    }
+}
+
+float f16_to_f32(uint16_t h) {
+    const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1Fu;
+    const uint32_t mant = h & 0x03FFu;
+
+    uint32_t bits = 0;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            int e = 127 - 14;
+            uint32_t m = mant;
+            while ((m & 0x0400u) == 0u) {
+                m <<= 1;
+                --e;
+            }
+            m &= 0x03FFu;
+            bits = sign | (static_cast<uint32_t>(e) << 23) | (m << 13);
+        }
+    } else if (exp == 31) {
+        if (mant == 0) {
+            bits = sign | 0x7F800000u;
+        } else {
+            bits = sign | 0x7F800000u | (mant << 13);
+        }
+    } else {
+        bits = sign | ((exp + (127u - 15u)) << 23) | (mant << 13);
+    }
+
+    return bits_to_f32(bits);
+}
+
+uint16_t f32_to_f16(float f) {
+    const uint32_t bits = f32_to_bits(f);
+    const uint16_t sign = static_cast<uint16_t>((bits >> 16) & 0x8000u);
+    const int exp = static_cast<int>((bits >> 23) & 0xFFu);
+    const uint32_t mant = bits & 0x007FFFFFu;
+
+    if (exp == 0xFF) {
+        if (mant == 0) {
+            return static_cast<uint16_t>(sign | 0x7C00u);
+        }
+        const uint16_t payload = static_cast<uint16_t>(mant >> 13);
+        return static_cast<uint16_t>(sign | 0x7C00u | (payload != 0 ? payload : 0x0200u));
+    }
+
+    const int unbiased = exp - 127;
+    if (unbiased > 15) {
+        return static_cast<uint16_t>(sign | 0x7C00u);
+    }
+
+    if (unbiased >= -14) {
+        uint32_t h_exp = static_cast<uint32_t>(unbiased + 15);
+        uint32_t h_mant = mant >> 13;
+        const uint32_t rem = mant & 0x00001FFFu;
+        const uint32_t half = 0x00001000u;
+        if (rem > half || (rem == half && (h_mant & 1u) != 0u)) {
+            ++h_mant;
+            if (h_mant == 0x0400u) {
+                h_mant = 0;
+                ++h_exp;
+                if (h_exp >= 31u) {
+                    return static_cast<uint16_t>(sign | 0x7C00u);
+                }
+            }
+        }
+        return static_cast<uint16_t>(sign | (h_exp << 10) | h_mant);
+    }
+
+    if (unbiased < -25) {
+        return sign;
+    }
+
+    const uint32_t full_mant = mant | 0x00800000u;
+    const int shift = (-14 - unbiased) + 13;
+    uint32_t h_mant = full_mant >> shift;
+    const uint32_t half = 1u << (shift - 1);
+    const uint32_t rem = full_mant & ((1u << shift) - 1u);
+    if (rem > half || (rem == half && (h_mant & 1u) != 0u)) {
+        ++h_mant;
+    }
+    return static_cast<uint16_t>(sign | h_mant);
+}
+
+} // namespace eng

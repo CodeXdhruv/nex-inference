@@ -8,34 +8,6 @@ namespace eng {
 
 namespace {
 
-bool is_supported_type(uint32_t raw_type, TensorType& out) {
-    switch (raw_type) {
-    case static_cast<uint32_t>(TensorType::F32):
-        out = TensorType::F32;
-        return true;
-    case static_cast<uint32_t>(TensorType::Q4_0):
-        out = TensorType::Q4_0;
-        return true;
-    case static_cast<uint32_t>(TensorType::Q4_1):
-        out = TensorType::Q4_1;
-        return true;
-    case static_cast<uint32_t>(TensorType::Q5_0):
-        out = TensorType::Q5_0;
-        return true;
-    case static_cast<uint32_t>(TensorType::Q8_0):
-        out = TensorType::Q8_0;
-        return true;
-    case static_cast<uint32_t>(TensorType::Q4_K):
-        out = TensorType::Q4_K;
-        return true;
-    case static_cast<uint32_t>(TensorType::Q6_K):
-        out = TensorType::Q6_K;
-        return true;
-    default:
-        return false;
-    }
-}
-
 bool require_u32(const GgufFile& gguf, const std::string& key, uint32_t& out, std::string& err) {
     const GgufValue* v = gguf.get_kv(key);
     if (!v) {
@@ -79,8 +51,8 @@ bool optional_f32(const GgufFile& gguf, const std::string& key, float default_va
 
 bool bind_tensor_info(const platform::MappedFile& file, const GgufFile& gguf,
                       const GgufTensorInfo* info, Tensor& out, std::string& err) {
-    TensorType type = TensorType::F32;
-    if (!is_supported_type(info->type, type)) {
+    const TypeInfo* known = type_info(info->type);
+    if (known == nullptr) {
         err = "unsupported tensor type (" + std::string(ggml_type_name(info->type)) +
               ") for tensor: " + info->name;
         return false;
@@ -97,6 +69,7 @@ bool bind_tensor_info(const platform::MappedFile& file, const GgufFile& gguf,
         }
     }
 
+    const TensorType type = known->type;
     const uint64_t cols = info->dims[0];
     const uint64_t rows = (info->dims.size() >= 2) ? info->dims[1] : 1;
     if (cols == 0 || rows == 0) {

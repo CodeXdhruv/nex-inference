@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
@@ -86,7 +87,9 @@ static void test_prefix_cache() {
 }
 
 static void test_prefix_cache_disk() {
-    const char* cache_path = "/tmp/nex_prefix_cache_test.bin";
+    const char* tmp = std::getenv("TMPDIR");
+    const std::string path = std::string(tmp != nullptr ? tmp : "/tmp") + "/nex_prefix_cache_test.bin";
+    const char* cache_path = path.c_str();
     const uint32_t n_layers = 2;
     const uint32_t max_ctx = 8;
     const uint32_t n_kv_heads = 2;

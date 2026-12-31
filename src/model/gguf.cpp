@@ -253,12 +253,6 @@ bool read_value(Reader& r, GgufType type, GgufValue& out, std::string& err) {
     return false;
 }
 
-bool is_supported_tensor_type(uint32_t t) {
-    return t == static_cast<uint32_t>(TensorType::F32) ||
-           t == static_cast<uint32_t>(TensorType::Q4_0) ||
-           t == static_cast<uint32_t>(TensorType::Q8_0);
-}
-
 } // namespace
 
 bool GgufValue::as_u32(uint32_t& out) const {
@@ -475,7 +469,7 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
             err = "tensor offset exceeds file size: " + t.name;
             return false;
         }
-        if (is_supported_tensor_type(t.type)) {
+        if (const TypeInfo* known = type_info(t.type)) {
             uint64_t cols = t.dims[0];
             uint64_t rows = 1;
             for (size_t d = 1; d < t.dims.size(); ++d) {
@@ -485,7 +479,7 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
                 }
                 rows *= t.dims[d];
             }
-            size_t total_bytes = tensor_total_bytes(static_cast<TensorType>(t.type), cols, rows);
+            size_t total_bytes = tensor_total_bytes(known->type, cols, rows);
             if (total_bytes == 0 || static_cast<uint64_t>(total_bytes) > data_size - t.offset) {
                 err = "tensor data out of bounds: " + t.name;
                 return false;

@@ -225,6 +225,19 @@ int main() {
         check_matmul_q8<eng::Q4KBlock>(avx2, eng::TensorType::Q4_K, 256, [&](auto& b) { b.d = b.dmin = scale; });
         check_matmul_q8<eng::Q6KBlock>(avx2, eng::TensorType::Q6_K, 256, [&](auto& b) { b.d = scale; });
 
+        // F16 weights, with a tail that does not fill a vector
+        {
+            std::vector<uint16_t> f16(2 * 37);
+            std::vector<float> in(37);
+            for (size_t i = 0; i < f16.size(); ++i) f16[i] = eng::f32_to_f16(0.37f * static_cast<float>(i % 11) - 1.5f);
+            for (size_t i = 0; i < in.size(); ++i) in[i] = 0.25f * static_cast<float>(i % 7) - 0.6f;
+            const eng::Tensor w{f16.data(), eng::TensorType::F16, 37, 2};
+            float a[2] = {}, b[2] = {};
+            be->matmul(&w, in.data(), a, 0, 2);
+            avx2->matmul(&w, in.data(), b, 0, 2);
+            CHECK(near(a[0], b[0]) && near(a[1], b[1]));
+        }
+
         // SiLU over a full vector plus a tail, including saturating inputs
         const std::vector<float> gate = {-200.0f, -90.0f, -20.0f, -3.0f, -1.0f, -0.1f, 0.0f,
                                          0.1f, 1.0f, 3.0f, 20.0f, 90.0f, 200.0f};
