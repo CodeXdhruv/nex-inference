@@ -128,3 +128,8 @@ add_executable(test_model tests/test_model.cpp)
 target_link_libraries(test_model PRIVATE eng)
 target_include_directories(test_model PRIVATE src)
 add_test(NAME test_model COMMAND test_model)
+
+add_executable(test_session tests/test_session.cpp)
+target_link_libraries(test_session PRIVATE eng)
+target_include_directories(test_session PRIVATE src)
+add_test(NAME test_session COMMAND test_session)

@@ -37,15 +37,17 @@ typedef struct eng_params {
     uint32_t struct_size;
     uint32_t n_ctx;
     uint32_t n_threads;
-    uint32_t max_tokens;
+    uint32_t max_tokens; /* 0 = until the context is full */
     float temperature;
     int32_t top_k;
     float top_p;
-    uint64_t seed;
-    uint32_t draft_max; /* tokens guessed ahead at most; 0 = off, ENG_DRAFT_AUTO = when it pays off */
+    uint64_t seed;      /* every eng_generate starts from it: the same call gives the same text */
+    uint32_t draft_max; /* tokens guessed ahead at most; 0 = off, ENG_DRAFT_AUTO = when it pays off.
+                           The text is the same in any case */
     uint32_t use_gpu;   /* 0 = CPU (NEON/AVX2/scalar), 1 = GPU if built with Metal */
     uint32_t kv_type;   /* 0 = F16, 1 = Q8 */
-    uint32_t json_mode; /* 0 = off, 1 = enforce valid JSON output */
+    uint32_t json_mode; /* 0 = off, 1 = the answer is one valid JSON value, also when it is cut short by
+                           max_tokens or the context; stop strings are ignored */
 
     /* Added later. A caller with a smaller struct_size gets the defaults. */
     float min_p;              /* 0 = off */
@@ -53,6 +55,9 @@ typedef struct eng_params {
     uint32_t repeat_last_n;   /* how many tokens the penalty looks back */
     uint32_t n_stop;
     const char *const *stop;  /* n_stop strings that end the answer and are not part of it; copied */
+    uint32_t cache_mb;        /* memory for the states of earlier conversations; the current one is free */
+    const char *cache_file;   /* keeps these states between runs: read by eng_session_new, written by
+                                 eng_session_free; NULL = off; copied */
 } eng_params;
 
 typedef struct eng_stats {
@@ -92,13 +97,17 @@ eng_status eng_chat_format(const eng_model *m, const eng_message *messages, size
 void       eng_string_free(char *s);
 
 eng_status eng_session_new(eng_model *m, const eng_params *p, eng_session **out);
+/* A prompt that starts like an earlier one is continued from there. ENG_OK also if the context got full, see
+   eng_session_stats; ENG_CONTEXT_FULL if the prompt alone is too long. */
 eng_status eng_generate(eng_session *s, const char *prompt,
                         eng_token_cb cb, void *user);
-/* Changes everything except n_ctx, n_threads, use_gpu and kv_type, which must stay the same. The cached
-   prompt is kept. */
+/* Changes everything except n_ctx, n_threads, use_gpu and kv_type, which must stay the same, and cache_file,
+   which is ignored. The cached prompts are kept. */
 eng_status eng_session_set_params(eng_session *s, const eng_params *p);
 /* About the last eng_generate. */
 eng_status eng_session_stats(const eng_session *s, eng_stats *out);
+/* Ends the running eng_generate soon, or the next one at once if none is running. It returns ENG_CANCELLED.
+   May be called from any thread. */
 void       eng_cancel(eng_session *s);
 void       eng_session_free(eng_session *s);
 void       eng_model_free(eng_model *m);

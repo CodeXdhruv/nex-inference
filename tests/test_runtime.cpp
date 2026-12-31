@@ -266,27 +266,88 @@ static void test_mixed_state() {
     CHECK(!state.restore(snapshot, 4, 4));
 }
 
-static void test_ngram_drafter() {
-    const std::vector<uint32_t> history = {1, 2, 3, 4, 5, 1, 2, 3};
+static void test_drafter_guesses() {
+    eng::Drafter d;
     std::vector<uint32_t> out;
-
-    eng::NgramDrafter disabled(0, 3);
-    CHECK(!disabled.enabled());
-    disabled.propose(history, out);
+    const auto text = [&](const std::vector<uint32_t>& tokens) {
+        d.restart(16);
+        for (uint32_t t : tokens) d.add(t, false);
+    };
+    using Tokens = std::vector<uint32_t>;
+    d.restart(0);
+    d.guess(8, false, out);
     CHECK(out.empty());
+    text({1, 2, 3, 4, 5, 6});
+    d.guess(8, false, out);
+    CHECK(out.empty());
+    text({1, 2, 3, 4, 5, 1, 2, 3});
+    d.guess(3, false, out);
+    CHECK((out == Tokens{4, 5, 1}));
+    d.guess(0, false, out);
+    CHECK(out.empty());
+    d.guess(3, true, out); // nothing is known about costs yet
+    CHECK(out.empty());
+    text({7, 8, 9, 7, 8, 9, 7, 8}); // a loop goes on
+    d.guess(7, false, out);
+    CHECK((out == Tokens{9, 7, 8, 9, 7, 8, 9}));
+    // The longer match wins over the later one.
+    text({1, 2, 3, 50, 9, 2, 3, 60, 1, 2, 3});
+    d.guess(1, false, out);
+    CHECK((out == Tokens{50}));
+    // Of equal ones the later wins.
+    text({8, 2, 3, 50, 9, 2, 3, 60, 1, 2, 3});
+    d.guess(1, false, out);
+    CHECK((out == Tokens{60}));
+}
 
-    eng::NgramDrafter drafter(3, 3);
-    CHECK(drafter.enabled());
-    drafter.propose(history, out);
-    CHECK(out.size() == 2);
-    CHECK(out[0] == 4);
-    CHECK(out[1] == 5);
+// Plays the text through the drafter on a machine where a pass over n tokens takes cost(n). Returns the time per
+// token, with 1 for no drafting at all.
+template <typename Cost>
+static double play(eng::Drafter& d, const std::vector<uint32_t>& text, Cost cost) {
+    std::vector<uint32_t> guess;
+    double time = 0.0;
+    d.restart(text.size());
+    d.add(text[0], false);
+    d.record_prefill(100, 1e-3 * cost(100));
+    for (size_t i = 1; i < text.size();) {
+        d.guess(eng::Drafter::kMaxDraft, true, guess);
+        const double seconds = 1e-3 * cost(guess.size() + 1);
+        size_t gained = 0;
+        do {
+            d.add(text[i++], true);
+        } while (++gained <= guess.size() && i < text.size() && guess[gained - 1] == text[i - 1]);
+        d.record_pass(guess.size() + 1, seconds, gained);
+        time += seconds * 1e3;
+    }
+    return time / static_cast<double>(text.size() - 1);
+}
 
-    drafter.record_result(16, 2);
-    CHECK(!drafter.enabled());
+static void test_drafter_saves_time() {
+    std::mt19937 rng(3);
+    const auto any = [&](uint32_t n) { return static_cast<uint32_t>(rng() % n); };
+    // Words in random order repeat short sequences by chance, and phrases go on differently every time: both are
+    // traps. The last text repeats a long one with small changes.
+    std::vector<uint32_t> random, phrases, repeated;
+    while (random.size() < 4000) random.push_back(any(12) * any(12));
+    while (phrases.size() < 4000) {
+        for (uint32_t i = 0, phrase = 1000 + 10 * any(5); i < 8; ++i) phrases.push_back(phrase + i);
+        for (uint32_t i = 0; i < 4; ++i) phrases.push_back(any(1000));
+    }
+    for (uint32_t i = 0; i < 4000; ++i) repeated.push_back(i % 400 < 5 ? any(1000) : i % 400);
 
-    drafter.reset(3);
-    CHECK(drafter.enabled());
+    constexpr double kMost = 1.013; // 1 %, and what may be lost at once
+    for (double extra : {0.1, 0.3, 0.6, 0.9, 1.0}) {
+        const auto cost = [&](size_t n) { return 1.0 + extra * static_cast<double>(n - 1); };
+        eng::Drafter d;
+        CHECK(play(d, random, cost) < kMost);
+        CHECK(play(d, phrases, cost) < kMost);
+        CHECK(play(d, repeated, cost) < (extra < 0.9 ? 0.3 + extra : kMost));
+        CHECK(play(d, random, cost) < kMost); // also after a text where guessing paid off
+        CHECK(play(d, phrases, cost) < kMost);
+    }
+    // Kernels that take four tokens at once: some sizes cost less than others, which has to be found out.
+    eng::Drafter d;
+    CHECK(play(d, repeated, [](size_t n) { return static_cast<double>((n + 3) / 4 + (n > 1 ? 1 : 0)); }) < 0.5);
 }
 
 static void test_sampler() {
@@ -557,10 +618,11 @@ int main() {
     test_sliding_window();
     test_mixed_state();
     test_kv_q8();
+    test_sampler();
     test_json_grammar();
     test_json_filter();
-    test_ngram_drafter();
-    test_sampler();
+    test_drafter_guesses();
+    test_drafter_saves_time();
     test_thread_pool();
     test_parallel_steps();
     test_c_api();

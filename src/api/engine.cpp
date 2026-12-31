@@ -72,6 +72,8 @@ eng_params eng_default_params(void) {
     p.repeat_last_n = 64;
     p.n_stop = 0;
     p.stop = nullptr;
+    p.cache_mb = 128;
+    p.cache_file = nullptr;
     return p;
 }
 
@@ -153,7 +155,7 @@ eng_status eng_session_new(eng_model* m, const eng_params* p, eng_session** out)
         std::string err;
         if (!s->impl.init(&m->impl, params, err)) {
             set_error(err);
-            return ENG_BAD_MODEL;
+            return ENG_BAD_ARG;
         }
         *out = s.release();
         return ENG_OK;
@@ -197,14 +199,23 @@ eng_status eng_generate(eng_session* s, const char* prompt,
 }
 
 eng_status eng_session_set_params(eng_session* s, const eng_params* p) {
-    clear_error();
-    eng_params params = eng_default_params();
-    if (s == nullptr || p == nullptr || !read_params(*p, params)) {
-        set_error("session and params must be valid");
-        return ENG_BAD_ARG;
+    try {
+        clear_error();
+        eng_params params = eng_default_params();
+        if (s == nullptr || p == nullptr || !read_params(*p, params)) {
+            set_error("session and params must be valid");
+            return ENG_BAD_ARG;
+        }
+        std::string err;
+        if (!s->impl.set_params(params, err)) {
+            set_error(err);
+            return ENG_BAD_ARG;
+        }
+        return ENG_OK;
+    } catch (const std::exception&) {
+        set_error("out of memory");
+        return ENG_NO_MEMORY;
     }
-    set_error("changing the parameters of a session is not implemented");
-    return ENG_UNSUPPORTED;
 }
 
 eng_status eng_session_stats(const eng_session* s, eng_stats* out) {
@@ -213,17 +224,24 @@ eng_status eng_session_stats(const eng_session* s, eng_stats* out) {
         set_error("session and stats must be valid");
         return ENG_BAD_ARG;
     }
-    set_error("statistics are not implemented");
-    return ENG_UNSUPPORTED;
+    *out = s->impl.stats();
+    out->struct_size = sizeof(eng_stats);
+    return ENG_OK;
 }
 
 void eng_cancel(eng_session* s) {
     if (s != nullptr) {
-        s->impl.cancelled.store(true, std::memory_order_relaxed);
+        s->impl.cancel();
     }
 }
 
 void eng_session_free(eng_session* s) {
+    if (s != nullptr) {
+        try {
+            s->impl.save_cache();
+        } catch (const std::exception&) { // no memory for it; the old file is still there
+        }
+    }
     delete s;
 }
 
