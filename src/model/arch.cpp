@@ -104,6 +104,8 @@ constexpr Arch kArchs[] = {
     Arch{"maincoder", W::Pre, R::Pairs, A::Silu}.qk(QkNorm::HeadPost),
     Arch{"mellum", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(4, 0, WindowRope::Plain).experts(G::Softmax, S::None, true),
+    Arch{"mimo2", W::Pre, R::Halves, A::Silu}
+        .window(1, Arch::kFromFile, WindowRope::Base10k).with(&Arch::untied).experts(G::Sigmoid, S::None, true),
     Arch{"minicpm", W::Pre, R::Pairs, A::Silu}
         .with(&Arch::embed, {M::Key, 12.0f, M::Nothing}).with(&Arch::residual, {M::Key, 1.4f, M::SqrtLayers})
         .with(&Arch::logits, {M::Key, 256.0f, M::Embd}).with(&Arch::logits_divide),

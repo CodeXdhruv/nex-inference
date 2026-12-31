@@ -147,6 +147,22 @@ tiny::File llama4() {
     return f;
 }
 
+// Values of another size than keys, and window, sinks and experts besides.
+tiny::File wide_values() {
+    constexpr uint32_t kValue = 40;
+    tiny::File f = moe_model("mimo2");
+    f.u32("mimo2.attention.value_length", kValue);
+    f.f32("mimo2.attention.value_scale", 0.6f);
+    f.u32("mimo2.attention.sliding_window", 5);
+    f.i32s("mimo2.attention.sliding_window_pattern", {1, 0, 1});
+    for (uint32_t i = 0; i < 3; ++i) {
+        f.random(blk(i, "attn_v.weight"), {kEmbd, tiny::kKvHeads * kValue}, 0.12f);
+        f.random(blk(i, "attn_output.weight"), {tiny::kHeads * kValue, kEmbd}, 0.1f);
+        f.random(blk(i, "attn_sinks.weight"), {tiny::kHeads}, 1.0f);
+    }
+    return f;
+}
+
 std::vector<uint32_t> some_tokens(size_t n) {
     std::vector<uint32_t> ids;
     for (size_t i = 0; i < n; ++i) ids.push_back(static_cast<uint32_t>(i * i * 7 + i * 3) % tiny::kVocab);
@@ -199,7 +215,7 @@ void test_same_bits() {
     quantize_all(q8_gemma);
     tiny::File q8_llama4 = llama4();
     quantize_all(q8_llama4);
-    for (const tiny::File& f : {moe_model(), gated_shared_expert(), biased_experts(), gemma4(), llama4(), q8, q8_gemma, q8_llama4}) {
+    for (const tiny::File& f : {moe_model(), gated_shared_expert(), biased_experts(), gemma4(), llama4(), wide_values(), q8, q8_gemma, q8_llama4}) {
         Model m;
         load(m, f);
         for (KvType kv : {KvType::F16, KvType::Q8}) {
@@ -225,7 +241,7 @@ void test_same_bits() {
 // Layers that share a state must not disturb it when the sequence is cut or restored.
 void test_rollback() {
     const std::vector<uint32_t> ids = some_tokens(40);
-    for (const tiny::File& f : {gemma4(), biased_experts(), llama4()}) {
+    for (const tiny::File& f : {gemma4(), biased_experts(), llama4(), wide_values()}) {
         Model m;
         load(m, f);
         Executor exec;
@@ -459,6 +475,10 @@ void test_bad_files() {
             f.random(blk(i, "attn_k_norm.weight"), {tiny::kKvHeads * tiny::kHeadDim}, 1.0f);
         }
     });
+
+    refused(wide_values(), "attn_v.weight", number("mimo2.attention.value_length", 24));
+    refused(wide_values(), "value_length", number("mimo2.attention.value_length", 0));
+    refused(wide_values(), "value_length", number("mimo2.attention.value_length", 0xFFFFFFFFu));
 
     const tiny::File g4 = gemma4();
     refused(g4, "shared_kv_layers", number("gemma4.attention.shared_kv_layers", 4));

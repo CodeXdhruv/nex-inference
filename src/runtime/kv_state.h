@@ -26,9 +26,9 @@ enum class WindowKind : uint8_t {
 // window in one piece. It can always go back by at least `batch` tokens.
 class KvState final : public LayerState {
 public:
-    // window 0: every earlier token stays visible. batch: most tokens evaluated at once.
+    // window 0: every earlier token stays visible. batch: most tokens evaluated at once. value_dim 0: as head_dim.
     KvState(uint32_t max_ctx, uint32_t n_heads, uint32_t head_dim, KvType type, uint32_t window = 0, uint32_t batch = 1,
-            WindowKind kind = WindowKind::Sliding);
+            WindowKind kind = WindowKind::Sliding, uint32_t value_dim = 0);
 
     // First position that a token at `pos` can see.
     uint32_t first_visible(uint32_t pos) const {
@@ -38,7 +38,7 @@ public:
         return kind_ == WindowKind::Chunks ? pos / window_ * window_ : pos + 1 - window_;
     }
 
-    // k and v are [n_heads][head_dim].
+    // k is [n_heads][head_dim], v is [n_heads][value_dim].
     void store(uint32_t pos, const float* k, const float* v);
     void load(uint32_t pos, float* k, float* v) const;
 
@@ -48,8 +48,8 @@ public:
     void mix(const BackendOps& ops, uint32_t head, uint32_t first, int n, const float* weights, float* out) const;
 
     KvType type() const { return type_; }
-    const uint8_t* k_row(uint32_t head, uint32_t pos) const { return k_.get() + offset(head, pos); }
-    const uint8_t* v_row(uint32_t head, uint32_t pos) const { return v_.get() + offset(head, pos); }
+    const uint8_t* k_row(uint32_t head, uint32_t pos) const { return k_.row(at(head, pos)); }
+    const uint8_t* v_row(uint32_t head, uint32_t pos) const { return v_.row(at(head, pos)); }
 
     void reset() override { base_ = 0; }
     void prepare(uint32_t pos, uint32_t n) override;
@@ -63,25 +63,29 @@ private:
     struct Free {
         void operator()(uint8_t* p) const { std::free(p); }
     };
-    using Buffer = std::unique_ptr<uint8_t, Free>;
+    // Keys or values: one row per head and token.
+    struct Table {
+        uint32_t dim;
+        size_t row_bytes;
+        std::unique_ptr<uint8_t, Free> data;
 
-    size_t offset(uint32_t head, uint32_t pos) const {
-        return (static_cast<size_t>(head) * capacity_ + (pos - base_)) * row_bytes_;
-    }
-    void write_row(const float* x, uint8_t* out) const;
-    void read_row(const uint8_t* in, float* x) const;
+        uint8_t* row(size_t i) const { return data.get() + i * row_bytes; }
+    };
+
+    size_t at(uint32_t head, uint32_t pos) const { return static_cast<size_t>(head) * capacity_ + (pos - base_); }
+    Table make_table(uint32_t dim) const;
+    void write_row(const Table& t, const float* x, uint8_t* out) const;
+    void read_row(const Table& t, const uint8_t* in, float* x) const;
 
     KvType type_;
     uint32_t n_heads_;
-    uint32_t head_dim_;
     uint32_t window_;
     WindowKind kind_;
     uint32_t batch_;
     uint32_t capacity_;  // rows per head
     uint32_t base_ = 0;  // position of the first row held
-    size_t row_bytes_;   // one head of one token
-    Buffer k_;
-    Buffer v_;
+    Table k_;
+    Table v_;
 };
 
 } // namespace eng

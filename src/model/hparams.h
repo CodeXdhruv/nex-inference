@@ -32,7 +32,8 @@ struct Hparams {
 
     uint32_t window = 0;
     // Index 0: layers with full attention, 1: sliding layers.
-    uint32_t head_dim[2] = {};
+    uint32_t head_dim[2] = {};  // of queries and keys
+    uint32_t value_dim[2] = {}; // usually the same
     RopeSpec rope[2];
 
     float score_scale = 0.0f; // 0: 1 / sqrt(head_dim)

@@ -218,12 +218,13 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
     const uint32_t per_head = hp.n_embd / hp.n_heads[0];
     hp.head_dim[0] = f.u32("attention.key_length", per_head);
     hp.head_dim[1] = f.u32("attention.key_length_swa", hp.head_dim[0]);
-    if (f.u32("attention.value_length", hp.head_dim[0]) != hp.head_dim[0]) {
-        f.fail("attention.key_length and value_length differ");
-    }
-    if (hp.head_dim[0] == 0 || hp.head_dim[0] > kMaxHeadDim || hp.head_dim[1] == 0 || hp.head_dim[1] > kMaxHeadDim) {
-        f.fail("invalid attention.key_length");
-        return hp;
+    hp.value_dim[0] = f.u32("attention.value_length", hp.head_dim[0]);
+    hp.value_dim[1] = f.u32("attention.value_length_swa", hp.value_dim[0] == hp.head_dim[0] ? hp.head_dim[1] : hp.value_dim[0]);
+    for (uint32_t dim : {hp.head_dim[0], hp.head_dim[1], hp.value_dim[0], hp.value_dim[1]}) {
+        if (dim == 0 || dim > kMaxHeadDim) {
+            f.fail("invalid attention.key_length or value_length");
+            return hp;
+        }
     }
     read_window(f, arch, hp);
     read_rope(f, arch, hp);
