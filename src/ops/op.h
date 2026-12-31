@@ -58,6 +58,7 @@ struct Limits {
     uint32_t batch = 1;
     uint32_t ctx = 0;
     KvType kv = KvType::F16;
+    const BackendOps* ops = nullptr;
 };
 
 // Combines tokens: attention, convolution, recurrence.

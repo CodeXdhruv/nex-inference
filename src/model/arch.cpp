@@ -34,6 +34,8 @@ constexpr Arch kArchs[] = {
     Arch{"lfm3", W::Sandwich, R::Halves, A::Silu}
         .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).with(&Arch::gated).with(&Arch::may_lack_post_norms)
         .window(1, Arch::kFromFile, WindowRope::Base10k).with(&Arch::freqs_full_only),
+    Arch{"qwen35", W::PreAlias, R::HalvesSections, A::Silu}
+        .mixer(OtherMixer::GatedDelta).qk(QkNorm::Head).with(&Arch::gate_in_q),
 
     // Checked on random weights only, against llama.cpp's logits.
     Arch{"arcee", W::Pre, R::Pairs, A::Relu2}.with(&Arch::plain_mlp),

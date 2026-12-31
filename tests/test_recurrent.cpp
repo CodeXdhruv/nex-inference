@@ -65,6 +65,43 @@ tiny::File lfm3() {
     return f;
 }
 
+// Three gated delta nets and attention with gates, twice. Four value heads share two key heads.
+tiny::File qwen35() {
+    constexpr uint64_t dim = 32;
+    constexpr uint64_t keys = 2 * dim;
+    constexpr uint64_t values = 4 * dim;
+    tiny::File f = tiny::transformer("qwen35", 5);
+    f.i32s("qwen35.rope.dimension_sections", {3, 2, 1, 0});
+    f.u32("qwen35.rope.dimension_count", 12);
+    f.u32("qwen35.ssm.conv_kernel", 4);
+    f.u32("qwen35.ssm.state_size", dim);
+    f.u32("qwen35.ssm.group_count", 2);
+    f.u32("qwen35.ssm.time_step_rank", 4);
+    f.u32("qwen35.ssm.inner_size", values);
+    for (int i = 0; i < 5; ++i) {
+        const std::string b = "blk." + std::to_string(i) + ".";
+        f.tensors.erase(b + "ffn_norm.weight");
+        f.random(b + "post_attention_norm.weight", {kEmbd}, 0.2f, 1.0f);
+        if (i != 3) {
+            erase_attention(f, b);
+            f.random(b + "attn_qkv.weight", {kEmbd, 2 * keys + values}, 0.2f);
+            f.random(b + "attn_gate.weight", {kEmbd, values}, 0.2f);
+            f.random(b + "ssm_conv1d.weight", {4, 2 * keys + values}, 0.7f);
+            f.random(b + "ssm_alpha.weight", {kEmbd, 4}, 0.12f);
+            f.random(b + "ssm_beta.weight", {kEmbd, 4}, 0.12f);
+            f.random(b + "ssm_dt.bias", {4}, 0.5f);
+            f.random(b + "ssm_a", {4}, 0.05f, -0.2f);
+            f.random(b + "ssm_norm.weight", {dim}, 0.2f, 1.0f);
+            f.random(b + "ssm_out.weight", {values, kEmbd}, 0.09f);
+        } else {
+            f.random(b + "attn_q.weight", {kEmbd, 2 * tiny::kHeads * tiny::kHeadDim}, 0.2f);
+            f.random(b + "attn_q_norm.weight", {tiny::kHeadDim}, 0.2f, 1.0f);
+            f.random(b + "attn_k_norm.weight", {tiny::kHeadDim}, 0.2f, 1.0f);
+        }
+    }
+    return f;
+}
+
 tiny::File quantized(tiny::File f) {
     for (const char* part : {"ffn_", "attn_q.", "attn_k.", "attn_v.", "attn_qkv.", "attn_gate.", "_proj.", "ssm_out.", "ssm_alpha.", "ssm_beta."}) {
         for (auto& [name, t] : f.tensors) {
@@ -81,7 +118,8 @@ struct Kind {
 };
 
 std::vector<Kind> kinds() {
-    return {{"lfm3", lfm3(), true}, {"lfm3 q8", quantized(lfm3()), true}};
+    return {{"lfm3", lfm3(), true}, {"lfm3 q8", quantized(lfm3()), true},
+            {"qwen35", qwen35(), false}, {"qwen35 q8", quantized(qwen35()), false}};
 }
 
 std::vector<uint32_t> some_tokens(size_t n) {
@@ -356,9 +394,130 @@ void test_bad_lfm() {
     });
 }
 
+void test_bad_qwen() {
+    const auto number = [](const char* key, uint32_t v) {
+        return [=](tiny::File& f) { f.u32(key, v); };
+    };
+    for (const char* key : {"qwen35.ssm.conv_kernel", "qwen35.ssm.state_size", "qwen35.ssm.group_count", "qwen35.ssm.time_step_rank",
+                            "qwen35.ssm.inner_size"}) {
+        refused(qwen35(), key, [&](tiny::File& f) { f.meta.erase(key); });
+        refused(qwen35(), "ssm", number(key, 0));
+        refused(qwen35(), "ssm", number(key, 0xFFFFFFFFu));
+        refused(qwen35(), "ssm", number(key, 0x80000000u));
+    }
+    refused(qwen35(), "ssm", number("qwen35.ssm.state_size", 24));
+    refused(qwen35(), "ssm", number("qwen35.ssm.group_count", 3));
+    refused(qwen35(), "blk.0.attn_qkv", number("qwen35.ssm.group_count", 4));
+    refused(qwen35(), "ssm_conv1d", number("qwen35.ssm.conv_kernel", 5));
+    refused(qwen35(), "sections", [](tiny::File& f) { f.meta.erase("qwen35.rope.dimension_sections"); });
+    refused(qwen35(), "blk.3.attn_q.weight has shape [64, 96], expected [64, 192]", [](tiny::File& f) {
+        f.random("blk.3.attn_q.weight", {kEmbd, tiny::kHeads * tiny::kHeadDim}, 1.0f);
+    });
+    refused(qwen35(), "blk.3.", [](tiny::File& f) { f.i32s("qwen35.attention.recurrent_layers", {1, 1, 1, 1, 1}); });
+    refused(qwen35(), "for every layer", [](tiny::File& f) { f.i32s("qwen35.attention.recurrent_layers", {1, 1, 1, 0}); });
+}
+
+// The kernels against the definition of the recurrence in double precision, and rows whose updates come late.
+void test_kernels(const BackendOps& ops) {
+    if (ops.delta_rows == nullptr || ops.conv_columns == nullptr || ops.supported() == 0) {
+        return;
+    }
+    std::mt19937 rng(5);
+    std::normal_distribution<float> normal;
+    const auto random = [&](size_t n, float spread) {
+        std::vector<float> x(n);
+        for (float& v : x) v = spread * normal(rng);
+        return x;
+    };
+    const auto near = [](const std::vector<float>& a, const std::vector<double>& b) {
+        double diff = 0.0;
+        double size = 0.0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            diff += (a[i] - b[i]) * (a[i] - b[i]);
+            size += b[i] * b[i];
+        }
+        return std::sqrt(diff / size) < 1e-6;
+    };
+    for (size_t dim : {32u, 128u}) {
+        constexpr size_t n = 50;
+        const std::vector<float> k = random(n * dim, 1.0f / std::sqrt(static_cast<float>(dim)));
+        const std::vector<float> q = random(n * dim, 1.0f / std::sqrt(static_cast<float>(dim)));
+        const std::vector<float> v = random(n * dim, 1.0f);
+        std::vector<float> a = random(n, 0.1f);
+        std::vector<float> b = random(n, 0.2f);
+        for (float& x : a) x = std::exp(-std::fabs(x));
+        for (float& x : b) x = std::fabs(x);
+        const std::vector<float> start = random(dim * dim, 0.1f);
+
+        std::vector<double> m(start.begin(), start.end());
+        std::vector<double> out(n * dim);
+        for (size_t t = 0; t < n; ++t) {
+            for (size_t j = 0; j < dim; ++j) {
+                double* row = &m[j * dim];
+                double sum = 0.0;
+                for (size_t i = 0; i < dim; ++i) sum += (row[i] *= a[t]) * k[t * dim + i];
+                const double d = (v[t * dim + j] - sum) * b[t];
+                for (size_t i = 0; i < dim; ++i) out[t * dim + j] += (row[i] += d * k[t * dim + i]) * q[t * dim + i];
+                out[t * dim + j] /= std::sqrt(static_cast<double>(dim));
+            }
+        }
+
+        std::vector<float> d(n * dim);
+        std::vector<float> scratch(4 * dim + n);
+        std::vector<float> want_m;
+        std::vector<float> want_y;
+        for (size_t step : {n, size_t{1}, size_t{7}}) { // tokens per call
+            std::vector<float> state = start;
+            std::vector<float> y(n * dim);
+            size_t old = 0;
+            for (size_t t = 0; t < n + step; t += step) { // the last call only catches up
+                const size_t from = std::min(t, n);
+                DeltaArgs g;
+                g.dim = static_cast<int>(dim);
+                g.m = state.data();
+                g.n_old = static_cast<int>(from - old);
+                g.old_k = &k[old * dim];
+                g.old_d = &d[old * dim];
+                g.old_a = &a[old];
+                g.n = static_cast<int>(std::min(step, n - from));
+                if (g.n != 0) {
+                    g.k = &k[t * dim], g.q = &q[t * dim], g.v = &v[t * dim], g.a = &a[t], g.b = &b[t];
+                    g.d = &d[t * dim], g.out = &y[t * dim];
+                }
+                g.scratch = scratch.data();
+                ops.delta_rows(&g, 32, g.dim);
+                ops.delta_rows(&g, 0, 32);
+                old = from;
+                if (from == n) break;
+            }
+            if (want_m.empty()) want_m = state, want_y = y;
+            CHECK(state == want_m && y == want_y);
+            CHECK(near(state, m) && near(y, out));
+        }
+    }
+
+    constexpr int width = 45;
+    constexpr size_t stride = 50;
+    const std::vector<float> in = random(20 * stride, 1.0f);
+    const std::vector<float> taps = random(7 * stride, 1.0f);
+    std::vector<float> got(14 * width);
+    std::vector<double> want(14 * width);
+    for (size_t t = 0; t < 14; ++t) {
+        for (size_t i = 0; i < width; ++i) {
+            for (size_t j = 0; j < 7; ++j) want[t * width + i] += static_cast<double>(taps[j * stride + i]) * in[(t + j) * stride + i];
+        }
+    }
+    ops.conv_columns(in.data(), taps.data(), stride, 7, 14, width, got.data(), width);
+    CHECK(near(got, want));
+}
+
 } // namespace
 
 int main() {
+    test_kernels(*scalar_backend());
+    if (avx2_backend() != nullptr) {
+        test_kernels(*avx2_backend());
+    }
     for (const Kind& kind : kinds()) {
         std::printf("%s\n", kind.name);
         test_same_bits(kind);
@@ -370,6 +529,7 @@ int main() {
         test_missing_tensors(kind);
     }
     test_bad_lfm();
+    test_bad_qwen();
     std::puts("test_recurrent: PASS");
     return 0;
 }

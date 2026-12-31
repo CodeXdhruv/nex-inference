@@ -88,6 +88,33 @@ struct AttnArgs {
     float scale = 0.0f;
 };
 
+// One head of a gated delta net: a memory m of [dim][dim] with a row per value and a column per key, and a run
+// of tokens. Each token replaces row j by a * row + d[j] * k, where d[j] = b * (v[j] - a * dot(row, k)), and then
+// reads out[j] = dot(row, q) / sqrt(dim). k, q, v, d and out are [tokens][dim]; a and b are [tokens].
+//
+// m may lag behind: the kernel brings it up to date with n_old tokens whose d is known, runs n new ones on a
+// copy of each row and leaves their updates to the next call.
+struct DeltaArgs {
+    int dim = 0; // multiple of 32
+    float* m = nullptr;
+
+    int n_old = 0;
+    const float* old_k = nullptr;
+    const float* old_d = nullptr;
+    const float* old_a = nullptr;
+
+    int n = 0;
+    const float* k = nullptr;
+    const float* q = nullptr;
+    const float* v = nullptr;
+    const float* a = nullptr;
+    const float* b = nullptr;
+    float* d = nullptr;
+    float* out = nullptr;
+
+    float* scratch = nullptr; // [4 * dim + n]
+};
+
 struct BackendOps {
     const char* name;
     int  (*supported)();
@@ -120,6 +147,8 @@ struct BackendOps {
     // out[t * out_stride + i] = sum over j < n_taps of taps[j * in_stride + i] * in[(t + j) * in_stride + i].
     void (*conv_columns)(const float* in, const float* taps, size_t in_stride, int n_taps, int n, int width,
                          float* out, size_t out_stride) = nullptr;
+    // Rows [row0, row1), multiples of 32, of a DeltaArgs.
+    void (*delta_rows)(const DeltaArgs* a, int row0, int row1) = nullptr;
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.

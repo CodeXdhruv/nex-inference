@@ -32,7 +32,7 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
     ctx_.packed = &ops == model.backend;
     ctx_.residual_scale = hp.residual_scale;
 
-    const Limits limits{params_.n_batch, params_.n_ctx, params_.kv};
+    const Limits limits{params_.n_batch, params_.n_ctx, params_.kv, &ops};
     std::vector<std::unique_ptr<LayerState>> states;
     for (const Layer& l : model.layers) {
         states.push_back(l.mixer->make_state(limits));
