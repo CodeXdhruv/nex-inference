@@ -37,6 +37,7 @@ if(NOT MSVC)
         src/model/layer.cpp
         src/model/loader.cpp
         src/model/model.cpp
+        src/app/http.cpp
         src/app/models.cpp
         src/app/options.cpp
         src/app/reply.cpp
@@ -97,6 +98,7 @@ endif()
 
 # What nex and nex_server share.
 add_library(nex_app STATIC
+    src/app/http.cpp
     src/app/models.cpp
     src/app/options.cpp
     src/app/reply.cpp
@@ -169,3 +171,7 @@ add_test(NAME test_chat_template COMMAND test_chat_template)
 add_executable(test_app tests/test_app.cpp)
 target_link_libraries(test_app PRIVATE nex_app)
 add_test(NAME test_app COMMAND test_app)
+
+add_executable(test_http tests/test_http.cpp)
+target_link_libraries(test_http PRIVATE nex_app)
+add_test(NAME test_http COMMAND test_http)
