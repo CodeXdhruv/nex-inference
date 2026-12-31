@@ -20,10 +20,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+    set(avx2_sources src/backend/avx2/avx2.cpp src/backend/avx2/packed_k.cpp src/backend/avx2/packed_plain.cpp)
     if(MSVC)
-        set_source_files_properties(src/backend/avx2/avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+        set_source_files_properties(${avx2_sources} PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     else()
-        set_source_files_properties(src/backend/avx2/avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+        set_source_files_properties(${avx2_sources} PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
     endif()
 endif()
 
@@ -45,6 +46,8 @@ add_library(eng STATIC
     src/backend/scalar/scalar.cpp
     src/backend/neon/neon.cpp
     src/backend/avx2/avx2.cpp
+    src/backend/avx2/packed_k.cpp
+    src/backend/avx2/packed_plain.cpp
     src/ops/attention.cpp
     src/ops/gated_delta.cpp
     src/ops/mlp.cpp

@@ -1,3 +1,4 @@
+#include "backend/avx2/packed.h"
 #include "backend/backend.h"
 
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__AVX2__)
@@ -1015,6 +1016,25 @@ void avx2_silu_mul(const float* gate, const float* up, float* out, int n) {
     scalar_backend()->silu_mul(gate + i, up + i, out + i, n - i);
 }
 
+const PackedKernel* packed_kernel(TensorType type) {
+    const PackedKernel* k = packed_kernel_k(type);
+    return k != nullptr ? k : packed_kernel_plain(type);
+}
+
+size_t avx2_pack_bytes(const Tensor* w) {
+    const PackedKernel* k = packed_kernel(w->type);
+    return k != nullptr ? k->bytes(w) : 0;
+}
+
+void avx2_pack(const Tensor* w, void* dst) {
+    packed_kernel(w->type)->pack(w, dst);
+}
+
+void avx2_matmul_packed(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out,
+                        size_t out_stride, int row0, int row1) {
+    packed_kernel(w->type)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
+}
+
 } // namespace
 
 const BackendOps* avx2_backend() {
@@ -1030,6 +1050,9 @@ const BackendOps* avx2_backend() {
         avx2_matmul_q8,
         avx2_dot_f16,
         avx2_sum_f16,
+        avx2_pack_bytes,
+        avx2_pack,
+        avx2_matmul_packed,
     };
     return &ops;
 }
