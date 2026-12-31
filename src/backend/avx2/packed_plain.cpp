@@ -23,7 +23,7 @@ namespace {
 // the number of tokens or rows handled together, so results do not depend on how the work was cut.
 
 constexpr int kRows = 8;
-constexpr int kPanel = 32;  // rows that share one rearranged copy of the inputs
+constexpr int kPanel = 128; // rows that share one rearranged copy of the inputs; they fit into the L2 cache
 constexpr int kChunk = 256; // input blocks (32 values of one token) rearranged at once, 10 KB
 constexpr int kAhead = 1536; // bytes to prefetch: a single token mostly waits for memory
 
