@@ -32,14 +32,15 @@ inline uint32_t f32_to_bits(float f) {
     return bits;
 }
 
-void dequantize(const Q8Block& b, float* out) {
+// __restrict: `b` is read as bytes, which may alias anything, and compilers would not use vectors at -O2.
+void dequantize(const Q8Block& b, float* __restrict out) {
     const float d = f16_to_f32(b.scale);
     for (int j = 0; j < 32; ++j) {
         out[j] = d * static_cast<float>(b.qs[j]);
     }
 }
 
-void dequantize(const Q4Block& b, float* out) {
+void dequantize(const Q4Block& b, float* __restrict out) {
     const float d = f16_to_f32(b.scale);
     for (int j = 0; j < 16; ++j) {
         out[j] = d * static_cast<float>((b.qs[j] & 0x0F) - 8);
@@ -47,7 +48,7 @@ void dequantize(const Q4Block& b, float* out) {
     }
 }
 
-void dequantize(const Q4_1Block& b, float* out) {
+void dequantize(const Q4_1Block& b, float* __restrict out) {
     const float d = f16_to_f32(b.scale);
     const float m = f16_to_f32(b.min);
     for (int j = 0; j < 16; ++j) {
@@ -56,21 +57,21 @@ void dequantize(const Q4_1Block& b, float* out) {
     }
 }
 
-void dequantize(const Q5_0Block& b, float* out) {
+void dequantize(const Q5_0Block& b, float* __restrict out) {
     const float d = f16_to_f32(b.scale);
     uint32_t qh = 0;
     std::memcpy(&qh, b.qh, sizeof(qh));
-    for (int j = 0; j < 16; ++j) {
-        const int hi0 = static_cast<int>((qh >> j) & 1u) << 4;
-        const int hi1 = static_cast<int>((qh >> (j + 16)) & 1u) << 4;
-        out[j] = d * static_cast<float>(((b.qs[j] & 0x0F) | hi0) - 16);
-        out[j + 16] = d * static_cast<float>(((b.qs[j] >> 4) | hi1) - 16);
+    static constexpr uint32_t kBit[16] = {1u << 0, 1u << 1, 1u << 2,  1u << 3,  1u << 4,  1u << 5,  1u << 6,  1u << 7,
+                                          1u << 8, 1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 13, 1u << 14, 1u << 15};
+    for (int j = 0; j < 16; ++j) { // the high bit takes away 16 if it is not set
+        out[j] = d * static_cast<float>((b.qs[j] & 0x0F) - ((qh & kBit[j]) != 0 ? 0 : 16));
+        out[j + 16] = d * static_cast<float>((b.qs[j] >> 4) - ((qh >> 16 & kBit[j]) != 0 ? 0 : 16));
     }
 }
 
 // Q4_K and Q5_K; `high` gives the bits above the lower four.
 template <typename Block, typename High>
-void dequantize_with_mins(const Block& b, float* out, High high) {
+void dequantize_with_mins(const Block& b, float* __restrict out, High high) {
     const float d = f16_to_f32(b.d);
     const float dmin = f16_to_f32(b.dmin);
     for (int is = 0; is < 8; ++is) {
@@ -87,23 +88,26 @@ void dequantize_with_mins(const Block& b, float* out, High high) {
     }
 }
 
-void dequantize(const Q4KBlock& b, float* out) {
+void dequantize(const Q4KBlock& b, float* __restrict out) {
     dequantize_with_mins(b, out, [](int, int) { return 0; });
 }
 
-void dequantize(const Q5KBlock& b, float* out) {
+void dequantize(const Q5KBlock& b, float* __restrict out) {
     dequantize_with_mins(b, out, [&](int is, int l) { return ((b.qh[l] >> is) & 1) << 4; });
 }
 
-void dequantize(const Q6KBlock& b, float* out) {
+void dequantize(const Q6KBlock& b, float* __restrict out) {
     const float d = f16_to_f32(b.d);
-    for (int i = 0; i < 256; ++i) {
-        const int half = i / 128;       // each half has 64 low bytes and 32 high bytes
-        const int part = (i % 128) / 32; // four groups of 32 share them
-        const int l = i % 32;
-        const int lo = b.ql[half * 64 + (part % 2) * 32 + l] >> ((part / 2) * 4) & 0x0F;
-        const int hi = b.qh[half * 32 + l] >> (part * 2) & 3;
-        out[i] = d * static_cast<float>(b.scales[i / 16]) * static_cast<float>((lo | (hi << 4)) - 32);
+    for (int is = 0; is < 16; ++is) {
+        const int half = is / 8;     // each half has 64 low bytes and 32 high bytes
+        const int part = is % 8 / 2; // four groups of 32 share them
+        const uint8_t* lo = b.ql + half * 64 + part % 2 * 32 + is % 2 * 16;
+        const uint8_t* hi = b.qh + half * 32 + is % 2 * 16;
+        const float scale = d * static_cast<float>(b.scales[is]);
+        for (int l = 0; l < 16; ++l) {
+            const int q = (lo[l] >> (part / 2 * 4) & 0x0F) | (hi[l] >> (part * 2) & 3) << 4;
+            out[is * 16 + l] = scale * static_cast<float>(q - 32);
+        }
     }
 }
 
