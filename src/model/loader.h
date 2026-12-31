@@ -7,8 +7,10 @@
 #include "ops/op.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace eng {
@@ -30,7 +32,9 @@ public:
 
     bool ok() const { return error_.empty(); }
     const std::string& error() const { return error_; }
-    void fail(const std::string& message);
+    // Records the parts, joined, as the error unless there is one already.
+    void fail(std::initializer_list<std::string_view> parts);
+    void fail(std::string_view message) { fail({message}); }
 
     // Metadata of the architecture; keys are given without the "<arch>." prefix.
     bool has_key(const char* key) const { return find(key) != nullptr; }
@@ -43,23 +47,25 @@ public:
     // One value per layer. The file may hold a single number or bool for all, or an array with at least n.
     std::vector<uint32_t> per_layer(const char* key, uint32_t n, uint32_t fallback);
 
+    // Tensors. Names are relative to a layer after enter_layer(i): "attn_q" is then "blk.<i>.attn_q".
     enum Need { Required, Optional };
-    bool has_tensor(const std::string& name) const { return gguf_.get_tensor(name) != nullptr; }
+    void enter_layer(uint32_t i) { scope_ = "blk." + std::to_string(i) + "."; }
+    bool has_tensor(const char* name) const { return gguf_.get_tensor(scope_ + name) != nullptr; }
 
     // The one place where tensors are taken from the file. It must have exactly [cols, rows] values (rows may
     // span several dimensions). A missing optional tensor gives data == nullptr.
-    Tensor tensor(const std::string& name, uint64_t cols, uint64_t rows, Need need = Required);
+    Tensor tensor(const char* name, uint64_t cols, uint64_t rows, Need need = Required);
 
     // name.weight with name.bias if there is one, as a matmul operand. For a tensor that fuses several
     // matrices, first and count select the rows of one of them.
-    Weight weight(const std::string& name, uint64_t cols, uint64_t rows, Need need = Required);
-    Weight weight(const std::string& name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need = Required);
+    Weight weight(const char* name, uint64_t cols, uint64_t rows, Need need = Required);
+    Weight weight(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need = Required);
 
     // `count` floats, or nullptr if the tensor is optional and missing.
-    const float* floats(const std::string& name, uint64_t count, Need need = Required);
+    const float* floats(const char* name, uint64_t count, Need need = Required);
 
     // name.weight and, if present, name.bias of n values.
-    Norm norm(const std::string& name, uint64_t n, Need need = Required);
+    Norm norm(const char* name, uint64_t n, Need need = Required);
     void set_norm(bool layer_norm, float eps);
 
     // Fails if the file has a tensor that nobody asked for: the model would silently compute something else.
@@ -67,14 +73,17 @@ public:
     void check_all_used(uint32_t first_unused, uint32_t n_unused);
 
 private:
-    const GgufValue* find(const std::string& key) const { return gguf_.get_kv(prefix_ + key); }
-    std::string message(const std::string& key, const char* problem) const { return prefix_ + key + problem; }
+    const GgufValue* find(const char* key) const { return gguf_.get_kv(prefix_ + key); }
+    // The tensor called scope + name + suffix.
+    Tensor take(const char* name, const char* suffix, uint64_t cols, uint64_t rows, Need need);
+    const float* take_floats(const char* name, const char* suffix, uint64_t count, Need need);
 
     const GgufFile& gguf_;
     const uint8_t* data_;
     const BackendOps* backend_;
     PackedStore& store_;
-    std::string prefix_;
+    std::string prefix_; // of metadata
+    std::string scope_;  // of tensors
     std::string error_;
     std::vector<bool> used_;
     bool layer_norm_ = false;

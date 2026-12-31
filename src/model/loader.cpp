@@ -29,15 +29,17 @@ Loader::Loader(const GgufFile& gguf, const uint8_t* file, const BackendOps* back
     : gguf_(gguf), data_(file + gguf.data_offset), backend_(backend), store_(store), prefix_(std::move(prefix)),
       used_(gguf.tensors.size(), false) {}
 
-void Loader::fail(const std::string& message) {
+void Loader::fail(std::initializer_list<std::string_view> parts) {
     if (error_.empty()) {
-        error_ = message;
+        for (std::string_view p : parts) {
+            error_ += p;
+        }
     }
 }
 
 uint32_t Loader::u32(const char* key) {
     if (!has_key(key)) {
-        fail("missing metadata key: " + prefix_ + key);
+        fail({"missing metadata key: ", prefix_, key});
     }
     return u32(key, 0);
 }
@@ -46,7 +48,7 @@ uint32_t Loader::u32(const char* key, uint32_t fallback) {
     const GgufValue* v = find(key);
     uint32_t out = fallback;
     if (v != nullptr && !v->as_u32(out)) {
-        fail(message(key, " is not an unsigned integer"));
+        fail({prefix_, key, " is not an unsigned integer"});
         return fallback;
     }
     return out;
@@ -56,7 +58,7 @@ float Loader::f32(const char* key, float fallback) {
     const GgufValue* v = find(key);
     float out = fallback;
     if (v != nullptr && (!v->as_f32(out) || !std::isfinite(out))) {
-        fail(message(key, " is not a finite float"));
+        fail({prefix_, key, " is not a finite float"});
         return fallback;
     }
     return out;
@@ -68,7 +70,7 @@ bool Loader::flag(const char* key, bool fallback) {
         return fallback;
     }
     if (v->type != GgufType::Bool) {
-        fail(message(key, " is not a bool"));
+        fail({prefix_, key, " is not a bool"});
         return fallback;
     }
     return std::get<bool>(v->data);
@@ -78,7 +80,7 @@ std::string Loader::str(const char* key, const char* fallback) {
     const GgufValue* v = find(key);
     std::string out = fallback;
     if (v != nullptr && !v->as_str(out)) {
-        fail(message(key, " is not a string"));
+        fail({prefix_, key, " is not a string"});
     }
     return out;
 }
@@ -95,7 +97,7 @@ std::vector<uint32_t> Loader::per_layer(const char* key, uint32_t n, uint32_t fa
     const GgufArray& a = std::get<GgufArray>(v->data);
     const bool bytes = a.elem_type == GgufType::Bool;
     if ((!bytes && a.elem_type != GgufType::U32 && a.elem_type != GgufType::I32) || a.count < n) {
-        fail(message(key, " must be an array of integers or bools with one value per layer"));
+        fail({prefix_, key, " must be an array of integers or bools with one value per layer"});
         return std::vector<uint32_t>(n, fallback);
     }
     std::vector<uint32_t> out(n);
@@ -105,21 +107,22 @@ std::vector<uint32_t> Loader::per_layer(const char* key, uint32_t n, uint32_t fa
         } else {
             std::memcpy(&out[i], a.raw.data() + 4 * static_cast<size_t>(i), 4);
             if (a.elem_type == GgufType::I32 && out[i] > INT32_MAX) {
-                fail(message(key, " has a negative value"));
+                fail({prefix_, key, " has a negative value"});
             }
         }
     }
     return out;
 }
 
-Tensor Loader::tensor(const std::string& name, uint64_t cols, uint64_t rows, Need need) {
+Tensor Loader::take(const char* base, const char* suffix, uint64_t cols, uint64_t rows, Need need) {
     if (!ok()) {
         return {};
     }
+    const std::string name = scope_ + base + suffix;
     const GgufTensorInfo* info = gguf_.get_tensor(name);
     if (info == nullptr) {
         if (need == Required) {
-            fail("missing tensor: " + name);
+            fail({"missing tensor: ", name});
         }
         return {};
     }
@@ -127,7 +130,7 @@ Tensor Loader::tensor(const std::string& name, uint64_t cols, uint64_t rows, Nee
 
     const TypeInfo* type = type_info(info->type);
     if (type == nullptr) {
-        fail("tensor " + name + " has unsupported type " + ggml_type_name(info->type));
+        fail({"tensor ", name, " has unsupported type ", ggml_type_name(info->type)});
         return {};
     }
     // parse_gguf has checked that the data lies inside the file and that this product does not overflow.
@@ -136,29 +139,33 @@ Tensor Loader::tensor(const std::string& name, uint64_t cols, uint64_t rows, Nee
         file_rows *= info->dims[d];
     }
     if (info->dims[0] != cols || file_rows != rows || cols > INT_MAX || rows > INT_MAX) {
-        fail("tensor " + name + " has shape " + shape_text(info->dims) + ", expected " +
-             (rows == 1 ? shape_text({cols}) : shape_text({cols, rows})));
+        const std::vector<uint64_t> expected = rows == 1 ? std::vector<uint64_t>{cols} : std::vector<uint64_t>{cols, rows};
+        fail({"tensor ", name, " has shape ", shape_text(info->dims), ", expected ", shape_text(expected)});
         return {};
     }
     const uint8_t* data = data_ + info->offset;
     if (reinterpret_cast<uintptr_t>(data) % sizeof(float) != 0) {
-        fail("tensor " + name + " is not aligned");
+        fail({"tensor ", name, " is not aligned"});
         return {};
     }
     return Tensor{data, type->type, cols, rows};
 }
 
-Weight Loader::weight(const std::string& name, uint64_t cols, uint64_t rows, Need need) {
+Tensor Loader::tensor(const char* name, uint64_t cols, uint64_t rows, Need need) {
+    return take(name, "", cols, rows, need);
+}
+
+Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, Need need) {
     return weight(name, cols, rows, 0, rows, need);
 }
 
-Weight Loader::weight(const std::string& name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need) {
+Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need) {
     Weight w;
-    w.t = tensor(name + ".weight", cols, rows, need);
+    w.t = take(name, ".weight", cols, rows, need);
     if (!w) {
         return w;
     }
-    w.bias = floats(name + ".bias", rows, Optional);
+    w.bias = take_floats(name, ".bias", rows, Optional);
     if (w.bias != nullptr) {
         w.bias += first;
     }
@@ -174,20 +181,24 @@ Weight Loader::weight(const std::string& name, uint64_t cols, uint64_t rows, uin
     return w;
 }
 
-const float* Loader::floats(const std::string& name, uint64_t count, Need need) {
-    const Tensor t = tensor(name, count, 1, need);
+const float* Loader::take_floats(const char* name, const char* suffix, uint64_t count, Need need) {
+    const Tensor t = take(name, suffix, count, 1, need);
     if (t.data != nullptr && t.type != TensorType::F32) {
-        fail("tensor " + name + " must be F32");
+        fail({"tensor ", scope_, name, suffix, " must be F32"});
         return nullptr;
     }
     return static_cast<const float*>(t.data);
 }
 
-Norm Loader::norm(const std::string& name, uint64_t n, Need need) {
+const float* Loader::floats(const char* name, uint64_t count, Need need) {
+    return take_floats(name, "", count, need);
+}
+
+Norm Loader::norm(const char* name, uint64_t n, Need need) {
     Norm norm;
-    norm.w = floats(name + ".weight", n, need);
+    norm.w = take_floats(name, ".weight", n, need);
     if (norm) {
-        norm.b = floats(name + ".bias", n, Optional);
+        norm.b = take_floats(name, ".bias", n, Optional);
         norm.n = static_cast<int>(n);
         norm.eps = norm_eps_;
         norm.center = layer_norm_;
@@ -206,7 +217,7 @@ void Loader::check_all_used(uint32_t first_unused, uint32_t n_unused) {
         const unsigned long layer = name.compare(0, 4, "blk.") == 0 ? std::strtoul(name.c_str() + 4, nullptr, 10) : 0;
         const bool vision = name.compare(0, 2, "v.") == 0 || name.compare(0, 3, "mm.") == 0;
         if (!used_[i] && !vision && (layer < first_unused || layer - first_unused >= n_unused)) {
-            fail("tensor " + name + " is not part of a model of this architecture");
+            fail({"tensor ", name, " is not part of a model of this architecture"});
         }
     }
 }

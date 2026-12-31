@@ -57,7 +57,7 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
         factor = 1.0f;
     }
     if (type != "none" && type != "linear" && type != "yarn" && type != "longrope") {
-        f.fail("unsupported rope.scaling.type: " + type);
+        f.fail({"unsupported rope.scaling.type: ", type});
     }
     full.scale = 1.0f / factor;
     if (type == "yarn") {
