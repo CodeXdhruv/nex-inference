@@ -385,6 +385,33 @@ void test_generate() {
     eng_model_free(m);
 }
 
+// What a file suggests for sampling reaches the caller, and callers built against an older eng_params still work.
+void test_params() {
+    tiny::File f = tiny::transformer("llama", 1);
+    f.f32("general.sampling.temp", 0.5f);
+    f.scalar("general.sampling.top_k", GgufType::I32, static_cast<int32_t>(50));
+    f.f32("general.sampling.penalty_repeat", 1.125f);
+    f.f32("general.sampling.top_p", -3.0f); // nonsense
+    f.str("tokenizer.chat_template", "{{ messages }}");
+    const std::string path = f.write();
+    Model model;
+    std::string err;
+    CHECK(model.load(path.c_str(), err) && model.chat_template == "{{ messages }}");
+
+    eng_model* m = nullptr;
+    CHECK(eng_model_load(path.c_str(), &m) == ENG_OK);
+    eng_params p = eng_model_params(m);
+    CHECK(p.temperature == 0.5f && p.top_k == 50 && p.repeat_penalty == 1.125f && p.top_p == 1.0f);
+
+    eng_session* s = nullptr;
+    p.struct_size = offsetof(eng_params, min_p);
+    CHECK(eng_session_new(m, &p, &s) == ENG_OK);
+    eng_session_free(s);
+    p.struct_size = 8;
+    CHECK(eng_session_new(m, &p, &s) == ENG_BAD_ARG && s == nullptr);
+    eng_model_free(m);
+}
+
 } // namespace
 
 int main() {
@@ -396,6 +423,7 @@ int main() {
     test_bad_files();
     test_layouts();
     test_generate();
+    test_params();
     std::puts("test_model: PASS");
     return 0;
 }

@@ -3,6 +3,10 @@
 #include "model/model.h"
 #include "runtime/session.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <new>
@@ -32,6 +36,19 @@ void clear_error() {
     g_last_error.clear();
 }
 
+// Copies as much as the caller knows of; `out` starts with the defaults.
+bool read_params(const eng_params& in, eng_params& out) {
+    constexpr size_t oldest = offsetof(eng_params, min_p);
+    const size_t size = in.struct_size == 0 ? oldest : in.struct_size;
+    if (size < oldest) {
+        set_error("invalid eng_params struct_size");
+        return false;
+    }
+    std::memcpy(&out, &in, std::min(size, sizeof(eng_params)));
+    out.struct_size = sizeof(eng_params);
+    return true;
+}
+
 } // namespace
 
 extern "C" {
@@ -50,6 +67,11 @@ eng_params eng_default_params(void) {
     p.use_gpu = 0;
     p.kv_type = 0;
     p.json_mode = 0;
+    p.min_p = 0.0f;
+    p.repeat_penalty = 1.0f;
+    p.repeat_last_n = 64;
+    p.n_stop = 0;
+    p.stop = nullptr;
     return p;
 }
 
@@ -82,6 +104,35 @@ eng_status eng_model_load(const char* path, eng_model** out) {
     }
 }
 
+eng_params eng_model_params(const eng_model* m) {
+    eng_params p = eng_default_params();
+    if (m != nullptr) {
+        const eng::SamplingHints& h = m->impl.sampling;
+        p.temperature = h.temperature;
+        p.top_k = h.top_k;
+        p.top_p = h.top_p;
+        p.min_p = h.min_p;
+        p.repeat_penalty = h.repeat_penalty;
+        p.repeat_last_n = h.repeat_last_n;
+    }
+    return p;
+}
+
+eng_status eng_chat_format(const eng_model* m, const eng_message* messages, size_t n, uint32_t, char** out) {
+    clear_error();
+    if (m == nullptr || out == nullptr || (messages == nullptr && n != 0)) {
+        set_error("model, messages and out must not be null");
+        return ENG_BAD_ARG;
+    }
+    *out = nullptr;
+    set_error("chat templates are not implemented");
+    return ENG_UNSUPPORTED;
+}
+
+void eng_string_free(char* s) {
+    std::free(s);
+}
+
 eng_status eng_session_new(eng_model* m, const eng_params* p, eng_session** out) {
     try {
         clear_error();
@@ -93,11 +144,9 @@ eng_status eng_session_new(eng_model* m, const eng_params* p, eng_session** out)
 
         eng_params params = eng_default_params();
         if (p != nullptr) {
-            if (p->struct_size != 0 && p->struct_size < sizeof(eng_params)) {
-                set_error("invalid eng_params struct_size");
+            if (!read_params(*p, params)) {
                 return ENG_BAD_ARG;
             }
-            params = *p;
         }
 
         auto s = std::make_unique<eng_session>();
@@ -145,6 +194,27 @@ eng_status eng_generate(eng_session* s, const char* prompt,
         set_error("unknown error");
         return ENG_BAD_MODEL;
     }
+}
+
+eng_status eng_session_set_params(eng_session* s, const eng_params* p) {
+    clear_error();
+    eng_params params = eng_default_params();
+    if (s == nullptr || p == nullptr || !read_params(*p, params)) {
+        set_error("session and params must be valid");
+        return ENG_BAD_ARG;
+    }
+    set_error("changing the parameters of a session is not implemented");
+    return ENG_UNSUPPORTED;
+}
+
+eng_status eng_session_stats(const eng_session* s, eng_stats* out) {
+    clear_error();
+    if (s == nullptr || out == nullptr || out->struct_size < sizeof(eng_stats)) {
+        set_error("session and stats must be valid");
+        return ENG_BAD_ARG;
+    }
+    set_error("statistics are not implemented");
+    return ENG_UNSUPPORTED;
 }
 
 void eng_cancel(eng_session* s) {

@@ -22,6 +22,17 @@ typedef enum eng_status {
     ENG_CANCELLED = 7
 } eng_status;
 
+/* Why the last generation ended. */
+typedef enum eng_finish {
+    ENG_FINISH_NONE = 0,
+    ENG_FINISH_STOP = 1,     /* the model ended its answer, or a stop string was found */
+    ENG_FINISH_LENGTH = 2,   /* max_tokens */
+    ENG_FINISH_CONTEXT = 3,  /* the context is full */
+    ENG_FINISH_CANCELLED = 4
+} eng_finish;
+
+#define ENG_DRAFT_AUTO 0xFFFFFFFFu
+
 typedef struct eng_params {
     uint32_t struct_size;
     uint32_t n_ctx;
@@ -31,11 +42,40 @@ typedef struct eng_params {
     int32_t top_k;
     float top_p;
     uint64_t seed;
-    uint32_t draft_max;
+    uint32_t draft_max; /* tokens guessed ahead at most; 0 = off, ENG_DRAFT_AUTO = when it pays off */
     uint32_t use_gpu;   /* 0 = CPU (NEON/AVX2/scalar), 1 = GPU if built with Metal */
     uint32_t kv_type;   /* 0 = F16, 1 = Q8 */
     uint32_t json_mode; /* 0 = off, 1 = enforce valid JSON output */
+
+    /* Added later. A caller with a smaller struct_size gets the defaults. */
+    float min_p;              /* 0 = off */
+    float repeat_penalty;     /* 1 = off */
+    uint32_t repeat_last_n;   /* how many tokens the penalty looks back */
+    uint32_t n_stop;
+    const char *const *stop;  /* n_stop strings that end the answer and are not part of it; copied */
 } eng_params;
+
+typedef struct eng_stats {
+    uint32_t struct_size; /* set by the caller */
+    uint32_t prompt_tokens;
+    uint32_t cached_tokens; /* of the prompt, taken from the prefix cache */
+    uint32_t generated_tokens;
+    uint32_t drafted_tokens;
+    uint32_t accepted_tokens; /* of the drafted ones */
+    eng_finish finish;
+    double prefill_seconds;
+    double decode_seconds;
+} eng_stats;
+
+typedef struct eng_message {
+    const char *role; /* "system", "user", "assistant" or "tool" */
+    const char *content;
+} eng_message;
+
+/* Flags of eng_chat_format. Without THINK or NO_THINK the template decides. */
+#define ENG_CHAT_ADD_ASSISTANT 1u /* end with the start of an assistant message */
+#define ENG_CHAT_THINK 2u
+#define ENG_CHAT_NO_THINK 4u
 
 /* Return non-zero from the callback to stop generation. */
 typedef int (*eng_token_cb)(const char *text, size_t len, void *user);
@@ -43,9 +83,22 @@ typedef int (*eng_token_cb)(const char *text, size_t len, void *user);
 eng_params eng_default_params(void);
 
 eng_status eng_model_load(const char *path, eng_model **out);
+/* Like eng_default_params, with the sampling settings the model file suggests. */
+eng_params eng_model_params(const eng_model *m);
+/* Renders a conversation with the chat template of the model. Free the result with eng_string_free.
+   ENG_UNSUPPORTED if the model has no usable template. */
+eng_status eng_chat_format(const eng_model *m, const eng_message *messages, size_t n, uint32_t flags,
+                           char **out);
+void       eng_string_free(char *s);
+
 eng_status eng_session_new(eng_model *m, const eng_params *p, eng_session **out);
 eng_status eng_generate(eng_session *s, const char *prompt,
                         eng_token_cb cb, void *user);
+/* Changes everything except n_ctx, n_threads, use_gpu and kv_type, which must stay the same. The cached
+   prompt is kept. */
+eng_status eng_session_set_params(eng_session *s, const eng_params *p);
+/* About the last eng_generate. */
+eng_status eng_session_stats(const eng_session *s, eng_stats *out);
 void       eng_cancel(eng_session *s);
 void       eng_session_free(eng_session *s);
 void       eng_model_free(eng_model *m);
