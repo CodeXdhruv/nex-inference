@@ -103,12 +103,19 @@ void Pass::emit(const Weight& w, const Input& in) {
     emit_rows(row_grain(in.cols), [&](int row0, int row1, float* out) { mul(w, in, row0, row1, out + row0, n_embd); });
 }
 
+void Pass::add(const float* y, float* x, size_t n) const {
+    const float by = c_.residual_scale; // local, or the compiler expects x to overlap them
+    const float scale = scale_;
+    for (size_t i = 0; i < n; ++i) {
+        x[i] = (x[i] + by * y[i]) * scale;
+    }
+}
+
 void Pass::add_rows(int row0, int row1) {
-    const size_t n_embd = static_cast<size_t>(c_.n_embd);
+    const size_t rows = static_cast<size_t>(row1 - row0);
     for (size_t t = 0; t < static_cast<size_t>(c_.n); ++t) {
-        for (size_t i = t * n_embd + static_cast<size_t>(row0); i < t * n_embd + static_cast<size_t>(row1); ++i) {
-            c_.x[i] = (c_.x[i] + c_.residual_scale * c_.branch[i]) * scale_;
-        }
+        const size_t first = t * static_cast<size_t>(c_.n_embd) + static_cast<size_t>(row0);
+        add(c_.branch + first, c_.x + first, rows);
     }
 }
 
@@ -120,9 +127,7 @@ void Pass::emit(float* out) {
             if (*post_) {
                 apply_norm(*c_.ops, *post_, o, o);
             }
-            for (size_t i = 0; i < n_embd; ++i) {
-                c_.x[t * n_embd + i] = (c_.x[t * n_embd + i] + c_.residual_scale * o[i]) * scale_;
-            }
+            add(o, c_.x + t * n_embd, n_embd);
         }
     });
 }
