@@ -38,7 +38,7 @@ struct Client {
     }
     ~Client() { ::close(fd); }
 
-    void send(const std::string& s) { CHECK(::send(fd, s.data(), s.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(s.size())); }
+    void send(const std::string& s) { CHECK(::send(fd, s.data(), s.size(), 0) == static_cast<ssize_t>(s.size())); }
     std::string rest() {
         std::string s;
         char buf[4096];
