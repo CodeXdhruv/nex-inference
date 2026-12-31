@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 namespace eng {
 
@@ -274,22 +275,43 @@ inline void dot(const Q4x8& w, const int32_t (*x)[T], const int32_t* sum, __m256
     }
 }
 
-// Adds n blocks of a group of rows to sums[token].
-template <typename Block, int T>
-void tile(const Block* w, const Inputs<T>& in, int n, __m256* sums) {
+inline void prefetch(const void* p, size_t bytes) {
+    for (size_t line = 0; line < bytes; line += 64) {
+        _mm_prefetch(static_cast<const char*>(p) + kAhead + line, _MM_HINT_T0);
+    }
+}
+
+// Eight rows of a packed matrix.
+template <typename Block>
+struct Group {
+    const Block* blocks;
+
+    static size_t bytes(size_t n_blocks) { return n_blocks * sizeof(Block); }
+    Group(const uint8_t* p, size_t) : blocks(reinterpret_cast<const Block*>(p)) {}
+
+    const uint16_t* scale(int b) const { return blocks[b].scale; }
+    void ahead(int b) const { prefetch(blocks + b, sizeof(Block)); }
+
+    template <int T>
+    void dot(int b, const int32_t (*x)[T], const int32_t* sum, __m256i* acc) const {
+        eng::dot<T>(blocks[b], x, sum, acc);
+    }
+};
+
+// Adds blocks [first, first + n) of a group of rows to sums[token].
+template <typename Rows, int T>
+void tile(const Rows& w, int first, const Inputs<T>& in, int n, __m256* sums) {
     __m256 acc[T];
     for (int t = 0; t < T; ++t) {
         acc[t] = sums[t];
     }
     for (int b = 0; b < n; ++b) {
         if constexpr (T == 1) {
-            for (size_t line = 0; line < sizeof(Block); line += 64) {
-                _mm_prefetch(reinterpret_cast<const char*>(w + b) + kAhead + line, _MM_HINT_T0);
-            }
+            w.ahead(first + b);
         }
         __m256i d[T];
-        dot<T>(w[b], in.q[b], in.sum[b], d);
-        const __m256 scale = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w[b].scale)));
+        w.template dot<T>(first + b, in.q[b], in.sum[b], d);
+        const __m256 scale = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w.scale(first + b))));
 #pragma GCC unroll 8
         for (int t = 0; t < T; ++t) {
             const __m256 s = _mm256_mul_ps(scale, _mm256_set1_ps(in.scale[b][t]));
@@ -302,8 +324,9 @@ void tile(const Block* w, const Inputs<T>& in, int n, __m256* sums) {
 }
 
 // At most kPanel rows times at most T tokens.
-template <typename Block, int T>
-void panel(const Block* w, int n_blocks, const Q8Act* x, size_t x_stride, int tokens, float* out, size_t out_stride, int rows) {
+template <typename Rows, int T>
+void panel(const uint8_t* w, int n_blocks, const Q8Act* x, size_t x_stride, int tokens, float* out, size_t out_stride, int rows) {
+    const size_t group_bytes = Rows::bytes(static_cast<size_t>(n_blocks));
     Inputs<T> in;
     __m256 sums[kPanel / kRows][T];
     for (auto& group : sums) {
@@ -315,7 +338,8 @@ void panel(const Block* w, int n_blocks, const Q8Act* x, size_t x_stride, int to
         const int n = std::min(kChunk / T, n_blocks - b);
         rearrange<T>(x + b, x_stride, tokens, n, in);
         for (int r = 0; r < rows; r += kRows) {
-            tile<Block, T>(w + static_cast<size_t>(r / kRows) * static_cast<size_t>(n_blocks) + b, in, n, sums[r / kRows]);
+            const Rows group(w + static_cast<size_t>(r / kRows) * group_bytes, static_cast<size_t>(n_blocks));
+            tile<Rows, T>(group, b, in, n, sums[r / kRows]);
         }
     }
     for (int r = 0; r < rows; r += kRows) {
@@ -330,33 +354,40 @@ void panel(const Block* w, int n_blocks, const Q8Act* x, size_t x_stride, int to
     }
 }
 
-template <typename Block>
-void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out, size_t out_stride,
-            int row0, int row1) {
-    const int n_blocks = static_cast<int>(w->cols / 32);
-    for (int r = row0; r < row1; r += kPanel) {
-        const Block* rows = static_cast<const Block*>(packed) + static_cast<size_t>(r / kRows) * static_cast<size_t>(n_blocks);
-        const int count = std::min(kPanel, row1 - r);
-        for (int t = 0; t < n;) {
-            const Q8Act* xt = x + static_cast<size_t>(t) * x_stride;
-            float* o = out + static_cast<size_t>(t) * out_stride + (r - row0);
-            // Two or three tokens cost less as four than one by one.
-            if (n - t > 4) {
-                panel<Block, 8>(rows, n_blocks, xt, x_stride, std::min(8, n - t), o, out_stride, count);
-                t += 8;
-            } else if (n - t > 1) {
-                panel<Block, 4>(rows, n_blocks, xt, x_stride, n - t, o, out_stride, count);
-                t += 4;
-            } else {
-                panel<Block, 1>(rows, n_blocks, xt, x_stride, 1, o, out_stride, count);
-                t += 1;
-            }
+// Calls fn(first token, number of tokens, tile) for all n tokens; tile says how many a kernel takes at once.
+template <typename F>
+void for_tokens(int n, F fn) {
+    for (int t = 0; t < n;) {
+        // Two or three tokens cost less as four than one by one.
+        if (n - t > 4) {
+            fn(t, std::min(8, n - t), std::integral_constant<int, 8>());
+            t += 8;
+        } else if (n - t > 1) {
+            fn(t, n - t, std::integral_constant<int, 4>());
+            t += 4;
+        } else {
+            fn(t, 1, std::integral_constant<int, 1>());
+            t += 1;
         }
     }
 }
 
+template <typename Rows>
+void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out, size_t out_stride,
+            int row0, int row1) {
+    const int n_blocks = static_cast<int>(w->cols / 32);
+    for (int r = row0; r < row1; r += kPanel) {
+        const uint8_t* rows = static_cast<const uint8_t*>(packed) + static_cast<size_t>(r / kRows) * Rows::bytes(w->cols / 32);
+        for_tokens(n, [&](int t, int tokens, auto tile) {
+            const size_t at = static_cast<size_t>(t);
+            panel<Rows, tile>(rows, n_blocks, x + at * x_stride, x_stride, tokens, out + at * out_stride + (r - row0), out_stride,
+                              std::min(kPanel, row1 - r));
+        });
+    }
+}
+
 template <typename Block>
-constexpr PackedKernel kKernel = {groups_bytes<Block>, pack<Block>, matmul<Block>};
+constexpr PackedKernel kKernel = {groups_bytes<Block>, pack<Block>, matmul<Group<Block>>};
 
 } // namespace
 
