@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace eng {
 
 namespace {
 
 constexpr uint32_t kDefaultCtx = 8192;
+constexpr int kLimitRows = 8; // that share a limit, see BackendOps::limits
 
 } // namespace
 
@@ -56,6 +58,12 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
     for (const Rope& r : ropes_) {
         total += 2 * scratch_bytes<float>(batch * r.freqs.size());
     }
+    const Weight& out = model.output;
+    const bool has_limits = out.t.split && out.packed != nullptr && out.bias == nullptr && ctx_.packed && ctx_.int8 &&
+                            ops.limits != nullptr && hp.logit_scale > 0.0f;
+    if (has_limits) {
+        total += scratch_bytes<Slack>(batch * (n_embd / 32)) + scratch_bytes<float>(batch);
+    }
     memory_.reset(new uint8_t[total]);
     uint8_t* p = memory_.get() + (64 - reinterpret_cast<uintptr_t>(memory_.get()) % 64) % 64;
     const auto take = [&](size_t bytes) {
@@ -78,6 +86,8 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
         angles_.push_back({r.cos, r.sin, static_cast<int>(r.freqs.size()), hp.rope[i].pairs});
     }
     ctx_.ropes = angles_.data();
+    slack_ = has_limits ? reinterpret_cast<Slack*>(take(scratch_bytes<Slack>(batch * (n_embd / 32)))) : nullptr;
+    floor_ = has_limits ? reinterpret_cast<float*>(take(scratch_bytes<float>(batch))) : nullptr;
     logits_.assign(hp.n_vocab, 0.0f);
     err.clear();
     return true;
@@ -160,18 +170,84 @@ void Executor::run(Worker& w, const Batch& b) {
     rest.hq += first * (n_embd / 32);
     Pass out(rest, w);
     const Input in = out.normalised(model_->output_norm);
-    const float cap = logit_cap_ ? hp.logit_cap : 0.0f;
+    if (best_only_ && slack_ != nullptr) {
+        best_logits(out, in, b.logits);
+        return;
+    }
     out.each(model_->output.rows(), out.row_grain(in.cols), [&](int row0, int row1) {
         out.mul(model_->output, in, row0, row1, b.logits + row0, hp.n_vocab);
-        if (hp.logit_scale == 1.0f && cap == 0.0f) {
-            return;
-        }
         for (size_t t = 0; t < static_cast<size_t>(rest.n); ++t) {
-            float* logits = b.logits + t * hp.n_vocab;
-            for (int r = row0; r < row1; ++r) {
-                logits[r] *= hp.logit_scale;
-                if (cap != 0.0f) {
-                    logits[r] = cap * std::tanh(logits[r] / cap);
+            finish_logits(b.logits + t * hp.n_vocab + row0, static_cast<size_t>(row1 - row0));
+        }
+    });
+}
+
+void Executor::finish_logits(float* logits, size_t n) const {
+    const float scale = model_->hp.logit_scale;
+    const float cap = logit_cap_ ? model_->hp.logit_cap : 0.0f;
+    if (scale != 1.0f || cap != 0.0f) {
+        for (float* l = logits; l != logits + n; ++l) {
+            *l = cap != 0.0f ? cap * std::tanh(*l * scale / cap) : *l * scale;
+        }
+    }
+}
+
+// Reads the upper halves of all weights, which gives each group of rows a limit that its logits cannot exceed.
+// Then a few promising groups are computed exactly, and after them only those whose limit is not below the
+// best logit found so far. On generated text that is less than one group in a hundred.
+void Executor::best_logits(Pass& p, const Input& in, float* logits) {
+    constexpr int kTries = 8;
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    const BackendOps& ops = p.ops();
+    const Weight& w = model_->output;
+    const size_t n_vocab = model_->hp.n_vocab;
+    const size_t blocks = static_cast<size_t>(in.cols) / 32;
+    const int rows = w.rows();
+    const auto exact = [&](size_t t, int row, float* out) {
+        const int end = std::min(row + kLimitRows, rows);
+        ops.matmul_packed(&w.t, w.packed, in.q + t * blocks, blocks, 1, out, kLimitRows, row, end);
+        return end - row;
+    };
+
+    p.each(p.n(), p.grain(16 * in.cols), [&](int t0, int t1) {
+        for (size_t t = static_cast<size_t>(t0); t < static_cast<size_t>(t1); ++t) {
+            ops.slack(in.q + t * blocks, static_cast<uint64_t>(in.cols), slack_ + t * blocks);
+        }
+    });
+    p.each(rows, p.row_grain(in.cols), [&](int row0, int row1) {
+        ops.limits(&w.t, w.packed, in.q, slack_, blocks, p.n(), logits + row0, n_vocab, row0, row1);
+    });
+    p.each(p.n(), p.grain(rows), [&](int t0, int t1) {
+        for (int t = t0; t < t1; ++t) {
+            const float* limits = logits + static_cast<size_t>(t) * n_vocab;
+            int best[kTries]; // rows with the highest limits, in falling order
+            int found = 0;
+            for (int r = 0; r < rows; r += kLimitRows) {
+                if (found == kTries && !(limits[r] > limits[best[kTries - 1]])) {
+                    continue;
+                }
+                int i = found < kTries ? found++ : kTries - 1;
+                for (; i > 0 && limits[r] > limits[best[i - 1]]; --i) {
+                    best[i] = best[i - 1];
+                }
+                best[i] = r;
+            }
+            float most = -inf;
+            for (const int* r = best; r != best + found; ++r) {
+                float some[kLimitRows];
+                most = std::max(most, *std::max_element(some, some + exact(static_cast<size_t>(t), *r, some)));
+            }
+            floor_[t] = most;
+        }
+    });
+    p.each(rows, 64 * kLimitRows, [&](int row0, int row1) {
+        for (size_t t = 0; t < static_cast<size_t>(p.n()); ++t) {
+            for (int r = row0; r < row1; r += kLimitRows) {
+                float* l = logits + t * n_vocab + r;
+                if (*l < floor_[t]) {
+                    std::fill_n(l, std::min(kLimitRows, rows - r), -inf);
+                } else {
+                    finish_logits(l, static_cast<size_t>(exact(t, r, l)));
                 }
             }
         }

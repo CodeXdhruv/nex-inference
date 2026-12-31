@@ -61,7 +61,8 @@ public:
     // name.weight with name.bias if there is one, as a matmul operand. For a tensor that fuses several
     // matrices, first and count select the rows of one of them.
     Weight weight(const char* name, uint64_t cols, uint64_t rows, Need need = Required);
-    Weight weight(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need = Required);
+    Weight weight(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need = Required,
+                  bool split = false); // see Tensor::split
 
     // `count` floats, or nullptr if the tensor is optional and missing.
     const float* floats(const char* name, uint64_t count, Need need = Required);

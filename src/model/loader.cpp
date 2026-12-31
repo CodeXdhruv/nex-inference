@@ -164,7 +164,7 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, Need need)
     return weight(name, cols, rows, 0, rows, need);
 }
 
-Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need) {
+Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need, bool split) {
     Weight w;
     w.t = take(name, ".weight", cols, rows, need);
     if (!w) {
@@ -176,6 +176,7 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t f
     }
     w.t.data = w.t.row(first);
     w.t.rows = count;
+    w.t.split = split && w.t.type == TensorType::Q8_0;
     if (backend_->pack_bytes != nullptr) {
         if (const size_t bytes = backend_->pack_bytes(&w.t)) {
             void* p = store_.add(bytes);
