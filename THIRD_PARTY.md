@@ -9,6 +9,7 @@ Source: https://github.com/ggml-org/llama.cpp, commit 39febd2a, MIT License.
 | file | what |
 |---|---|
 | `src/model/unicode_table.inc` | classes of all code points, converted from `src/unicode-data.cpp` by `tools/unicode_table.py` |
+| `src/model/pretokenizer.cpp` | names of the splitting rules and their character ranges, from `src/llama-vocab.cpp`; the matcher is our own |
 
 ```
 MIT License

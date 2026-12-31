@@ -37,6 +37,7 @@ if(NOT MSVC)
         src/model/layer.cpp
         src/model/loader.cpp
         src/model/model.cpp
+        src/model/pretokenizer.cpp
         src/model/unicode.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
 endif()
@@ -62,6 +63,7 @@ add_library(eng STATIC
     src/model/layer.cpp
     src/model/loader.cpp
     src/model/model.cpp
+    src/model/pretokenizer.cpp
     src/model/tokenizer.cpp
     src/model/unicode.cpp
     src/runtime/executor.cpp
