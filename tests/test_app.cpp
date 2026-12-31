@@ -103,6 +103,7 @@ void test_models() {
     t.file("manifests/registry.ollama.ai/library/broken/1b", "{");
     t.file("manifests/registry.ollama.ai/library/missing/1b", manifest("sha256:99"));
     t.file("manifests/registry.ollama.ai/library/evil/1b", manifest("../secret.txt"));
+    t.file("manifests/registry.ollama.ai/library/small/copy", manifest("sha256:11"));
     t.file("secret.txt", "x");
     t.file("blobs/sha256-11", gguf("llama", 15));
     t.file("blobs/sha256-12", gguf("nosuch", 7));
@@ -110,6 +111,7 @@ void test_models() {
     t.file("blobs/sha256-14", "GGUF");
     t.file("a/b/File-Q4.GGUF", gguf("qwen2", 999));
     t.file("a/b/readme.txt", "x");
+    CHECK(::symlink("b", (t.root + "/a/again").c_str()) == 0 && ::symlink("b/File-Q4.GGUF", (t.root + "/a/link.gguf").c_str()) == 0);
     CHECK(::setenv("NEX_MODELS_DIR", t.root.c_str(), 1) == 0 && ::setenv("HOME", (t.root + "/home").c_str(), 1) == 0);
 
     std::string list;
@@ -118,16 +120,17 @@ void test_models() {
             list += m.name + " " + m.arch + " " + m.type + "\n";
         }
     }
-    expect(list, "File-Q4 qwen2 ?\nann/tuned:q8  \nhf.co/bob/other:q4  \nsmall:1b llama Q4_K_M\nsmall:latest nosuch Q8_0\n");
+    expect(list, "File-Q4 qwen2 ?\nann/tuned:q8  \nhf.co/bob/other:q4  \nlink qwen2 ?\nsmall:1b llama Q4_K_M\nsmall:copy llama Q4_K_M\nsmall:latest nosuch Q8_0\n");
 
     FoundModel m;
     std::string err;
     CHECK(resolve_model("SMALL:1b", m, err) && m.arch == "llama");
     CHECK(resolve_model("small", m, err) && m.name == "small:latest");
     CHECK(resolve_model("le-q4", m, err) && m.name == "File-Q4");
+    CHECK(resolve_model("link", m, err) && m.arch == "qwen2"); // another name of the same file
+    CHECK(!resolve_model("small:", m, err) && err.find("small:1b, small:latest") != err.npos);
     CHECK(resolve_model(t.root + "/a/b/File-Q4.GGUF", m, err) && m.name == "File-Q4");
     CHECK(!resolve_model("no such model", m, err) && err.find("no such model") != err.npos);
-    CHECK(!resolve_model("small:", m, err) && err.find("small:1b, small:latest") != err.npos);
     // Files that end anywhere, or say they are larger than they are.
     const std::string whole = gguf("llama", 15);
     for (size_t size = 1; size <= whole.size(); ++size) {

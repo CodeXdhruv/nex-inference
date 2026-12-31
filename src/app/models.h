@@ -24,6 +24,7 @@ struct FoundModel {
     uint64_t size = 0;
     std::string arch; // as the file names it, empty if it cannot be read
     std::string type; // of most weights, such as Q4_K_M
+    std::pair<uint64_t, uint64_t> id; // of the file: links and Ollama may give it several names
 };
 
 // Looks at the models of Ollama, in NEX_MODELS_DIR and in the usual places. Sorted by name.

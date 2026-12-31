@@ -102,19 +102,19 @@ void describe(FoundModel& m) {
 
 struct Finder {
     std::vector<FoundModel> models;
-    std::vector<std::pair<dev_t, ino_t>> seen;
 
     void add(std::string name, const std::string& path) {
         struct stat st{};
         if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == 0) {
             return;
         }
-        const std::pair<dev_t, ino_t> id(st.st_dev, st.st_ino);
-        if (std::find(seen.begin(), seen.end(), id) != seen.end()) {
-            return;
-        }
-        seen.push_back(id);
         FoundModel m;
+        m.id = {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
+        for (const FoundModel& known : models) { // two of the places may be the same
+            if (known.id == m.id && known.name == name) {
+                return;
+            }
+        }
         m.name = std::move(name);
         m.path = path;
         m.size = static_cast<uint64_t>(st.st_size);
@@ -241,7 +241,8 @@ bool resolve_model(const std::string& name, FoundModel& out, std::string& err) {
             out = m;
             return true;
         }
-        if (known.find(lower(name)) != known.npos) {
+        const auto same_file = [&](const FoundModel* f) { return f->id == m.id; };
+        if (known.find(lower(name)) != known.npos && std::none_of(fits.begin(), fits.end(), same_file)) {
             fits.push_back(&m);
         }
     }
