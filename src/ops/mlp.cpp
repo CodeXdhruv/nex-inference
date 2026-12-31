@@ -25,10 +25,6 @@ void apply(const float* gate, const float* up, float* out, int n, F act) {
     }
 }
 
-float softplus(float x) {
-    return x > 0.0f ? x + std::log1p(std::exp(-x)) : std::log1p(std::exp(x));
-}
-
 void load_shape(Loader& f, uint32_t i, Mlp& m) {
     if (m.activation == Activation::Xielu) {
         const float beta = f.layer_f32("xielu.beta", i);

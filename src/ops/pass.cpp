@@ -35,6 +35,10 @@ void apply_norm(const BackendOps& ops, const Norm& norm, const float* in, float*
     }
 }
 
+float softplus(float x) {
+    return x > 0.0f ? x + std::log1p(std::exp(-x)) : std::log1p(std::exp(x));
+}
+
 uint8_t* Pass::take(uint8_t* base, size_t size, size_t& used, size_t bytes) {
     uint8_t* p = base + used;
     used += scratch_bytes<uint8_t>(bytes);

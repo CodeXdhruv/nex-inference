@@ -125,6 +125,7 @@ struct Arch {
     bool early_router = false;        // the router reads the input of the layer, before the mixer and any norm
 
     bool gated = false;            // attn_gate scales the output of attention by its sigmoid
+    bool softplus_gate = false;    // or by its softplus
     bool norm_values = false;      // RMS norm without a weight on each head of V
     bool keys_as_values = false;   // attn_v may be missing: attn_k takes its place
     bool shares_kv = false;        // the last attention.shared_kv_layers layers have no keys and values of their own

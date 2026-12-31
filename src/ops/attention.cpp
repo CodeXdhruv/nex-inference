@@ -80,6 +80,7 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
     if (arch.gated) {
         const bool per_head = f.rows_in_file("attn_gate.weight") == hp.n_heads[i];
         a->gate = f.weight("attn_gate", embd, per_head ? hp.n_heads[i] : q_dim);
+        a->softplus_gate = arch.softplus_gate;
     }
     a->sinks = f.floats("attn_sinks.weight", hp.n_heads[i], arch.sinks ? Loader::Required : Loader::Optional);
     a->window = kind == 1 ? hp.window : 0;
@@ -158,7 +159,8 @@ void Attention::place(Pass& p, uint32_t t, float* qt, float* kt, float* vt) cons
 void Attention::apply_gate(const float* g, int h, float* o) const {
     const bool one_per_head = gate.rows() == n_heads;
     for (int d = 0; d < head_dim; ++d) {
-        o[d] *= 1.0f / (1.0f + std::exp(-g[one_per_head ? h : h * head_dim + d]));
+        const float x = g[one_per_head ? h : h * head_dim + d];
+        o[d] *= softplus_gate ? softplus(x) : 1.0f / (1.0f + std::exp(-x));
     }
 }
 

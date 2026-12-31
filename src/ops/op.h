@@ -39,6 +39,8 @@ struct Norm {
 
 void apply_norm(const BackendOps& ops, const Norm& norm, const float* in, float* out);
 
+float softplus(float x); // ln(1 + e^x)
+
 // Input of a matmul: one row of `cols` values per token, as floats and rounded to int8. Either may be
 // missing if no weight needs it.
 struct Input {

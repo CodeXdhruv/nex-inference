@@ -10,6 +10,7 @@ namespace eng {
 struct Attention final : Mixer {
     Weight q, k, v, out; // without k and v: reads what an earlier layer stored
     Weight gate; // sigmoid(gate x input) scales each head (n_heads rows) or each value (n_heads * head_dim rows)
+    bool softplus_gate = false; // instead of the sigmoid
     int n_heads = 0;
     int n_kv_heads = 0;
     int head_dim = 0;

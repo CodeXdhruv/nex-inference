@@ -94,6 +94,9 @@ constexpr Arch kArchs[] = {
     Arch{"hy_v3", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Head).experts(G::Sigmoid, S::Added, false),
     Arch{"internlm2", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
     Arch{"jais2", W::Pre, R::Halves, A::Relu2}.with(&Arch::plain_mlp),
+    Arch{"laguna", W::Pre, R::Halves, A::Silu}
+        .qk(QkNorm::Head).window(4, 0, WindowRope::Plain).with(&Arch::window_full_first).with(&Arch::yarn_keys)
+        .with(&Arch::gated).with(&Arch::softplus_gate).experts(G::Sigmoid, S::Added, false),
     Arch{"maincoder", W::Pre, R::Pairs, A::Silu}.qk(QkNorm::HeadPost),
     Arch{"mellum", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(4, 0, WindowRope::Plain).experts(G::Softmax, S::None, true),
