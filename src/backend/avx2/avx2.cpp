@@ -996,8 +996,38 @@ void avx2_rope(float* x, int n_heads, int head_dim, int pos,
     scalar_backend()->rope(x, n_heads, head_dim, pos, freqs, neox_pairing);
 }
 
+// exp(x) with a degree-5 minimax polynomial (Cephes expf), about 1e-7 relative error.
+inline __m256 exp_f32(__m256 x) {
+    x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.3f)), _mm256_set1_ps(88.0f));
+    const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504f)),
+                                     _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    // r = x - n * ln(2), with ln(2) split in two for precision.
+    __m256 r = fmadd_f32(n, _mm256_set1_ps(-0.693359375f), x);
+    r = fmadd_f32(n, _mm256_set1_ps(2.12194440e-4f), r);
+
+    __m256 y = _mm256_set1_ps(1.9875691500e-4f);
+    y = fmadd_f32(y, r, _mm256_set1_ps(1.3981999507e-3f));
+    y = fmadd_f32(y, r, _mm256_set1_ps(8.3334519073e-3f));
+    y = fmadd_f32(y, r, _mm256_set1_ps(4.1665795894e-2f));
+    y = fmadd_f32(y, r, _mm256_set1_ps(1.6666665459e-1f));
+    y = fmadd_f32(y, r, _mm256_set1_ps(5.0000001201e-1f));
+    y = fmadd_f32(y, r, _mm256_set1_ps(1.0f));
+    y = fmadd_f32(y, r, _mm256_set1_ps(1.0f));
+
+    const __m256i exponent = _mm256_add_epi32(_mm256_cvtps_epi32(n), _mm256_set1_epi32(127));
+    return _mm256_mul_ps(y, _mm256_castsi256_ps(_mm256_slli_epi32(exponent, 23)));
+}
+
 void avx2_silu_mul(const float* gate, const float* up, float* out, int n) {
-    scalar_backend()->silu_mul(gate, up, out, n);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256 g = _mm256_loadu_ps(gate + i);
+        const __m256 e = exp_f32(_mm256_sub_ps(_mm256_setzero_ps(), g));
+        const __m256 silu = _mm256_div_ps(g, _mm256_add_ps(one, e));
+        _mm256_storeu_ps(out + i, _mm256_mul_ps(silu, _mm256_loadu_ps(up + i)));
+    }
+    scalar_backend()->silu_mul(gate + i, up + i, out + i, n - i);
 }
 
 } // namespace
