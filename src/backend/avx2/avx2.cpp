@@ -162,19 +162,66 @@ inline float dot_q4_1_q8_block(const Q4_1Block& w, const Q8Act& x, __m128i mask0
          + (min_val * x.scale) * static_cast<float>(sum_x);
 }
 
-inline float dot_q5_0_q8_block(const Q5_0Block& w, const Q8Act& x) {
-    uint32_t qh = 0;
+// Expands 32 5-bit weights to signed bytes in [-16, 15].
+inline __m256i load_q5_0_s8_32(const Q5_0Block& w) {
+    const __m256i lo4 = load_q4_u8_32(w.qs, _mm_set1_epi8(0x0F));
+
+    // Spread the 32 high bits so that byte j is 0xFF when bit j is set.
+    int32_t qh = 0;
     std::memcpy(&qh, w.qh, sizeof(qh));
-    int8_t wq[32];
-    for (int j = 0; j < 16; ++j) {
-        const uint8_t byte = w.qs[j];
-        const uint8_t xh0 = static_cast<uint8_t>(((qh >> j) << 4) & 0x10u);
-        const uint8_t xh1 = static_cast<uint8_t>((qh >> (j + 12)) & 0x10u);
-        wq[j] = static_cast<int8_t>(static_cast<int>((byte & 0x0Fu) | xh0) - 16);
-        wq[j + 16] = static_cast<int8_t>(static_cast<int>((byte >> 4) | xh1) - 16);
+    const __m256i byte_idx = _mm256_set_epi64x(0x0303030303030303, 0x0202020202020202,
+                                               0x0101010101010101, 0x0000000000000000);
+    const __m256i bit_mask = _mm256_set1_epi64x(static_cast<int64_t>(0x8040201008040201ULL));
+    const __m256i bits = _mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32(qh), byte_idx), bit_mask);
+    const __m256i is_set = _mm256_cmpeq_epi8(bits, bit_mask);
+
+    // A clear high bit means the value is lo4 - 16, i.e. lo4 | 0xF0.
+    return _mm256_or_si256(lo4, _mm256_andnot_si256(is_set, _mm256_set1_epi8(static_cast<char>(0xF0))));
+}
+
+// Multiplies rows of 32-weight blocks, 4 rows at a time. `load` expands one block to signed bytes.
+template <typename Block, typename Load>
+inline void matmul_s8_blocks(const uint8_t* base, size_t row_bytes, uint64_t n_blocks,
+                             const Q8Act* x, float* out, int row0, int row1, Load load) {
+    const auto row = [&](int r) {
+        return reinterpret_cast<const Block*>(base + static_cast<size_t>(r) * row_bytes);
+    };
+    const auto accumulate = [&](const Block& w, __m256i vx, float x_scale, __m256 acc) {
+        const __m256 dot = _mm256_cvtepi32_ps(dot_s8_s8_32_i32(load(w), vx));
+        return fmadd_f32(_mm256_set1_ps(load_f16(w.scale) * x_scale), dot, acc);
+    };
+
+    int r = row0;
+    for (; r + 4 <= row1; r += 4) {
+        const Block* b0 = row(r + 0);
+        const Block* b1 = row(r + 1);
+        const Block* b2 = row(r + 2);
+        const Block* b3 = row(r + 3);
+        __m256 acc0 = _mm256_setzero_ps();
+        __m256 acc1 = _mm256_setzero_ps();
+        __m256 acc2 = _mm256_setzero_ps();
+        __m256 acc3 = _mm256_setzero_ps();
+        for (uint64_t b = 0; b < n_blocks; ++b) {
+            const __m256i vx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs));
+            acc0 = accumulate(b0[b], vx, x[b].scale, acc0);
+            acc1 = accumulate(b1[b], vx, x[b].scale, acc1);
+            acc2 = accumulate(b2[b], vx, x[b].scale, acc2);
+            acc3 = accumulate(b3[b], vx, x[b].scale, acc3);
+        }
+        out[r + 0] = hsum_f32(acc0);
+        out[r + 1] = hsum_f32(acc1);
+        out[r + 2] = hsum_f32(acc2);
+        out[r + 3] = hsum_f32(acc3);
     }
-    const int32_t sumi = dot_s8_s8_32(wq, x.qs);
-    return (load_f16(w.scale) * x.scale) * static_cast<float>(sumi);
+    for (; r < row1; ++r) {
+        const Block* blocks = row(r);
+        __m256 acc = _mm256_setzero_ps();
+        for (uint64_t b = 0; b < n_blocks; ++b) {
+            const __m256i vx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs));
+            acc = accumulate(blocks[b], vx, x[b].scale, acc);
+        }
+        out[r] = hsum_f32(acc);
+    }
 }
 
 inline float dot_q4_k_q8_block(const Q4KBlock& blk, const Q8Act* x, __m256i mask0f) {
@@ -430,17 +477,9 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
         break;
     }
 
-    case TensorType::Q5_0: {
-        for (int r = row0; r < row1; ++r) {
-            const Q5_0Block* blocks = reinterpret_cast<const Q5_0Block*>(base + static_cast<size_t>(r) * row_bytes);
-            float sum = 0.0f;
-            for (uint64_t b = 0; b < n_blocks; ++b) {
-                sum += dot_q5_0_q8_block(blocks[b], x[b]);
-            }
-            out[r] = sum;
-        }
+    case TensorType::Q5_0:
+        matmul_s8_blocks<Q5_0Block>(base, row_bytes, n_blocks, x, out, row0, row1, load_q5_0_s8_32);
         break;
-    }
 
     case TensorType::Q4_K: {
         const uint64_t n_super = w->cols / 256;
