@@ -272,14 +272,15 @@ void scalar_rms_norm(const float* in, const float* w, float eps, float* out, int
 void scalar_rope(float* x, int n_heads, int head_dim, int pos,
                  const float* freqs, bool neox_pairing) {
     const int half = head_dim / 2;
-    for (int h = 0; h < n_heads; ++h) {
-        float* xh = x + static_cast<size_t>(h) * head_dim;
-        for (int i = 0; i < half; ++i) {
-            const float angle = static_cast<float>(pos) * freqs[i];
-            const float c = std::cos(angle);
-            const float s = std::sin(angle);
-            const int i0 = neox_pairing ? i : (2 * i);
-            const int i1 = neox_pairing ? (i + half) : (2 * i + 1);
+    // Every head uses the same angles, so compute each sin/cos pair once.
+    for (int i = 0; i < half; ++i) {
+        const float angle = static_cast<float>(pos) * freqs[i];
+        const float c = std::cos(angle);
+        const float s = std::sin(angle);
+        const int i0 = neox_pairing ? i : (2 * i);
+        const int i1 = neox_pairing ? (i + half) : (2 * i + 1);
+        for (int h = 0; h < n_heads; ++h) {
+            float* xh = x + static_cast<size_t>(h) * head_dim;
             const float v0 = xh[i0];
             const float v1 = xh[i1];
             xh[i0] = v0 * c - v1 * s;
