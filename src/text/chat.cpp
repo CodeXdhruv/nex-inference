@@ -57,7 +57,9 @@ bool render(Arena& arena, const ChatInput& in, std::string_view source, const Va
     set(arena, v, "eos_token", Value::string(in.eos));
     set(arena, v, "add_generation_prompt", Value::boolean(in.add_assistant));
     if (in.think >= 0) {
-        set(arena, v, "enable_thinking", Value::boolean(in.think != 0));
+        for (const char* name : {"enable_thinking", "thinking"}) { // the usual name, and that of Granite and DeepSeek
+            set(arena, v, name, Value::boolean(in.think != 0));
+        }
     }
     out.clear();
     return render_template(arena, source, v, in.now, out, err);
