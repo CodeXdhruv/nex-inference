@@ -9,9 +9,10 @@
 namespace eng {
 
 KvState::KvState(uint32_t max_ctx, uint32_t n_heads, uint32_t head_dim, KvType type, uint32_t window, uint32_t batch)
-    : type_(type), n_heads_(n_heads), head_dim_(head_dim), window_(window < max_ctx ? window : 0) {
-    const uint64_t two_windows = 2 * static_cast<uint64_t>(window_) + batch;
-    capacity_ = window_ == 0 ? max_ctx : static_cast<uint32_t>(std::min<uint64_t>(max_ctx, two_windows));
+    : type_(type), n_heads_(n_heads), head_dim_(head_dim), window_(window < max_ctx ? window : 0),
+      batch_(batch) {
+    const uint64_t rows_wanted = 2 * (static_cast<uint64_t>(window_) + batch);
+    capacity_ = window_ == 0 ? max_ctx : static_cast<uint32_t>(std::min<uint64_t>(max_ctx, rows_wanted));
     row_bytes_ = type == KvType::Q8 ? sizeof(float) + head_dim : (type == KvType::F16 ? 2u : 4u) * static_cast<size_t>(head_dim);
 
     // calloc hands out untouched zero pages, so memory is only used as the sequence grows.
@@ -147,7 +148,7 @@ void KvState::prepare(uint32_t pos, uint32_t n) {
     if (pos - base_ + n <= capacity_) {
         return;
     }
-    const uint32_t from = first_visible(pos);
+    const uint32_t from = std::max(base_, first_visible(pos - std::min(pos, batch_)));
     const size_t bytes = static_cast<size_t>(pos - from) * row_bytes_;
     for (uint32_t h = 0; h < n_heads_; ++h) {
         const size_t front = static_cast<size_t>(h) * capacity_ * row_bytes_;

@@ -47,6 +47,7 @@ int usage() {
         "  --kv f16|q8|f32  type of the KV cache\n"
         "  --float          do not round matmul inputs to int8\n"
         "  --scalar         use the portable kernels\n"
+        "  --min-work N     multiply-adds worth handing to another thread; 1 splits even tiny models\n"
         "  --prompt N, --decode N, --reps N   sizes for --bench (256, 64, 5)\n",
         stderr);
     return 2;

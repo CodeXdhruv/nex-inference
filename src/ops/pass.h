@@ -57,7 +57,7 @@ public:
     }
     // Grain for each() when one item costs `work` multiply-adds.
     int grain(int64_t work) const {
-        return static_cast<int>(std::min<int64_t>(1 << 30, 1 + (c_.min_work - 1) / std::max<int64_t>(1, work)));
+        return static_cast<int>(std::min<int64_t>(1 << 20, 1 + (c_.min_work - 1) / std::max<int64_t>(1, work)));
     }
     // The same for the rows of matrices with `cols` columns in total, applied to the whole batch.
     int row_grain(int cols) const {

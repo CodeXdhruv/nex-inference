@@ -1,6 +1,8 @@
 # nex-inference
 
-`nex-inference` is a small, zero-dependency C++17 inference engine (~371 KB `libeng.a`) with a C API for running **Llama**, **Qwen2.5**, and **Gemma 2** GGUF v3 models (`F32`, `Q4_0`, `Q4_1`, `Q5_0`, `Q8_0`, `Q4_K`, `Q6_K`).
+`nex-inference` is a small, zero-dependency C++17 inference engine with a C API for running transformer models in GGUF v3 files (`F32`, `F16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q8_0`, `Q4_K`, `Q6_K`).
+
+A model family is one row of a table ([`src/model/arch.cpp`](src/model/arch.cpp)). Checked against real models: `llama`, `qwen2`, `qwen3`, `gemma3`. Checked against llama.cpp on small random-weight models only: `mistral3`, `gemma`, `gemma2`, `phi3`, `smollm3`, `olmo2`, `granite`, `arcee`, `chatglm`, `cohere2`, `command-r`, `ernie4_5`, `exaone`, `exaone4`, `glm4`, `hunyuan-dense`, `internlm2`, `maincoder`, `minicpm`, `nemotron`, `phi2`, `qwen3vl` (text), `seed_oss`, `spark2_5`, `stablelm`, `starcoder2`.
 
 ## Benchmarks (Apple M5, CPU-only, `-ngl 0`)
 
@@ -82,6 +84,13 @@ Example:
 - `--draft N`: maximum speculative draft tokens (`draft_max`).
 - `--stats`: print load time, generation time, token count, and throughput to `stderr`.
 
+Print log-probabilities for given token ids, or measure prefill and decode speed, as JSON:
+
+```sh
+./build/nex_eval model.gguf ids.txt --top 5
+./build/nex_eval model.gguf --bench --threads 4
+```
+
 ## C API Example
 
 Include [`include/engine.h`](include/engine.h) and link against the `eng` static library:
@@ -137,7 +146,7 @@ int main(int argc, char **argv) {
 - **ARM64 NEON (`src/backend/neon/`):** 8-bit quantized activations + `vdotq_s32` dotprod, 4-row tiled `Q4_K`/`Q6_K`, hardware FP16 attention.
 - **x86_64 AVX2 (`src/backend/avx2/`):** auto-enabled per file with `-mavx2 -mfma -mf16c` (runtime `__builtin_cpu_supports("avx2")` fallback), 8-bit activations via `_mm256_maddubs_epi16`, 4-row tiled `Q8_0`/`Q4_0`/`Q4_K`/`Q6_K`, and F16C attention.
 - **Apple Metal (`src/backend/metal/`, optional):** persistent cached `MTLBuffer` weights with `F32`, `Q8_0`, `Q4_0`, `Q4_K`, `Q6_K`, `rms_norm`, and `silu_mul` shaders (enable with `-DENG_ENABLE_METAL=ON`).
-- **Scalar (`src/backend/scalar/`):** portable C++17 fallback covering all 7 weight formats.
+- **Scalar (`src/backend/scalar/`):** portable C++17 fallback covering all weight formats.
 
 ## Mobile Bindings
 
@@ -149,13 +158,14 @@ int main(int argc, char **argv) {
 - `include/` — public C API header (`engine.h`).
 - `src/` — engine implementation:
   - `api/` — exception-safe C API wrapper.
-  - `backend/` — `scalar`, `neon`, `avx2`, and optional `metal` compute kernels.
-  - `model/` — GGUF parser, BPE + SentencePiece tokenizer, and Llama/Qwen2.5/Gemma loader.
+  - `backend/` — `scalar`, `neon`, `avx2`, and optional `metal` compute kernels, and the weight formats.
+  - `model/` — GGUF parser, checked loader, architecture table, and BPE + SentencePiece tokenizer.
+  - `ops/` — the building blocks of a layer: attention, feed-forward, norms, RoPE.
   - `platform/` — POSIX file mapping (`mmap`), timer, and CPU count.
-  - `runtime/` — `F16`/`Q8` KV cache, RAM + disk prefix cache, JSON grammar, sampler, drafter, spin-wait thread pool, and session loop.
+  - `runtime/` — executor, thread pool, per-layer sequence state (`F16`/`Q8` KV cache, sliding windows), prefix cache, JSON grammar, sampler, drafter, and session loop.
 - `bindings/` — Swift and Kotlin/JNI wrappers.
-- `tools/` — CLI executables (`nex`, `nex_server`, `inspect`, and `eng_cli`).
-- `tests/` — unit tests run via CTest (`5/5` passing, ASan/UBSan clean).
+- `tools/` — CLI executables (`nex`, `nex_server`, `nex_eval`, `inspect`, and `eng_cli`).
+- `tests/` — unit tests run via CTest; they generate the small models they need.
 - [`docs/`](docs/) — architecture, product scope, and roadmap docs.
 
 ## License

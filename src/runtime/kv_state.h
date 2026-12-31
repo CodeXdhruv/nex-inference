@@ -17,8 +17,8 @@ enum class KvType {
 // so attention reads memory in order.
 //
 // A sliding window layer keeps rows [base, base + capacity) with room for two windows. When they are full
-// the rows still visible move to the front, which costs about one row copy per token and keeps every
-// window in one piece.
+// the rows still needed move to the front, which costs about one row copy per token and keeps every
+// window in one piece. It can always go back by at least `batch` tokens.
 class KvState final : public LayerState {
 public:
     // window 0: every earlier token stays visible. batch: most tokens evaluated at once.
@@ -66,6 +66,7 @@ private:
     uint32_t n_heads_;
     uint32_t head_dim_;
     uint32_t window_;
+    uint32_t batch_;
     uint32_t capacity_;  // rows per head
     uint32_t base_ = 0;  // position of the first row held
     size_t row_bytes_;   // one head of one token

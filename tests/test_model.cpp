@@ -4,11 +4,26 @@
 #include "model/model.h"
 #include "runtime/executor.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <new>
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
+
+// Counts allocations of the whole program. Not inlined, or GCC takes new and free for a mismatch.
+static std::atomic<size_t> g_allocations{0};
+
+[[gnu::noinline]] void* operator new(size_t n) {
+    ++g_allocations;
+    if (void* p = std::malloc(n != 0 ? n : 1)) {
+        return p;
+    }
+    throw std::bad_alloc();
+}
+[[gnu::noinline]] void operator delete(void* p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete(void* p, size_t) noexcept { std::free(p); }
 
 using namespace eng;
 
@@ -154,6 +169,23 @@ void test_bounds() {
     many.n_ctx = 8;
     init(exec, m, many);
     CHECK(exec.eval(ids.data(), 8, Logits::Last));
+}
+
+void test_no_allocation() {
+    const std::vector<uint32_t> ids = some_tokens(60);
+    for (const tiny::File& f : {quantized_model(), sliding_model()}) {
+        Model m;
+        load(m, f);
+        Executor exec;
+        ExecParams p;
+        p.n_threads = 2;
+        init(exec, m, p);
+        const size_t before = g_allocations;
+        CHECK(exec.eval(ids.data(), 40, Logits::Last));
+        for (size_t i = 40; i < 60; ++i) CHECK(exec.eval(&ids[i], 1, Logits::Last));
+        CHECK(exec.state().truncate(55));
+        CHECK(g_allocations == before);
+    }
 }
 
 // A backend whose packed layout is the original with every byte inverted.
@@ -359,6 +391,7 @@ int main() {
     test_same_bits();
     test_rollback();
     test_bounds();
+    test_no_allocation();
     test_packed_weights();
     test_bad_files();
     test_layouts();

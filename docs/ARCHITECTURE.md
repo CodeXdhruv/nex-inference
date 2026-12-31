@@ -5,16 +5,18 @@
 ### Layers
     Bindings   Swift, Kotlin (later Rust, JS)
     C API      include/engine.h
-    Runtime    decode loop, sampler, KV cache, prefix cache, drafter
-    Model      GGUF loader, tokenizer, Llama/Qwen graph
+    Runtime    executor, thread pool, sequence state, session loop, sampler, prefix cache, drafter
+    Model      GGUF parser, checked loader, architecture table, tokenizer
+    Ops        attention, feed-forward, norms, RoPE
     Backend    scalar, NEON, AVX2
     Platform   threads, file mapping, CPU detection, timers
 
-A layer calls only layers below it. Bindings use only the C API.
+A layer calls only layers below it, with one exception: the code that loads a block sits next to the code that runs it, so
+ops use the loader of the model layer, and the state and thread pool of the runtime. Bindings use only the C API.
 
 ### Layout
     include/engine.h
-    src/api/  src/runtime/  src/model/
+    src/api/  src/runtime/  src/model/  src/ops/
     src/backend/{scalar,neon,avx2}/
     src/platform/{posix,windows}/
     bindings/{swift,kotlin}/
@@ -26,21 +28,24 @@ A layer calls only layers below it. Bindings use only the C API.
 | API | Validate input, own handles, map errors | Let C++ exceptions escape |
 | Loader | Parse and check GGUF, memory-map weights | Trust sizes in the file |
 | Tokenizer | Text to IDs and back | Depend on the model graph |
-| Model | Describe the forward pass | Contain CPU intrinsics |
+| Architecture table | Say what a model family does that its file does not | Contain code |
+| Ops | Run one kind of mixer or feed-forward block | Know architecture names |
+| Executor | Run all layers over a batch, for prefill and decode alike | Allocate while decoding |
 | Backend | Kernels | Know about tokens or sessions |
-| KV cache | Store keys and values, track position | Allocate while generating |
+| Sequence state | Keep what each layer remembers; go back, save, restore | Allocate while generating |
 | Sampler | Turn logits into a token | Change the KV cache |
 | Prefix cache | Save and restore state by token prefix | Restore state from another model or config |
 | Drafter | Propose tokens from history | Decide what is accepted |
 | Platform | Hide OS differences | Contain model logic |
 
 ### How one request flows
-1. Load: map the file, validate, read metadata, bind tensors, pick a backend.
-2. Session: allocate KV cache, scratch buffers and thread pool.
+1. Load: map the file, find the table row of its architecture, read metadata, and build a list of layers. Every tensor
+   passes one check of type and shape, and a tensor that nothing uses is an error.
+2. Session: allocate sequence state, scratch memory and thread pool.
 3. Tokenize the prompt.
 4. Find the longest saved prefix and restore it.
 5. Prefill the remaining tokens in batches.
-6. Decode: forward pass, logits, sampler, callback, append to KV cache.
+6. Decode: the same forward pass with one token, sampler, callback.
 7. Stop on end token, limit, full context or cancel.
 
 ### With drafting
@@ -52,14 +57,25 @@ The drafter looks for the last few tokens earlier in the history and proposes wh
 - `eng_cancel` may be called from any thread (atomic flag).
 - Free all sessions before freeing their model.
 
+### Inside a forward pass
+All threads run the same code from the embedding to the logits and share out the work of each step: rows of matrices,
+heads of attention, or tokens. A step starts when the one before it is complete. Pieces are taken as threads get done,
+large ones first, so a slow or busy core takes fewer. Matrices that read the same input form one step, and what follows
+row by row (bias, activation, rounding for the next matrix, adding to the residual stream) is done on the spot. An
+ordinary layer needs five meeting points. Threads sleep when there is nothing to do for 0.1 ms.
+
+The result does not depend on the number of threads or on how tokens are grouped into batches, down to the last bit.
+
 ### Memory
 - Weights: memory-mapped. Repacked weights are extra private memory, so measure both.
-- KV cache with F16: `2 x layers x context x kv_heads x head_dim x 2` bytes.
+- KV cache with F16: `2 x layers x context x kv_heads x head_dim x 2` bytes at most; pages are used as the text grows.
+  Layers with a sliding window hold about two windows instead of the whole context.
   Example: 16 layers, 4096 context, 8 KV heads, head_dim 64 = 128 MiB.
 - Scratch: one arena sized at session creation.
 
 ### Extending
-New chip: add a backend folder. New OS: add a platform folder. New model: add a graph in `model/` after updating PRODUCT.md.
+New chip: add a backend folder. New OS: add a platform folder. New transformer: add a row to `src/model/arch.cpp`.
+New kind of layer: add a file in `src/ops/` that implements `Mixer` or `Ffn` and its loader (`src/model/layer.h`).
 
 ## Technical spec
 
@@ -69,7 +85,7 @@ KV entry: string key, u32 type, value. A string is u64 length plus bytes, no ter
 Value types: 0 u8, 1 i8, 2 u16, 3 i16, 4 u32, 5 i32, 6 f32, 7 bool, 8 string, 9 array (u32 element type, u64 count), 10 u64, 11 i64, 12 f64.
 Tensor info: string name, u32 n_dims, u64 dims[n_dims], u32 type, u64 offset.
 Data starts at the next multiple of `general.alignment` (default 32). Offsets are relative to it. dims[0] is the contiguous (row) length.
-Tensor types used: 0 F32, 2 Q4_0, 8 Q8_0.
+Tensor types used: 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0, 8 Q8_0, 12 Q4_K, 14 Q6_K.
 
 Check every length, count, offset and multiplication against file size and overflow.
 
@@ -108,14 +124,8 @@ Per layer `blk.N.`: attn_norm, attn_q, attn_k, attn_v, attn_output, ffn_norm, ff
 - RoPE pairing differs. Llama GGUF rotates pairs (2i, 2i+1). Qwen2 rotates (i, i + d/2). Getting this wrong gives fluent-looking or garbage errors, so test both.
 
 ### Backend interface
-    typedef struct {
-        const char *name;
-        int  (*supported)(void);
-        void (*matmul)(const tensor *w, const void *x, float *out, int row0, int row1);
-        void (*attention)(const attn_args *a, int head0, int head1);
-        void (*rms_norm)(const float *in, const float *w, float eps, float *out, int n);
-    } backend_ops;
-For quantized weights, activations are first quantized to 8-bit blocks.
+`BackendOps` in `src/backend/backend.h`. For quantized weights, activations are first quantized to 8-bit blocks. A backend
+may keep a private, rearranged copy of a weight (`pack`).
 
 ### C API (draft)
     eng_status eng_model_load(const char *path, eng_model **out);

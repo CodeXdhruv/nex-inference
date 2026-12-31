@@ -6,6 +6,7 @@
 #include "runtime/prefix_cache.h"
 #include "runtime/thread_pool.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -169,6 +170,7 @@ static void test_sliding_window() {
         for (uint32_t p = pos; p < pos + n; ++p) {
             const uint32_t first = kv.first_visible(p);
             CHECK(first == (p < kWindow ? 0 : p - kWindow + 1));
+            CHECK(kv.can_truncate(p, p - std::min(p, 3u)));
             float scores[kWindow];
             const float q[2] = {1.0f, 0.0f};
             kv.score(*eng::scalar_backend(), 0, first, static_cast<int>(p + 1 - first), q, 2.0f, scores);
