@@ -44,6 +44,7 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
         }
     }
     ctx_.local_size = std::max(ctx_.local_size, model.layer_inputs.scratch().local);
+    const bool keeps = std::any_of(model.layers.begin(), model.layers.end(), [](const Layer& l) { return l.keeps_input(); });
     state_.init(std::move(states), params_.n_ctx);
     pool_ = std::make_unique<ThreadPool>(params_.n_threads);
 
@@ -56,7 +57,7 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
     // One block of memory, handed out from the front.
     const size_t row = scratch_bytes<float>(batch * n_embd);
     const size_t layer_inputs = scratch_bytes<float>(batch * model.layer_inputs.values());
-    size_t total = 3 * row + layer_inputs + scratch_bytes<Q8Act>(batch * (n_embd / 32)) + ctx_.shared_size + pool_->size() * ctx_.local_size + 64;
+    size_t total = (keeps ? 4 : 3) * row + layer_inputs + scratch_bytes<Q8Act>(batch * (n_embd / 32)) + ctx_.shared_size + pool_->size() * ctx_.local_size + 64;
     for (const Rope& r : ropes_) {
         total += 2 * scratch_bytes<float>(batch * r.freqs.size());
     }
@@ -70,6 +71,7 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
     ctx_.x = reinterpret_cast<float*>(take(row));
     ctx_.h = reinterpret_cast<float*>(take(row));
     ctx_.branch = reinterpret_cast<float*>(take(row));
+    ctx_.kept = keeps ? reinterpret_cast<float*>(take(row)) : nullptr;
     ctx_.hq = reinterpret_cast<Q8Act*>(take(scratch_bytes<Q8Act>(batch * (n_embd / 32))));
     ctx_.layer_inputs = reinterpret_cast<float*>(take(layer_inputs));
     ctx_.shared = take(ctx_.shared_size);
@@ -143,22 +145,25 @@ void Executor::run(Worker& w, const Batch& b) {
 
     const Norm none;
     if (model_->layer_inputs) {
-        const Input x = p.normalised(none);
+        const Input x = p.normalised(none, ctx_.x);
         p.begin_block(none);
         model_->layer_inputs.run(p, b.tokens, x, ctx_.layer_inputs);
     }
     for (size_t i = 0; i < model_->layers.size(); ++i) {
         const Layer& l = model_->layers[i];
-        Input in = p.normalised(l.mix_norm);
+        if (l.keeps_input()) {
+            p.keep_layer_input();
+        }
+        Input in = p.normalised(l.mix_norm, ctx_.x);
         p.begin_block(l.mix_post);
         l.mixer->forward(p, in, state_.layer(l.state));
         if (!l.parallel) {
-            in = p.normalised(l.ffn_norm);
+            in = p.normalised(l.ffn_norm, l.ffn_reads_input ? ctx_.kept : ctx_.x);
         }
         p.begin_block(l.ffn_post, l.extra ? 1.0f : l.out_scale);
         l.ffn->forward(p, in);
         if (l.extra) {
-            in = p.normalised(none);
+            in = p.normalised(none, ctx_.x);
             p.begin_block(l.extra_post, l.out_scale);
             l.extra->forward(p, in);
         }
@@ -175,7 +180,7 @@ void Executor::run(Worker& w, const Batch& b) {
     rest.h += first * n_embd;
     rest.hq += first * (n_embd / 32);
     Pass out(rest, w);
-    const Input in = out.normalised(model_->output_norm);
+    const Input in = out.normalised(model_->output_norm, rest.x);
     const float cap = logit_cap_ ? hp.logit_cap : 0.0f;
     out.each(model_->output.rows(), out.row_grain(in.cols), [&](int row0, int row1) {
         out.mul(model_->output, in, row0, row1, b.logits + row0, hp.n_vocab);

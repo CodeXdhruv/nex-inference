@@ -62,6 +62,7 @@ constexpr Arch kArchs[] = {
     Arch{"exaone-moe", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(4, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers)
         .with(&Arch::untied).experts(G::FromFile, S::Added, false),
+    Arch{"falcon", W::Parallel, R::Halves, A::Gelu}.with(&Arch::plain_mlp),
     Arch{"flint", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::Pattern).with(&Arch::sinks)
         .experts(G::FromFile, S::Added, false),
@@ -71,6 +72,8 @@ constexpr Arch kArchs[] = {
         .with(&Arch::freqs_full_only).experts(G::Softmax, S::Beside, true),
     Arch{"glm4", W::Sandwich, R::Pairs, A::Silu}.with(&Arch::fused_glu),
     Arch{"glm4moe", W::PreAlias, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).experts(G::Sigmoid, S::Added, false),
+    Arch{"gptneox", W::Parallel, R::Halves, A::Gelu}
+        .with(&Arch::plain_mlp).with(&Arch::maybe_parallel).with(&Arch::untied),
     Arch{"gpt-oss", W::PreAlias, R::Halves, A::ClampedSwiglu}
         .window(2, Arch::kFromFile, WindowRope::Same).with(&Arch::sinks).with(&Arch::untied).experts(G::Softmax, S::None, true),
     Arch{"granite_swa", W::Pre, R::Pairs, A::Silu}

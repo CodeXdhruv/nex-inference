@@ -123,6 +123,7 @@ struct Arch {
     bool shares_kv = false;        // the last attention.shared_kv_layers layers have no keys and values of their own
     bool sinks = false;            // attn_sinks is required, not just used if present
     bool may_share_norm = false;   // Pre, but Parallel if the file has no ffn_norm
+    bool maybe_parallel = false;   // Parallel with an ffn_norm, but Pre if use_parallel_residual is false
     bool plain_mlp = false;        // no gate
     bool fused_glu = false;        // gate and up are one tensor, gate rows first
     bool untied = false;           // output.weight is required

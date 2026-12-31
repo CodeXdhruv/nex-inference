@@ -123,13 +123,21 @@ void Pass::emit(float* out) {
     });
 }
 
-Input Pass::normalised(const Norm& norm) {
+void Pass::keep_layer_input() {
     const size_t n_embd = static_cast<size_t>(c_.n_embd);
-    const Input in{norm ? c_.h : c_.x, c_.int8 ? c_.hq : nullptr, c_.n_embd};
+    each(c_.n, grain(c_.n_embd), [&](int t0, int t1) {
+        std::copy(c_.x + static_cast<size_t>(t0) * n_embd, c_.x + static_cast<size_t>(t1) * n_embd,
+                  c_.kept + static_cast<size_t>(t0) * n_embd);
+    });
+}
+
+Input Pass::normalised(const Norm& norm, const float* x) {
+    const size_t n_embd = static_cast<size_t>(c_.n_embd);
+    const Input in{norm ? c_.h : x, c_.int8 ? c_.hq : nullptr, c_.n_embd};
     each(c_.n, grain(2 * c_.n_embd), [&](int t0, int t1) {
         for (size_t t = static_cast<size_t>(t0); t < static_cast<size_t>(t1); ++t) {
             if (norm) {
-                apply_norm(*c_.ops, norm, c_.x + t * n_embd, c_.h + t * n_embd);
+                apply_norm(*c_.ops, norm, x + t * n_embd, c_.h + t * n_embd);
             }
             if (c_.int8) {
                 c_.ops->quantize_q8(in.f + t * n_embd, c_.hq + t * (n_embd / 32), n_embd);

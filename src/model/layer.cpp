@@ -32,8 +32,14 @@ Layer load_layer(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
     if (arch.wiring != Wiring::Post) {
         l.mix_norm = f.norm("attn_norm", hp.n_embd);
     }
-    const bool shared = arch.may_share_norm && !f.has_tensor("ffn_norm.weight");
-    switch (shared ? Wiring::Parallel : arch.wiring) {
+    Wiring wiring = arch.wiring;
+    if (arch.may_share_norm && !f.has_tensor("ffn_norm.weight")) {
+        wiring = Wiring::Parallel;
+    }
+    if (arch.maybe_parallel && !f.flag("use_parallel_residual", true)) {
+        wiring = Wiring::Pre;
+    }
+    switch (wiring) {
     case Wiring::Pre:
         l.ffn_norm = f.norm("ffn_norm", hp.n_embd);
         break;
@@ -48,7 +54,14 @@ Layer load_layer(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
         l.ffn_post = f.norm("post_ffw_norm", hp.n_embd);
         break;
     case Wiring::Parallel:
-        l.parallel = true;
+        if (f.has_tensor("attn_norm_2.weight")) { // then attn_norm belongs to the ffn
+            l.ffn_norm = l.mix_norm;
+            l.mix_norm = f.norm("attn_norm_2", hp.n_embd);
+        } else {
+            l.ffn_norm = f.norm("ffn_norm", hp.n_embd, arch.maybe_parallel ? Loader::Required : Loader::Optional);
+        }
+        l.ffn_reads_input = static_cast<bool>(l.ffn_norm);
+        l.parallel = !l.ffn_reads_input;
         break;
     }
 

@@ -30,6 +30,7 @@ struct PassContext {
     float residual_scale = 1.0f;
     float* x = nullptr;      // residual stream [n][n_embd]
     float* h = nullptr;      // its normalised copy [n][n_embd]
+    float* kept = nullptr;   // a copy of x at the start of a layer, if some layer needs it
     Q8Act* hq = nullptr;     // the same rounded to int8
     float* branch = nullptr; // output of a block before its post norm [n][n_embd]
     const RopeAngles* ropes = nullptr;
@@ -53,6 +54,7 @@ public:
     const float* layer_inputs() const { return c_.layer_inputs; }
     // [n][n_embd], as it is before the current block.
     const float* residual() const { return c_.x; }
+    const float* layer_input() const { return c_.kept; } // the same at the start of the layer, see Layer::keeps_input
 
     // Runs fn(begin, end) over [0, total); a step starts when the one before it is complete.
     template <typename F>
@@ -122,9 +124,10 @@ public:
         });
     }
 
-    // For the executor: normalises the residual stream, and starts a block. `scale` multiplies the residual
+    // For the executor: normalises x, which is [n][n_embd], and starts a block. `scale` multiplies the residual
     // stream after the output of the block was added.
-    Input normalised(const Norm& norm);
+    Input normalised(const Norm& norm, const float* x);
+    void keep_layer_input();
     void begin_block(const Norm& post, float scale = 1.0f) {
         post_ = &post;
         scale_ = scale;
