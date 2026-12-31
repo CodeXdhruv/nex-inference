@@ -12,6 +12,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <sched.h>
+#endif
+
 namespace eng::platform {
 
 namespace {
@@ -193,6 +199,45 @@ uint32_t cpu_count() {
         return 1;
     }
     return static_cast<uint32_t>(n);
+}
+
+uint32_t physical_cores() {
+    uint32_t cores = 0;
+#if defined(__APPLE__)
+    int32_t n = 0;
+    size_t size = sizeof(n);
+    if (::sysctlbyname("hw.physicalcpu", &n, &size, nullptr, 0) == 0 && n > 0) {
+        cores = static_cast<uint32_t>(n);
+    }
+#elif defined(__linux__)
+    // A core is counted at the first of its threads.
+    cpu_set_t usable;
+    CPU_ZERO(&usable);
+    if (::sched_getaffinity(0, sizeof(usable), &usable) != 0) {
+        return cpu_count();
+    }
+    cpu_set_t counted;
+    CPU_ZERO(&counted);
+    for (uint32_t i = 0; i < CPU_SETSIZE; ++i) {
+        if (!CPU_ISSET(i, &usable)) {
+            continue;
+        }
+        char path[96];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%u/topology/thread_siblings_list", i);
+        unsigned first = i;
+        if (std::FILE* f = std::fopen(path, "r"); f != nullptr) {
+            if (std::fscanf(f, "%u", &first) != 1 || first >= CPU_SETSIZE) {
+                first = i;
+            }
+            std::fclose(f);
+        }
+        if (!CPU_ISSET(first, &counted)) {
+            CPU_SET(first, &counted);
+            ++cores;
+        }
+    }
+#endif
+    return cores != 0 ? cores : cpu_count();
 }
 
 } // namespace eng::platform

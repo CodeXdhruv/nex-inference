@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(ENG_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
 option(ENG_ENABLE_METAL "Enable optional Apple Metal GPU backend" ON)
+option(ENG_SMALL "Smallest programs: link-time optimization and packed relocations (glibc 2.36)" OFF)
 
 if(ENG_ENABLE_SANITIZERS)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
@@ -14,6 +15,29 @@ if(ENG_ENABLE_SANITIZERS)
 endif()
 
 add_compile_options(-Wall -Wextra -Wpedantic)
+
+# Leave out what a program does not use.
+if(NOT MSVC)
+    add_compile_options(-ffunction-sections -fdata-sections)
+    if(APPLE)
+        add_link_options(-Wl,-dead_strip)
+    else()
+        add_link_options(-Wl,--gc-sections)
+    endif()
+endif()
+
+if(ENG_SMALL)
+    include(CheckIPOSupported)
+    include(CheckLinkerFlag)
+    check_ipo_supported()
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+    check_linker_flag(CXX -Wl,-z,pack-relative-relocs ENG_HAS_PACKED_RELOCS)
+    if(ENG_HAS_PACKED_RELOCS)
+        add_link_options(-Wl,-z,pack-relative-relocs)
+    endif()
+endif()
+
+find_package(Threads REQUIRED)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
     add_compile_options(-mcpu=native)
@@ -29,20 +53,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     endif()
 endif()
 
-# These run once, while loading.
+# Release builds use -O3 for the kernels, -Os for what runs once or between answers, and -O2 for the rest, which -O3 makes
+# larger but not faster.
 if(NOT MSVC)
-    set_source_files_properties(
-        src/model/arch.cpp
-        src/model/gguf.cpp
-        src/model/hparams.cpp
-        src/model/layer.cpp
-        src/model/loader.cpp
-        src/model/model.cpp
-        src/model/pretokenizer.cpp
-        src/model/special_tokens.cpp
-        src/model/tokenizer_load.cpp
-        src/model/unicode.cpp
-        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
+    string(REPLACE "-O3" "-O2" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+    file(GLOB kernels CONFIGURE_DEPENDS src/backend/*.cpp src/backend/*/*.cpp)
+    file(GLOB rarely_used CONFIGURE_DEPENDS src/api/*.cpp src/app/*.cpp src/model/*.cpp src/text/*.cpp)
+    list(REMOVE_ITEM rarely_used ${CMAKE_CURRENT_SOURCE_DIR}/src/model/tokenizer.cpp)
+    list(APPEND rarely_used src/runtime/prefix_cache.cpp src/runtime/session.cpp tools/nex.cpp tools/nex_server.cpp)
+    set_property(SOURCE ${kernels} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
+    set_property(SOURCE ${rarely_used} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
 endif()
 
 add_library(eng STATIC
@@ -84,9 +104,15 @@ add_library(eng STATIC
     src/runtime/prefix_cache.cpp
     src/runtime/drafter.cpp
     src/runtime/session.cpp
+    src/text/chat.cpp
+    src/text/jinja.cpp
+    src/text/jinja_parser.cpp
+    src/text/json.cpp
+    src/text/value.cpp
     src/api/engine.cpp
 )
 target_include_directories(eng PUBLIC include PRIVATE src)
+target_link_libraries(eng PUBLIC Threads::Threads)
 
 if(ENG_ENABLE_METAL AND APPLE)
     enable_language(OBJCXX)
@@ -94,6 +120,18 @@ if(ENG_ENABLE_METAL AND APPLE)
     target_compile_definitions(eng PRIVATE ENG_ENABLE_METAL=1)
     target_link_libraries(eng PRIVATE "-framework Metal" "-framework Foundation")
 endif()
+
+# What nex and nex_server share.
+add_library(nex_app STATIC
+    src/app/http.cpp
+    src/app/models.cpp
+    src/app/options.cpp
+    src/app/reply.cpp
+    src/app/serve.cpp
+    src/app/server.cpp
+)
+target_link_libraries(nex_app PUBLIC eng)
+target_include_directories(nex_app PUBLIC src)
 
 add_executable(inspect tools/inspect.cpp)
 target_link_libraries(inspect PRIVATE eng)
@@ -103,15 +141,14 @@ add_executable(eng_cli tools/cli.cpp)
 target_link_libraries(eng_cli PRIVATE eng)
 
 add_executable(nex tools/nex.cpp)
-target_link_libraries(nex PRIVATE eng)
-target_include_directories(nex PRIVATE src)
+target_link_libraries(nex PRIVATE nex_app)
 
 add_executable(nex_eval tools/nex_eval.cpp)
 target_link_libraries(nex_eval PRIVATE eng)
 target_include_directories(nex_eval PRIVATE src)
 
 add_executable(nex_server tools/nex_server.cpp)
-target_link_libraries(nex_server PRIVATE eng)
+target_link_libraries(nex_server PRIVATE nex_app)
 
 enable_testing()
 
@@ -171,3 +208,30 @@ add_executable(test_session tests/test_session.cpp)
 target_link_libraries(test_session PRIVATE eng)
 target_include_directories(test_session PRIVATE src)
 add_test(NAME test_session COMMAND test_session)
+
+add_executable(test_json tests/test_json.cpp)
+target_link_libraries(test_json PRIVATE eng)
+target_include_directories(test_json PRIVATE src)
+add_test(NAME test_json COMMAND test_json)
+
+add_executable(test_jinja tests/test_jinja.cpp)
+target_link_libraries(test_jinja PRIVATE eng)
+target_include_directories(test_jinja PRIVATE src)
+add_test(NAME test_jinja COMMAND test_jinja)
+
+add_executable(test_chat_template tests/test_chat_template.cpp)
+target_link_libraries(test_chat_template PRIVATE eng)
+target_include_directories(test_chat_template PRIVATE src)
+add_test(NAME test_chat_template COMMAND test_chat_template)
+
+add_executable(test_app tests/test_app.cpp)
+target_link_libraries(test_app PRIVATE nex_app)
+add_test(NAME test_app COMMAND test_app)
+
+add_executable(test_http tests/test_http.cpp)
+target_link_libraries(test_http PRIVATE nex_app)
+add_test(NAME test_http COMMAND test_http)
+
+add_executable(test_server tests/test_server.cpp)
+target_link_libraries(test_server PRIVATE nex_app)
+add_test(NAME test_server COMMAND test_server)

@@ -1,109 +1,69 @@
-# Build: tools, roadmap and testing
+# Building, testing, measuring
 
-## Tools
+## Build
 
-### Core
-| Need | Tool |
-|---|---|
-| Language | C++17 (C ABI outside) |
-| Build | CMake 3.22+ and Ninja |
-| Compiler | Clang (main), GCC and MSVC in CI |
-| Version control | Git |
-| Format and lint | clang-format, clang-tidy |
-| CI | GitHub Actions |
-
-### Debug and safety
-- AddressSanitizer and UndefinedBehaviorSanitizer on every test run
-- ThreadSanitizer for the thread pool
-- libFuzzer for the GGUF parser and tokenizer
-- lldb or gdb
-
-### Reference
-- llama.cpp, pinned to one commit: converting, quantizing, tensor dumps (`llama-eval-callback`), speed baseline
-- Python 3.11+ with `gguf` and `numpy` (tools and tests only)
-
-### Profiling
-| Platform | Tool |
-|---|---|
-| Linux | perf |
-| Apple | Instruments |
-| Android | simpleperf, Perfetto |
-
-### Mobile
-Android Studio with NDK (JNI for Kotlin), Xcode (Swift package).
-
-### Test models
-- SmolLM2-135M: fast development loop
-- Qwen2.5-0.5B-Instruct: second architecture
-- A 1B-class Llama: realistic benchmarks
-
-Record each file's source, licence and SHA-256. For Q4_0, quantize with `llama-quantize --pure` so large tensors do not get other quant types.
-
-### Build commands (once CMakeLists.txt exists)
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build build
     ctest --test-dir build --output-on-failure
 
-## Roadmap
+| option | default | |
+|---|---|---|
+| `ENG_ENABLE_SANITIZERS` | off | AddressSanitizer and UndefinedBehaviorSanitizer |
+| `ENG_SMALL` | off | smaller programs through link-time optimization; `libeng.a` can then only be linked by the same compiler |
+| `ENG_ENABLE_METAL` | on | the Metal backend, only on Apple systems |
 
-Estimates assume one developer who knows C++ and some SIMD. Core (M0-M4): about 2-4 months. M5-M7: about 3-5 more.
+The library is `eng`. The programs are `nex`, `nex_server`, and for work on the engine:
 
-### M0 Setup
-- [ ] Repo, CMake, CI, empty test
-- [ ] Pin llama.cpp, fetch test models
-Done when: CI passes on Linux and macOS.
+| program | |
+|---|---|
+| `inspect FILE` | all metadata and tensors of a GGUF file |
+| `eng_cli FILE TEXT` | example for the C API |
+| `nex_eval FILE IDS` | log-probabilities for given token ids, as JSON |
+| `nex_eval FILE --bench` | speed, as JSON |
 
-### M1 Loader and tokenizer
-- [ ] GGUF parser with bounds checks
-- [ ] `tools/inspect` prints metadata and tensors
-- [ ] BPE encode and decode
-Done when: token IDs match the reference and short fuzz runs find no crash.
+Release builds use `-O3` for the kernels, `-Os` for loading, text and the programs, and `-O2` for the rest. The linker drops what a program does
+not use.
 
-### M2 Scalar forward pass
-- [ ] F32 first, then Q8_0 and Q4_0
-- [ ] Llama graph, then Qwen2.5
-Done when: BUILD.md correctness passes.
+## Tests
 
-### M3 Runtime and API
-- [ ] KV cache, sampler, streaming, cancel, C API, small CLI
-Done when: CLI generates text and no allocation happens during decode.
+The tests need no model files: they write small models with random weights. Run them with sanitizers before a commit:
 
-### M4 Speed
-- [ ] Profile first
-- [ ] Thread pool, NEON matmul, dotprod and i8mm, AVX2
-- [ ] Weight repacking if profiling justifies it
-Done when: decode reaches 80% of the reference.
+    cmake -S . -B build-san -G Ninja -DENG_ENABLE_SANITIZERS=ON
 
-### M5 Mobile
-- [ ] Android and iOS builds, Kotlin and Swift bindings, sample apps
-Done when: both run on real phones.
+| test | |
+|---|---|
+| `test_gguf`, `test_model` | loading, also of broken files; the forward pass; rollback |
+| `test_scalar` | kernels against plain C++ |
+| `test_moe`, `test_latent_attention`, `test_recurrent` | the kinds of layers that are not plain attention or feed-forward |
+| `test_packed`, `test_plain_kernels` | kernels for repacked weights |
+| `test_tokenizer`, `test_runtime` | tokenizer; sampler, caches, drafting, JSON grammar |
+| `test_session` | whole answers: drafting, earlier texts, stop strings and JSON do not change what they should not |
+| `test_json`, `test_jinja`, `test_chat_template` | JSON; the template language against Python's Jinja2; messages to prompts |
+| `test_app`, `test_http`, `test_server` | options and model search; requests and replies; the whole server on a socket |
 
-### M6 Prefix cache and drafting
-Done when: F8 and F9 in PRODUCT.md pass.
+A bug gets a test before it gets a fix.
 
-### M7 Release v1
-- [ ] API docs, licence, size check, benchmarks published with settings
-Done when: every PRD requirement passes.
+## Correctness against llama.cpp
 
-## Testing and benchmarks
+Weights are quantized and activations are rounded to 8 bits, so two correct engines differ a little, and so does llama.cpp from itself when it reads
+a text in one batch or token by token. Equal text is therefore not the test. Compare log-probabilities at every position of a fixed text:
 
-### Correctness
-1. Unit tests for each kernel: scalar against a float reference, SIMD against scalar (include odd sizes).
-2. Tokenizer: English, Hindi, Punjabi, emoji, code, spaces, empty string, special tokens.
-3. Logits on fixed prompts against llama.cpp: start with F32. Suggested start: cosine similarity above 0.999. Set quantized limits from measured data and record them.
-4. Greedy output: compare 50 tokens. Small float differences can flip close choices, so inspect logits at the first mismatch.
-5. Drafting on against off: batched and single-token maths can round differently. Require the same tokens on the scalar backend; investigate any other mismatch.
-6. Malformed files: truncated, huge counts, bad offsets.
-7. Stress: cancel mid-run, full context, 1000 create and free cycles.
+1. Record the greedy answer of llama.cpp with the likeliest tokens and their log-probabilities at each step.
+2. Give the same ids to `nex_eval` and compare. The likeliest token should agree at least 94 % of the time, and where it does not, the two candidates
+   should be nearly equal. The mean difference of log-probabilities should be at most 0.15, or what llama.cpp shows against itself.
+3. For new model families use `nex_eval --float --kv f32`, which rounds nothing, and small models with random weights.
 
-### Benchmarks
-Measure: load time, time to first token, prefill tokens/s, decode tokens/s, peak memory, library size.
+If something is wrong, compare layer by layer and look for the first one that jumps.
 
-Method:
-- Release build, same model file, prompt, context and threads for both engines
-- One warm-up, then 5 runs; report median and range
-- Phones: unplugged, same starting temperature, plus one 10-minute run
-- Record device, OS, compiler, commit and flags
+## Speed
+
+Use the same file, prompt length, context and number of threads for both engines, on an idle machine. Alternate the two instead of running one after
+the other, and report medians. `nex bench MODEL --prompt 128 --decode 32 --reps 5` measures reading and answering separately; the time for loading is
+not in it. Record device, system, compiler, commit and flags.
+
+### Earlier measurements
+
+Made with the engine as it was before its forward pass was rewritten, on an Apple M5. They say nothing about the present one.
 
 | Date | Commit | Device | Model | Threads | Prefill | Decode | Peak RAM |
 |---|---|---|---|---|---|---|---|
@@ -126,5 +86,3 @@ Method:
 | 2026-12-30 | 7B | Apple M5 (`eng_cli` spin+fused) | Qwen2.5-Coder-7B Q4_K_M | 8 | — | 3.95 tok/s (16.19 s gen) | — |
 | 2026-12-30 | ref | Apple M5 (`llama.cpp` CPU) | Qwen2.5-Coder-7B Q4_K_M | auto | — | 3.63 tok/s (17.64 s wall) | — |
 
-### Merge gate
-Tests pass, sanitizers clean, no unexplained slowdown over 5%.

@@ -38,5 +38,6 @@ uint64_t available_memory();
 
 uint64_t now_ns();
 uint32_t cpu_count();
+uint32_t physical_cores(); // without hyperthreads, and not more than this process may use
 
 } // namespace eng::platform

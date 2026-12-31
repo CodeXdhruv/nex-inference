@@ -2,11 +2,13 @@
 
 #include "model/model.h"
 #include "runtime/session.h"
+#include "text/chat.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <memory>
 #include <new>
@@ -120,15 +122,64 @@ eng_params eng_model_params(const eng_model* m) {
     return p;
 }
 
-eng_status eng_chat_format(const eng_model* m, const eng_message* messages, size_t n, uint32_t, char** out) {
-    clear_error();
-    if (m == nullptr || out == nullptr || (messages == nullptr && n != 0)) {
-        set_error("model, messages and out must not be null");
-        return ENG_BAD_ARG;
+eng_status eng_chat_format(const eng_model* m, const eng_message* messages, size_t n, uint32_t flags, char** out) {
+    try {
+        clear_error();
+        if (m == nullptr || out == nullptr || (messages == nullptr && n != 0)) {
+            set_error("model, messages and out must not be null");
+            return ENG_BAD_ARG;
+        }
+        *out = nullptr;
+        size_t size = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (messages[i].role == nullptr || messages[i].content == nullptr) {
+                set_error("role and content of a message must not be null");
+                return ENG_BAD_ARG;
+            }
+            size += std::strlen(messages[i].content);
+        }
+        if (m->impl.chat_template.empty()) {
+            set_error("the model file has no chat template");
+            return ENG_UNSUPPORTED;
+        }
+
+        eng::text::Arena arena((size_t{64} << 20) + 16 * size);
+        const eng::Tokenizer& tokenizer = m->impl.tokenizer;
+        const std::string bos = tokenizer.decode_token(tokenizer.bos_id());
+        const std::string eos = tokenizer.decode_token(tokenizer.eos_id());
+        eng::text::ChatInput in;
+        in.source = m->impl.chat_template;
+        in.messages = eng::text::make_list(arena);
+        for (size_t i = 0; i < n; ++i) {
+            push(arena, *in.messages.list, eng::text::make_message(arena, messages[i].role, messages[i].content));
+        }
+        in.bos = bos;
+        in.eos = eos;
+        in.adds_bos = tokenizer.add_bos();
+        in.add_assistant = (flags & ENG_CHAT_ADD_ASSISTANT) != 0;
+        in.think = (flags & ENG_CHAT_THINK) != 0 ? 1 : (flags & ENG_CHAT_NO_THINK) != 0 ? 0 : -1;
+        in.now = static_cast<int64_t>(std::time(nullptr));
+        std::string prompt;
+        std::string err;
+        const bool ok = eng::text::chat_prompt(arena, in, prompt, err);
+        set_error(err); // may be a warning
+        if (!ok) {
+            return ENG_UNSUPPORTED;
+        }
+        *out = static_cast<char*>(std::malloc(prompt.size() + 1));
+        if (*out == nullptr) {
+            set_error("out of memory");
+            return ENG_NO_MEMORY;
+        }
+        std::memcpy(*out, prompt.c_str(), prompt.size() + 1);
+        return ENG_OK;
+    } catch (const eng::text::Error& e) {
+        set_error(e.message);
+        return ENG_UNSUPPORTED;
+    } catch (const std::exception&) {
+        set_error("out of memory");
+        return ENG_NO_MEMORY;
     }
-    *out = nullptr;
-    set_error("chat templates are not implemented");
-    return ENG_UNSUPPORTED;
 }
 
 void eng_string_free(char* s) {
