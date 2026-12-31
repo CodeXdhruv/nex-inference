@@ -152,13 +152,6 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
     }
 
     const uint32_t eos_id = model->tokenizer.eos_id();
-    auto is_stop_token = [&](uint32_t tok) -> bool {
-        if (tok == eos_id) {
-            return true;
-        }
-        const std::string piece = model->tokenizer.decode_token(tok);
-        return piece == "<end_of_turn>" || piece == "<|im_end|>" || piece == "<|eot_id|>";
-    };
     std::string utf8_buf;
     std::vector<uint32_t> json_indices;
 
@@ -218,7 +211,7 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
         }
 
         const uint32_t next = pick_next_token(sampler.sample(logits, exec.n_vocab()));
-        if (is_stop_token(next)) {
+        if (model->tokenizer.is_end(next)) {
             break;
         }
         if (!emit_token(next)) {

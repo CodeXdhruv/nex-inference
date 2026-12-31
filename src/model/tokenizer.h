@@ -32,6 +32,7 @@ public:
     const std::string& pre_type() const { return pre_type_; }
     bool is_spm() const { return is_spm_; }
     bool add_bos() const { return add_bos_; } // whether a prompt starts with the BOS token
+    bool is_end(uint32_t id) const;           // whether the token ends an answer
 
 private:
     std::vector<std::string> tokens_;

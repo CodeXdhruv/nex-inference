@@ -685,6 +685,14 @@ std::string Tokenizer::decode_token(uint32_t id) const {
     return decoded;
 }
 
+bool Tokenizer::is_end(uint32_t id) const {
+    if (id == eos_id_) {
+        return true;
+    }
+    const std::string piece = decode_token(id);
+    return piece == "<end_of_turn>" || piece == "<|im_end|>" || piece == "<|eot_id|>" || piece == "<|endoftext|>";
+}
+
 std::string Tokenizer::decode(const std::vector<uint32_t>& ids) const {
     std::string out;
     for (uint32_t id : ids) {
