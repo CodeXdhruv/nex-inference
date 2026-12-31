@@ -170,7 +170,10 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t f
     if (!w) {
         return w;
     }
-    w.bias = take_floats(name, ".bias", rows, 1, Optional);
+    // The bias of a tensor that holds equal matrices one behind the other may be [count, matrices].
+    const GgufTensorInfo* bias = gguf_.get_tensor(scope_ + name + ".bias");
+    const bool split = bias != nullptr && bias->dims.size() == 2;
+    w.bias = take_floats(name, ".bias", split ? count : rows, split ? rows / count : 1, Optional);
     if (w.bias != nullptr) {
         w.bias += first;
     }

@@ -60,6 +60,12 @@ void activate(const BackendOps& ops, Activation a, const float* gate, const floa
     case Activation::Relu2:
         apply(gate, up, out, n, [](float x) { return x > 0.0f ? x * x : 0.0f; });
         break;
+    case Activation::ClampedSwiglu: // always has a gate
+        for (int i = 0; i < n; ++i) {
+            const float g = std::min(gate[i], 7.0f);
+            out[i] = g / (1.0f + std::exp(-1.702f * g)) * (std::clamp(up[i], -7.0f, 7.0f) + 1.0f);
+        }
+        break;
     }
 }
 

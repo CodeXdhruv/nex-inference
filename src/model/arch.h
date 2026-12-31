@@ -22,7 +22,12 @@ enum class RopeLayout : uint8_t {
     HalvesSections, // Halves with interleaved M-RoPE sections
 };
 
-enum class Activation : uint8_t { Silu, Gelu, Relu2 };
+enum class Activation : uint8_t {
+    Silu,
+    Gelu,
+    Relu2,
+    ClampedSwiglu, // g sigmoid(1.702 g) (u + 1) with g <= 7 and |u| <= 7
+};
 
 enum class QkNorm : uint8_t {
     None,
@@ -37,6 +42,21 @@ enum class NoRope : uint8_t {
     EveryFourth, // layers 3, 7, 11, ... have no positions
     FullLayers,  // layers without a sliding window have none, if the model has a window
     Finetuned,   // no layer has them if rope.scaling.finetuned is false
+};
+
+// How the scores of a router become the weights of the experts, for files without expert_gating_func.
+enum class Gating : uint8_t {
+    Softmax,
+    Sigmoid,
+    FromFile, // the file must say
+};
+
+// An MLP next to the experts that sees every token.
+enum class SharedExpert : uint8_t {
+    None,
+    Optional,
+    Added,
+    Gated, // scaled by the sigmoid of a gate
 };
 
 // What some layers have instead of attention.
@@ -88,6 +108,11 @@ struct Arch {
     Multiplier logits{};        // logit_scale
     bool logits_divide = false; // by logit_scale
 
+    // Mixture-of-experts layers; whether a layer is one is up to the file.
+    Gating gating = Gating::Softmax;
+    SharedExpert shared_expert = SharedExpert::None;
+    bool norm_expert_weights = false; // to a sum of 1, unless expert_weights_norm says otherwise
+
     bool gated = false;            // attn_gate scales the output of attention by its sigmoid
     bool may_share_norm = false;   // Pre, but Parallel if the file has no ffn_norm
     bool plain_mlp = false;        // no gate
@@ -115,6 +140,13 @@ struct Arch {
         return a;
     }
     constexpr Arch scale_embd_at(uint8_t layers) const { Arch a = *this; a.scale_by_embd_layers = layers; return a; }
+    constexpr Arch experts(Gating g, SharedExpert shared, bool norm_weights) const {
+        Arch a = *this;
+        a.gating = g;
+        a.shared_expert = shared;
+        a.norm_expert_weights = norm_weights;
+        return a;
+    }
     constexpr Arch with(bool Arch::*flag) const { Arch a = *this; a.*flag = true; return a; }
     constexpr Arch with(Multiplier Arch::*m, Multiplier v) const { Arch a = *this; a.*m = v; return a; }
 };

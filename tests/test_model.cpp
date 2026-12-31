@@ -295,7 +295,7 @@ void test_bad_files() {
     });
     refused("unsupported type", [](tiny::File& f) { f.tensors["output.weight"].type = 30; });
     refused("unsupported architecture", [](tiny::File& f) { f.str("general.architecture", "nonesuch"); });
-    refused("mixture-of-experts", shape("blk.0.ffn_gate_inp.weight", {64, 8}));
+    refused("expert_count", shape("blk.0.ffn_gate_inp.weight", {64, 8}));
 
     refused("block_count", number("llama.block_count", 0));
     refused("block_count", number("llama.block_count", 1000000));
