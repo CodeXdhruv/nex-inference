@@ -461,18 +461,22 @@ int bench_command(Options& o) {
         return fail(err);
     }
     std::printf("%s, %s, %u threads, loaded in %.2f s\n", found.name.c_str(), exec.params().backend->name, ep.n_threads, seconds() - start);
-    std::vector<uint32_t> ids;
-    for (uint32_t i = 0; i < o.bench_prompt + o.bench_decode; ++i) {
-        ids.push_back((100 + i * 7919) % std::min<uint32_t>(5000, exec.n_vocab()));
+    std::vector<uint32_t> prompt;
+    for (uint32_t i = 0; i < o.bench_prompt; ++i) {
+        prompt.push_back((100 + i * 7919) % std::min<uint32_t>(5000, exec.n_vocab()));
     }
+    exec.set_best_only(true); // like a session at temperature 0
+    exec.set_logit_cap(false);
     std::vector<double> speeds[2]; // prefill, decode
     for (uint32_t r = 0; r < o.bench_repeat; ++r) {
         exec.state().reset();
         const double t0 = seconds();
-        bool ok = exec.eval(ids.data(), o.bench_prompt, eng::Logits::Last);
+        bool ok = exec.eval(prompt.data(), prompt.size(), eng::Logits::Last);
         const double t1 = seconds();
-        for (uint32_t i = 0; i < o.bench_decode; ++i) {
-            ok = ok && exec.eval(&ids[o.bench_prompt + i], 1, eng::Logits::Last);
+        for (uint32_t i = 0; i < o.bench_decode && ok; ++i) {
+            const float* logits = exec.logits();
+            const auto token = static_cast<uint32_t>(std::max_element(logits, logits + exec.n_vocab()) - logits);
+            ok = exec.eval(&token, 1, eng::Logits::Last);
         }
         if (!ok) {
             return fail("the model allows only " + std::to_string(exec.params().n_ctx) + " tokens");
@@ -485,6 +489,7 @@ int bench_command(Options& o) {
         std::printf("%-8s %6u tokens  %8.1f tokens/s  (%.1f to %.1f in %u runs)\n", i == 0 ? "prompt" : "answer", i == 0 ? o.bench_prompt : o.bench_decode,
                     speeds[i][speeds[i].size() / 2], speeds[i].front(), speeds[i].back(), o.bench_repeat);
     }
+    std::puts("The answer is made of the likeliest tokens (--temp 0), one at a time (--draft off).");
     return 0;
 }
 

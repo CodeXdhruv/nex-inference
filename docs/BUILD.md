@@ -59,7 +59,9 @@ If something is wrong, compare layer by layer and look for the first one that ju
 
 Use the same file, prompt length, context and number of threads for both engines, on an idle machine. Alternate the two instead of running one after
 the other, and report medians. `nex bench MODEL --prompt 128 --decode 32 --reps 5` measures reading and answering separately; the time for loading is
-not in it. Record device, system, compiler, commit and flags.
+not in it. It answers like `nex run --temp 0 --draft off`: the search for the likeliest token does not compute every logit, so with sampling, a
+penalty or JSON mode an answer takes a little longer. `nex_eval --bench` takes fixed tokens as the answer and computes every logit unless `--best`
+is given. Record device, system, compiler, commit and flags.
 
 ### Earlier measurements
 

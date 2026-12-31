@@ -57,7 +57,7 @@ constexpr Flag kFlags[] = {
     {Host, kServe, "host", "ADDRESS", "address to listen on (default: 127.0.0.1, only this machine)"},
     {Port, kServe, "port", "N", "(default: 8080)"},
     {Prompt, kBench, "prompt", "N", "tokens to read (default: 128)"},
-    {Decode, kBench, "decode", "N", "tokens to generate (default: 32)"},
+    {Decode, kBench, "decode", "N", "tokens to generate, as with --temp 0 --draft off (default: 32)"},
     {Repeat, kBench, "reps", "N", "runs, of which the median counts (default: 3)"},
 };
 
