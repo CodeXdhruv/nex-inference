@@ -281,7 +281,7 @@ void test_bad_files() {
     refused("rope_freqs.weight", shape("rope_freqs.weight", {11}));
     refused("feed_forward_length", number("llama.feed_forward_length", 0));
     refused("blk.0.ffn_gate.weight", number("llama.feed_forward_length", 0xFFFFFFFFu));
-    refused("one value per layer", [](tiny::File& f) { f.i32s("llama.feed_forward_length", {96}); });
+    refused("for every layer", [](tiny::File& f) { f.i32s("llama.feed_forward_length", {96}); });
     refused("negative", [](tiny::File& f) { f.i32s("llama.feed_forward_length", {96, -96}); });
     refused("not a finite float", [](tiny::File& f) { f.f32("llama.rope.freq_base", NAN); });
     refused("not an unsigned integer", [](tiny::File& f) { f.f32("llama.block_count", 2.0f); });

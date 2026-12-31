@@ -50,6 +50,8 @@ enum class WindowRope : uint8_t {
 struct Multiplier {
     enum Kind : uint8_t { One, SqrtEmbd, Key } kind = One;
     float fallback = 1.0f;
+    // The default is further multiplied by 1 / sqrt(layers) or by 1 / n_embd.
+    enum Per : uint8_t { Nothing, SqrtLayers, Embd } per = Nothing;
 };
 
 struct Arch {
@@ -61,9 +63,10 @@ struct Arch {
     NoRope no_rope = NoRope::Never;
 
     // Sliding window: layer i slides if i % period < period - 1; period 0 means there is none.
-    uint8_t window_period = 0;
+    uint8_t window_period = 0;       // 1: the file must say which layers slide
     uint8_t window_only_layers = 0;  // the window exists only in the model with this many layers
     uint32_t window_default = 0;     // size if the file has no attention.sliding_window; 0: then no window
+    static constexpr uint32_t kFromFile = UINT32_MAX; // as window_default: the file must have it
     WindowRope window_rope = WindowRope::Same;
 
     // Attention scores are divided by sqrt(head size), except:
@@ -75,8 +78,10 @@ struct Arch {
     Multiplier embed{};         // embedding_scale
     Multiplier residual{};      // residual_scale, applied to what a block adds
     Multiplier logits{};        // logit_scale
-    bool logits_divide = false;
+    bool logits_divide = false; // by logit_scale
 
+    bool gated = false;            // attn_gate scales the output of attention by its sigmoid
+    bool may_share_norm = false;   // Pre, but Parallel if the file has no ffn_norm
     bool plain_mlp = false;        // no gate
     bool fused_glu = false;        // gate and up are one tensor, gate rows first
     bool untied = false;           // output.weight is required

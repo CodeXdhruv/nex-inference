@@ -19,6 +19,10 @@ struct RopeSpec {
     const float* factors = nullptr;
     const float* long_factors = nullptr;
 
+    // Interleaved M-RoPE: pairs take turns between time, height and width, as many as each section says. All
+    // three equal the position for text; pairs left over belong to a fourth coordinate, which is 0.
+    std::vector<uint32_t> sections;
+
     bool yarn = false;
     float beta_fast = 32.0f;
     float beta_slow = 1.0f;

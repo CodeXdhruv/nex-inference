@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace eng {
 
@@ -17,6 +18,8 @@ std::vector<float> rope_frequencies(const RopeSpec& spec, uint32_t n_ctx) {
     const float low = spec.yarn ? std::max(0.0f, std::floor(pair_with_turns(spec.beta_fast))) : 0.0f;
     const float high = spec.yarn ? std::min(n_rot - 1.0f, std::ceil(pair_with_turns(spec.beta_slow))) : 0.0f;
 
+    const uint32_t sections = std::accumulate(spec.sections.begin(), spec.sections.end(), 0u);
+
     std::vector<float> freqs(spec.n_rot / 2);
     for (size_t i = 0; i < freqs.size(); ++i) {
         const float pair = static_cast<float>(i);
@@ -28,6 +31,12 @@ std::vector<float> rope_frequencies(const RopeSpec& spec, uint32_t n_ctx) {
         if (spec.yarn) {
             const float ramp = std::clamp((pair - low) / std::max(0.001f, high - low), 0.0f, 1.0f);
             scale = scale * ramp + (1.0f - ramp);
+        }
+        if (sections != 0) {
+            const uint32_t turn = static_cast<uint32_t>(i) % sections;
+            if (turn >= 3 * spec.sections[turn % 3]) {
+                f = 0.0f;
+            }
         }
         freqs[i] = f * scale;
     }

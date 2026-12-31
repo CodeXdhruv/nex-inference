@@ -9,8 +9,8 @@ using R = RopeLayout;
 using A = Activation;
 using M = Multiplier;
 
-constexpr M kSqrtEmbd{M::SqrtEmbd, 0.0f};
-constexpr M kKey{M::Key, 1.0f};
+constexpr M kSqrtEmbd{M::SqrtEmbd, 1.0f, M::Nothing};
+constexpr M kKey{M::Key, 1.0f, M::Nothing};
 
 // To add an ordinary transformer, add its row; spec: which norms, which RoPE pairing, which activation,
 // then whatever deviates. Loading fails if a tensor of the file is left unused, so a wrong row rarely passes.
@@ -31,6 +31,31 @@ constexpr Arch kArchs[] = {
     Arch{"granite", W::Pre, R::Pairs, A::Silu}
         .with(&Arch::embed, kKey).with(&Arch::residual, kKey).with(&Arch::logits, kKey).with(&Arch::logits_divide)
         .with(&Arch::scale_from_key).no_positions(NoRope::Finetuned),
+
+    // Checked on random weights only, against llama.cpp's logits.
+    Arch{"arcee", W::Pre, R::Pairs, A::Relu2}.with(&Arch::plain_mlp),
+    Arch{"chatglm", W::Pre, R::Pairs, A::Silu}.with(&Arch::fused_glu),
+    Arch{"cohere2", W::Parallel, R::Pairs, A::Silu}
+        .window(4, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers).with(&Arch::logits, kKey),
+    Arch{"command-r", W::Parallel, R::Pairs, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::logits, kKey),
+    Arch{"ernie4_5", W::Pre, R::Pairs, A::Silu}.with(&Arch::ignores_out_bias),
+    Arch{"exaone", W::Pre, R::Halves, A::Silu},
+    Arch{"exaone4", W::Post, R::Halves, A::Silu}
+        .qk(QkNorm::Head).window(4, 4096, WindowRope::Same, 64).no_positions(NoRope::FullLayers),
+    Arch{"glm4", W::Sandwich, R::Pairs, A::Silu}.with(&Arch::fused_glu),
+    Arch{"hunyuan-dense", W::Pre, R::Halves, A::Silu}.qk(QkNorm::HeadPost),
+    Arch{"internlm2", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
+    Arch{"maincoder", W::Pre, R::Pairs, A::Silu}.qk(QkNorm::HeadPost),
+    Arch{"minicpm", W::Pre, R::Pairs, A::Silu}
+        .with(&Arch::embed, {M::Key, 12.0f, M::Nothing}).with(&Arch::residual, {M::Key, 1.4f, M::SqrtLayers})
+        .with(&Arch::logits, {M::Key, 256.0f, M::Embd}).with(&Arch::logits_divide),
+    Arch{"nemotron", W::Pre, R::Halves, A::Relu2}.with(&Arch::plain_mlp).with(&Arch::untied),
+    Arch{"phi2", W::Parallel, R::Halves, A::Gelu}.with(&Arch::plain_mlp).with(&Arch::untied),
+    Arch{"qwen3vl", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head),
+    Arch{"seed_oss", W::PreAlias, R::Halves, A::Silu},
+    Arch{"spark2_5", W::Pre, R::Halves, A::Gelu}.window(1, Arch::kFromFile, WindowRope::Same).with(&Arch::gated),
+    Arch{"stablelm", W::Pre, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::may_share_norm).with(&Arch::untied),
+    Arch{"starcoder2", W::Pre, R::Halves, A::Gelu}.with(&Arch::plain_mlp),
 };
 
 } // namespace

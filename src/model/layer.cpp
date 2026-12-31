@@ -39,10 +39,16 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
     if (arch.qk_norm != QkNorm::None) {
         const bool full = arch.qk_norm == QkNorm::Full;
         const auto need = arch.qk_norm == QkNorm::HeadOptional ? Loader::Optional : Loader::Required;
-        a->q_norm = f.norm("attn_q_norm", full ? q_dim : dim, need);
-        a->k_norm = f.norm("attn_k_norm", full ? kv_dim : dim, a->q_norm ? Loader::Required : need);
+        a->norm_per_head = !full && f.rows_in_file("attn_q_norm.weight") > 1;
+        a->q_norm = f.norm("attn_q_norm", full ? q_dim : dim, need, a->norm_per_head ? hp.n_heads[i] : 1);
+        a->k_norm = f.norm("attn_k_norm", full ? kv_dim : dim, a->q_norm ? Loader::Required : need,
+                           a->norm_per_head ? hp.n_kv_heads[i] : 1);
         a->norm_place = full ? Attention::FullNorm
                              : arch.qk_norm == QkNorm::HeadPost ? Attention::HeadNormAfterRope : Attention::HeadNorm;
+    }
+    if (arch.gated) {
+        const bool per_head = f.rows_in_file("attn_gate.weight") == hp.n_heads[i];
+        a->gate = f.weight("attn_gate", embd, per_head ? hp.n_heads[i] : q_dim);
     }
     a->window = kind == 1 ? hp.window : 0;
     a->rope = hp.has_rope[i] != 0 ? static_cast<int>(kind) : -1;
@@ -79,7 +85,8 @@ Layer load_layer(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
     if (arch.wiring != Wiring::Post) {
         l.mix_norm = f.norm("attn_norm", hp.n_embd);
     }
-    switch (arch.wiring) {
+    const bool shared = arch.may_share_norm && !f.has_tensor("ffn_norm.weight");
+    switch (shared ? Wiring::Parallel : arch.wiring) {
     case Wiring::Pre:
         l.ffn_norm = f.norm("ffn_norm", hp.n_embd);
         break;

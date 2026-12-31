@@ -85,7 +85,7 @@ std::string Loader::str(const char* key, const char* fallback) {
     return out;
 }
 
-std::vector<uint32_t> Loader::per_layer(const char* key, uint32_t n, uint32_t fallback) {
+std::vector<uint32_t> Loader::list(const char* key, uint32_t n, uint32_t fallback) {
     const GgufValue* v = find(key);
     if (v == nullptr) {
         return std::vector<uint32_t>(n, fallback);
@@ -97,7 +97,7 @@ std::vector<uint32_t> Loader::per_layer(const char* key, uint32_t n, uint32_t fa
     const GgufArray& a = std::get<GgufArray>(v->data);
     const bool bytes = a.elem_type == GgufType::Bool;
     if ((!bytes && a.elem_type != GgufType::U32 && a.elem_type != GgufType::I32) || a.count < n) {
-        fail({prefix_, key, " must be an array of integers or bools with one value per layer"});
+        fail({prefix_, key, " must have an integer or bool for every layer"});
         return std::vector<uint32_t>(n, fallback);
     }
     std::vector<uint32_t> out(n);
@@ -151,6 +151,11 @@ Tensor Loader::take(const char* base, const char* suffix, uint64_t cols, uint64_
     return Tensor{data, type->type, cols, rows};
 }
 
+uint64_t Loader::rows_in_file(const char* name) const {
+    const GgufTensorInfo* info = gguf_.get_tensor(scope_ + name);
+    return info == nullptr ? 0 : info->dims.size() > 1 ? info->dims[1] : 1;
+}
+
 Tensor Loader::tensor(const char* name, uint64_t cols, uint64_t rows, Need need) {
     return take(name, "", cols, rows, need);
 }
@@ -165,7 +170,7 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t f
     if (!w) {
         return w;
     }
-    w.bias = take_floats(name, ".bias", rows, Optional);
+    w.bias = take_floats(name, ".bias", rows, 1, Optional);
     if (w.bias != nullptr) {
         w.bias += first;
     }
@@ -181,8 +186,8 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t f
     return w;
 }
 
-const float* Loader::take_floats(const char* name, const char* suffix, uint64_t count, Need need) {
-    const Tensor t = take(name, suffix, count, 1, need);
+const float* Loader::take_floats(const char* name, const char* suffix, uint64_t cols, uint64_t rows, Need need) {
+    const Tensor t = take(name, suffix, cols, rows, need);
     if (t.data != nullptr && t.type != TensorType::F32) {
         fail({"tensor ", scope_, name, suffix, " must be F32"});
         return nullptr;
@@ -191,14 +196,14 @@ const float* Loader::take_floats(const char* name, const char* suffix, uint64_t 
 }
 
 const float* Loader::floats(const char* name, uint64_t count, Need need) {
-    return take_floats(name, "", count, need);
+    return take_floats(name, "", count, 1, need);
 }
 
-Norm Loader::norm(const char* name, uint64_t n, Need need) {
+Norm Loader::norm(const char* name, uint64_t n, Need need, uint64_t copies) {
     Norm norm;
-    norm.w = take_floats(name, ".weight", n, need);
+    norm.w = take_floats(name, ".weight", n, copies, need);
     if (norm) {
-        norm.b = take_floats(name, ".bias", n, Optional);
+        norm.b = copies == 1 ? take_floats(name, ".bias", n, 1, Optional) : nullptr;
         norm.n = static_cast<int>(n);
         norm.eps = norm_eps_;
         norm.center = layer_norm_;

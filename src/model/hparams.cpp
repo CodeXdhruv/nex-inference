@@ -12,12 +12,15 @@ namespace {
 constexpr uint32_t kMaxHeads = 1u << 16;
 constexpr uint32_t kMaxHeadDim = 1u << 16;
 
-float multiplier(Loader& f, const Multiplier& m, const char* key, uint32_t n_embd) {
+float multiplier(Loader& f, const Multiplier& m, const char* key, const Hparams& hp) {
     switch (m.kind) {
     case Multiplier::One: break;
-    case Multiplier::SqrtEmbd: return std::sqrt(static_cast<float>(n_embd));
+    case Multiplier::SqrtEmbd: return std::sqrt(static_cast<float>(hp.n_embd));
     case Multiplier::Key: {
-        const float v = f.f32(key, m.fallback);
+        const float per = m.per == Multiplier::SqrtLayers ? std::sqrt(static_cast<float>(hp.n_layers))
+                          : m.per == Multiplier::Embd     ? static_cast<float>(hp.n_embd)
+                                                          : 1.0f;
+        const float v = f.f32(key, m.fallback / per);
         return v != 0.0f ? v : 1.0f;
     }
     }
@@ -29,13 +32,17 @@ void read_window(Loader& f, const Arch& arch, Hparams& hp) {
     if (arch.window_period == 0 || (arch.window_only_layers != 0 && arch.window_only_layers != hp.n_layers)) {
         return;
     }
-    hp.window = f.u32("attention.sliding_window", arch.window_default);
+    const char* size = "attention.sliding_window";
+    // The pattern is a number (the period) or says for each layer whether it slides.
+    const char* key = "attention.sliding_window_pattern";
+    hp.window = arch.window_default == Arch::kFromFile ? f.u32(size) : f.u32(size, arch.window_default);
+    if (arch.window_period == 1 && !f.is_array(key)) {
+        f.fail({"missing metadata key: ", key});
+    }
     if (hp.window == 0) {
         return;
     }
-    // The pattern is a number (the period) or says for each layer whether it slides.
-    const char* key = "attention.sliding_window_pattern";
-    hp.sliding = f.per_layer(key, hp.n_layers, arch.window_period);
+    hp.sliding = f.list(key, hp.n_layers, arch.window_period);
     if (!f.is_array(key)) {
         for (uint32_t i = 0; i < hp.n_layers; ++i) {
             const uint32_t period = hp.sliding[i];
@@ -77,6 +84,17 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
         !(factor > 0.0f) || full.original_ctx == 0 || !(full.beta_fast > 0.0f) || !(full.beta_slow > 0.0f)) {
         f.fail("invalid RoPE metadata");
         return;
+    }
+    if (arch.rope == RopeLayout::HalvesSections) {
+        const std::vector<uint32_t> s = f.list("rope.dimension_sections", 4, 0);
+        full.sections.assign(s.begin(), s.end());
+        uint64_t sum = 0;
+        for (uint32_t v : s) {
+            sum += v;
+        }
+        if (sum == 0 || sum > full.n_rot) {
+            f.fail("invalid rope.dimension_sections");
+        }
     }
     full.factors = f.floats("rope_freqs.weight", full.n_rot / 2, Loader::Optional);
     if (full.factors == nullptr) {
@@ -129,12 +147,12 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
     hp.n_layers = blocks - extra;
     hp.n_extra_layers = extra;
 
-    hp.n_heads = f.per_layer("attention.head_count", hp.n_layers, 0);
-    hp.n_kv_heads = f.per_layer("attention.head_count_kv", hp.n_layers, 0);
+    hp.n_heads = f.list("attention.head_count", hp.n_layers, 0);
+    hp.n_kv_heads = f.list("attention.head_count_kv", hp.n_layers, 0);
     if (!f.has_key("attention.head_count_kv")) {
         hp.n_kv_heads = hp.n_heads;
     }
-    hp.n_ff = f.per_layer("feed_forward_length", hp.n_layers, 0);
+    hp.n_ff = f.list("feed_forward_length", hp.n_layers, 0);
     for (uint32_t i = 0; i < hp.n_layers; ++i) {
         const uint32_t h = hp.n_heads[i];
         const uint32_t k = hp.n_kv_heads[i];
@@ -173,9 +191,9 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
     if (arch.log_temperature) {
         hp.temperature = f.f32("attention.temperature_scale", 0.0f);
     }
-    hp.embed_scale = multiplier(f, arch.embed, "embedding_scale", hp.n_embd);
-    hp.residual_scale = multiplier(f, arch.residual, "residual_scale", hp.n_embd);
-    hp.logit_scale = multiplier(f, arch.logits, "logit_scale", hp.n_embd);
+    hp.embed_scale = multiplier(f, arch.embed, "embedding_scale", hp);
+    hp.residual_scale = multiplier(f, arch.residual, "residual_scale", hp);
+    hp.logit_scale = multiplier(f, arch.logits, "logit_scale", hp);
     if (arch.logits_divide) {
         hp.logit_scale = 1.0f / hp.logit_scale;
     }

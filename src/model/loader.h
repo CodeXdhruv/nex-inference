@@ -44,13 +44,15 @@ public:
     float f32(const char* key, float fallback); // must be finite
     bool flag(const char* key, bool fallback);
     std::string str(const char* key, const char* fallback);
-    // One value per layer. The file may hold a single number or bool for all, or an array with at least n.
-    std::vector<uint32_t> per_layer(const char* key, uint32_t n, uint32_t fallback);
+    // n numbers or bools, usually one per layer. The file may hold a single one for all or an array with at least n.
+    std::vector<uint32_t> list(const char* key, uint32_t n, uint32_t fallback);
 
     // Tensors. Names are relative to a layer after enter_layer(i): "attn_q" is then "blk.<i>.attn_q".
     enum Need { Required, Optional };
     void enter_layer(uint32_t i) { scope_ = "blk." + std::to_string(i) + "."; }
     bool has_tensor(const char* name) const { return gguf_.get_tensor(scope_ + name) != nullptr; }
+    // Rows the file claims for a tensor, 0 if it is missing. Only for choosing between known layouts.
+    uint64_t rows_in_file(const char* name) const;
 
     // The one place where tensors are taken from the file. It must have exactly [cols, rows] values (rows may
     // span several dimensions). A missing optional tensor gives data == nullptr.
@@ -64,8 +66,8 @@ public:
     // `count` floats, or nullptr if the tensor is optional and missing.
     const float* floats(const char* name, uint64_t count, Need need = Required);
 
-    // name.weight and, if present, name.bias of n values.
-    Norm norm(const char* name, uint64_t n, Need need = Required);
+    // name.weight and, if present, name.bias of n values. `copies` > 1: that many weights one after the other.
+    Norm norm(const char* name, uint64_t n, Need need = Required, uint64_t copies = 1);
     void set_norm(bool layer_norm, float eps);
 
     // Fails if the file has a tensor that nobody asked for: the model would silently compute something else.
@@ -76,7 +78,7 @@ private:
     const GgufValue* find(const char* key) const { return gguf_.get_kv(prefix_ + key); }
     // The tensor called scope + name + suffix.
     Tensor take(const char* name, const char* suffix, uint64_t cols, uint64_t rows, Need need);
-    const float* take_floats(const char* name, const char* suffix, uint64_t count, Need need);
+    const float* take_floats(const char* name, const char* suffix, uint64_t cols, uint64_t rows, Need need);
 
     const GgufFile& gguf_;
     const uint8_t* data_;
