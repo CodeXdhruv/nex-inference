@@ -12,7 +12,7 @@ namespace eng {
 namespace {
 
 // Queries that read the keys of one head together, so that each key is converted only once.
-constexpr int kQueries = 8;
+constexpr int kQueries = 16;
 
 } // namespace
 
