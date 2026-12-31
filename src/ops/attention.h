@@ -34,6 +34,7 @@ struct Attention final : Mixer {
 private:
     void norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads, int step) const;
     void place(Pass& p, uint32_t t, float* q, float* k) const;
+    void apply_gate(const float* g, int head, float* o) const;
     void attend(Pass& p, const KvState& kv, int head, uint32_t pos, const float* q, float* o, float* scores) const;
 };
 

@@ -24,10 +24,6 @@ void softmax(float* x, int n) {
     }
 }
 
-float sigmoid(float x) {
-    return 1.0f / (1.0f + std::exp(-x));
-}
-
 } // namespace
 
 std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
@@ -144,6 +140,15 @@ void Attention::place(Pass& p, uint32_t t, float* qt, float* kt) const {
     }
 }
 
+// Scales the output of head h by its gate. `g` holds the gate inputs of one token: a row of `gate` or of `q`.
+void Attention::apply_gate(const float* g, int h, float* o) const {
+    const bool one_per_head = gate && gate.rows() == n_heads;
+    g += gate ? (one_per_head ? h : h * head_dim) : h * q_step + head_dim;
+    for (int d = 0; d < head_dim; ++d) {
+        o[d] *= 1.0f / (1.0f + std::exp(-g[one_per_head ? 0 : d]));
+    }
+}
+
 // One head of one token: o = softmax(q . keys) . values
 void Attention::attend(Pass& p, const KvState& kv, int head, uint32_t pos, const float* qh, float* o, float* scores) const {
     const uint32_t kv_head = static_cast<uint32_t>(head / (n_heads / n_kv_heads));
@@ -196,7 +201,6 @@ void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
     } else {
         p.project({{&q, qs, qw}, {&k, ks, kd}, {&v, vs, kd}}, in);
     }
-    const bool head_gate = gate && gate.rows() == n_heads;
 
     p.each(n, p.grain(8 * (q_dim + static_cast<int>(kd))), [&](int t0, int t1) {
         for (int t = t0; t < t1; ++t) {
@@ -221,16 +225,8 @@ void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
                 const size_t at = static_cast<size_t>(t) * qd + static_cast<size_t>(h) * static_cast<size_t>(head_dim);
                 const float* qh = qs + static_cast<size_t>(t) * qw + static_cast<size_t>(h) * static_cast<size_t>(q_step);
                 attend(p, kv, h, p.pos() + static_cast<uint32_t>(t), qh, os + at, scores);
-                if (head_gate) {
-                    const float g = sigmoid(gs[t * n_heads + h]);
-                    for (int d = 0; d < head_dim; ++d) {
-                        os[at + static_cast<size_t>(d)] *= g;
-                    }
-                } else if (gate || q_step != head_dim) {
-                    const float* g = gate ? gs + at : qh + head_dim;
-                    for (int d = 0; d < head_dim; ++d) {
-                        os[at + static_cast<size_t>(d)] *= sigmoid(g[d]);
-                    }
+                if (gate || q_step != head_dim) {
+                    apply_gate(gate ? gs + static_cast<size_t>(t) * gate.t.rows : qs + static_cast<size_t>(t) * qw, h, os + at);
                 }
                 if (hq != nullptr && whole_blocks) {
                     p.ops().quantize_q8(os + at, hq + at / 32, static_cast<uint64_t>(head_dim));
