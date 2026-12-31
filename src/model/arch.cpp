@@ -115,6 +115,9 @@ constexpr Arch kArchs[] = {
     Arch{"lfm2", W::Pre, R::Halves, A::Silu}
         .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).window(Arch::kEveryLayer, 0, WindowRope::Same)
         .last_norm_called("token_embd_norm"),
+    Arch{"lfm2moe", W::Pre, R::Halves, A::Silu}
+        .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).last_norm_called("token_embd_norm")
+        .experts(G::FromFile, S::None, true),
     Arch{"maincoder", W::Pre, R::Pairs, A::Silu}.qk(QkNorm::HeadPost),
     Arch{"maple", W::Pre, R::Halves, A::LimitedGate}
         .qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers)
@@ -142,6 +145,8 @@ constexpr Arch kArchs[] = {
     Arch{"qwen2vl", W::Pre, R::Halves, A::Silu},
     Arch{"qwen3vl", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head),
     Arch{"qwen3vlmoe", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head).experts(G::Softmax, S::None, true),
+    Arch{"qwen35moe", W::PreAlias, R::HalvesSections, A::Silu}
+        .mixer(OtherMixer::GatedDelta).qk(QkNorm::Head).with(&Arch::gate_in_q).experts(G::Softmax, S::Gated, true),
     Arch{"seed_oss", W::PreAlias, R::Halves, A::Silu},
     Arch{"smallthinker", W::Pre, R::Halves, A::Relu}
         .window(4, 0, WindowRope::Same).with(&Arch::window_full_first).no_positions(NoRope::FullLayers)
