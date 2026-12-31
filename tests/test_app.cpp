@@ -1,6 +1,7 @@
-// What the programs share: finding models and reading options.
+// What the programs share: finding models, reading options, taking answers apart.
 #include "app/models.h"
 #include "app/options.h"
+#include "app/reply.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -157,11 +158,46 @@ void test_options() {
     CHECK(p.draft_max == 0 && p.kv_type == 1 && p.seed == UINT64_MAX && p.n_threads > 0);
 }
 
+// Reasoning and answer, with the text arriving in pieces of every size.
+void split(const char* prompt, const std::string& text, const char* reasoning, const char* answer) {
+    for (size_t size = 1; size <= text.size(); ++size) {
+        ReplySplitter s(prompt);
+        for (size_t i = 0; i < text.size(); i += size) {
+            s.add(std::string_view(text).substr(i, size));
+        }
+        s.finish();
+        expect(s.reasoning, reasoning);
+        expect(s.answer, answer);
+    }
+}
+
+void test_splitter() {
+    split("", "Hello", "", "Hello");
+    split("", " Hello <think>", "", " Hello <think>");
+    split("", "<thin", "", "<thin");
+    split("", "<think>\na < b </thin\n</think>\n\nHello\n", "a < b </thin", "Hello\n");
+    split("", "<think>\n\n</think>\n\nHello", "", "Hello");
+    split("", "<think>\nnot done", "not done", "");
+    split("x<think>\n", "why\n\nso</think>Hello", "why\n\nso", "Hello");
+    split("x<think>\n\n</think>\n\n", "Hello", "", "Hello");
+    split("", "[THINK]a[/THINK]b", "a", "b");
+    split("", "<|channel>thought\na<channel|>b", "a", "b");
+    split("", "<|channel|>analysis<|message|>a<|end|><|start|>assistant<|channel|>final<|message|>b", "a", "b");
+    split("", "<|channel|>final<|message|>b", "", "b");
+    ReplySplitter s("");
+    s.add("<think>abc");
+    CHECK(s.reasoning == "abc"); // is not held back
+    s.add("d\n");
+    CHECK(s.reasoning == "abcd");
+    CHECK(with_reasoning("", "a") == "a");
+}
+
 } // namespace
 
 int main() {
     test_models();
     test_options();
+    test_splitter();
     std::printf("app tests passed\n");
     return 0;
 }

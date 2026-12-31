@@ -39,6 +39,7 @@ if(NOT MSVC)
         src/model/model.cpp
         src/app/models.cpp
         src/app/options.cpp
+        src/app/reply.cpp
         src/text/chat.cpp
         src/text/jinja.cpp
         src/text/jinja_parser.cpp
@@ -98,6 +99,7 @@ endif()
 add_library(nex_app STATIC
     src/app/models.cpp
     src/app/options.cpp
+    src/app/reply.cpp
 )
 target_link_libraries(nex_app PUBLIC eng)
 target_include_directories(nex_app PUBLIC src)
