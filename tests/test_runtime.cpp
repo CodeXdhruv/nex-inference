@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -78,83 +79,102 @@ static void check_same_state(eng::State& a, eng::State& b, uint32_t n) {
 static void test_prefix_cache() {
     eng::State state;
     init_state(state);
-    const uint64_t model_key = 0x123456789ABCDEF0ULL;
     const std::vector<uint32_t> prompt = {10, 20, 30, 40};
     fill_state(state, 4);
-    const std::vector<float> expected_logits = {0.5f, -1.25f, 3.0f, 2.5f};
+    CHECK(state.keeps_all() && state.can_truncate(0) && !state.can_truncate(5));
 
     eng::PrefixCache cache;
-    cache.save(model_key, kMaxCtx, prompt, state, expected_logits.data(), expected_logits.size());
-
-    CHECK(cache.match_prefix(model_key + 1, kMaxCtx, prompt) == 0);
-    CHECK(cache.match_prefix(model_key, kMaxCtx + 1, prompt) == 0);
-    CHECK(cache.match_prefix(model_key, kMaxCtx, prompt) == 4);
-    CHECK(cache.match_prefix(model_key, kMaxCtx, {10, 20, 99}) == 2);
+    cache.put(prompt, state); // there is no memory for it yet
+    CHECK(cache.count() == 0);
+    cache.set_limit(1 << 20);
+    cache.put({10, 20, 30}, state); // not what the state holds
+    CHECK(cache.count() == 0);
+    cache.put(prompt, state);
+    cache.put(prompt, state);
+    CHECK(cache.count() == 1 && cache.bytes() == 4 * sizeof(uint32_t) + state.snapshot_bytes());
 
     eng::State restored;
     init_state(restored);
-    std::vector<float> restored_logits;
-    CHECK(cache.restore(4, restored, restored_logits));
-    CHECK(restored_logits.size() == expected_logits.size());
-    for (size_t i = 0; i < expected_logits.size(); ++i) {
-        CHECK(near(restored_logits[i], expected_logits[i]));
-    }
+    CHECK(cache.find({10, 20, 30, 40, 50}, 5) == 4);
+    CHECK(cache.find({10, 20, 30, 40, 50}, 3) == 3);
+    CHECK(cache.find({11, 20}, 2) == 0);
+    CHECK(cache.restore({10, 20, 30, 40, 50}, 5, restored) == 4);
     check_same_state(restored, state, 4);
-
-    // The logits belong to the full prompt, so a shorter prefix must not return them.
-    restored_logits.clear();
-    CHECK(cache.restore(2, restored, restored_logits));
-    CHECK(restored_logits.empty());
+    CHECK(cache.restore({10, 20, 99}, 3, restored) == 2);
     check_same_state(restored, state, 2);
-    CHECK(!cache.restore(5, restored, restored_logits));
+    CHECK(cache.restore({11}, 1, restored) == 0 && restored.pos() == 0);
 
-    cache.clear();
-    CHECK(cache.match_prefix(model_key, kMaxCtx, prompt) == 0);
+    // A longer text replaces its beginning, another text goes next to it, and the budget drops the oldest.
+    fill_state(restored, 2);
+    CHECK(restored.pos() == 2);
+    cache.put({7, 8}, restored);
+    CHECK(cache.count() == 2);
+    cache.put({10, 20}, restored); // known already
+    CHECK(cache.count() == 2);
+    CHECK(cache.find({7}, 1) == 1); // now the one used last
+    cache.set_limit(cache.bytes() - 1);
+    CHECK(cache.count() == 1 && cache.find(prompt, 4) == 0 && cache.find({7, 8}, 2) == 2);
+
+    // A state that cannot be cut only helps a text that contains all of it.
+    cache.set_limit(1 << 20);
+    cache.set_cut(false);
+    cache.put(prompt, state);
+    CHECK(cache.find({10, 20, 30}, 3) == 0 && cache.find({10, 20, 30, 40, 50}, 3) == 0);
+    CHECK(cache.find({10, 20, 30, 40, 50}, 5) == 4);
 }
 
-static void test_prefix_cache_disk() {
-    const char* tmp = std::getenv("TMPDIR");
-    const std::string path = std::string(tmp != nullptr ? tmp : "/tmp") + "/nex_prefix_cache_test.bin";
-    const char* cache_path = path.c_str();
-
+static void test_prefix_cache_file() {
+    const std::string path = std::string(std::getenv("TMPDIR")) + "/cache.bin";
     eng::State state;
     init_state(state);
-    const uint64_t model_key = 0x123456789ABCDEF0ULL;
-    const std::vector<uint32_t> prompt = {10, 20, 30, 40};
     fill_state(state, 4);
-    const std::vector<float> expected_logits = {0.5f, -1.25f, 3.0f, 2.5f};
-
+    const std::vector<uint32_t> prompt = {10, 20, 30, 40};
     eng::PrefixCache cache;
-    cache.save(model_key, kMaxCtx, prompt, state, expected_logits.data(), expected_logits.size());
-    CHECK(cache.save_to_file(cache_path));
+    cache.set_limit(1 << 20);
+    cache.put({1, 2, 3, 4}, state);
+    cache.put(prompt, state);
+    CHECK(!cache.save_file((path + "/no/such/place").c_str(), 5));
+    CHECK(cache.save_file(path.c_str(), 5));
 
     eng::PrefixCache loaded;
-    CHECK(!loaded.load_from_file(cache_path, model_key + 1, kMaxCtx));
-    CHECK(!loaded.load_from_file(cache_path, model_key, kMaxCtx + 1));
-    CHECK(loaded.load_from_file(cache_path, model_key, kMaxCtx));
-    CHECK(loaded.match_prefix(model_key, kMaxCtx, prompt) == prompt.size());
-
+    CHECK(!loaded.load_file(path.c_str(), 5, 100)); // no memory for it
+    loaded.set_limit(1 << 20);
+    CHECK(!loaded.load_file((path + ".nothing").c_str(), 5, 100));
+    CHECK(!loaded.load_file(path.c_str(), 6, 100)); // another model
+    CHECK(!loaded.load_file(path.c_str(), 5, 40));  // token 40 does not exist
+    CHECK(loaded.load_file(path.c_str(), 5, 41));
+    CHECK(loaded.count() == 2 && loaded.bytes() == cache.bytes());
     eng::State restored;
     init_state(restored);
-    std::vector<float> restored_logits;
-    CHECK(loaded.restore(prompt.size(), restored, restored_logits));
-    CHECK(restored_logits.size() == expected_logits.size());
-    for (size_t i = 0; i < expected_logits.size(); ++i) {
-        CHECK(near(restored_logits[i], expected_logits[i]));
-    }
+    CHECK(loaded.restore(prompt, 4, restored) == 4);
     check_same_state(restored, state, 4);
 
-    // A file cut short anywhere is rejected, by the cache or by the state layers.
+    // Damage anywhere is noticed, whether a byte is missing or different.
     std::vector<char> bytes;
     {
         std::ifstream in(path, std::ios::binary);
         bytes.assign(std::istreambuf_iterator<char>(in), {});
     }
-    for (size_t len = 0; len < bytes.size(); len += 7) {
-        std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(len));
-        CHECK(!loaded.load_from_file(cache_path, model_key, kMaxCtx));
+    const auto write = [&](const std::vector<char>& b, size_t n) {
+        std::ofstream(path, std::ios::binary).write(b.data(), static_cast<std::streamsize>(n));
+    };
+    for (size_t i = 0; i < bytes.size(); i += 7) {
+        write(bytes, i);
+        CHECK(!loaded.load_file(path.c_str(), 5, 100));
+        std::vector<char> bad = bytes;
+        bad[i] = static_cast<char>(bad[i] ^ 0x40);
+        write(bad, bad.size());
+        CHECK(!loaded.load_file(path.c_str(), 5, 100));
     }
-    std::remove(cache_path);
+    CHECK(loaded.count() == 2); // a failed load changes nothing
+
+    // A file with a right checksum but a state of another shape: the layers refuse it, and the entry goes.
+    std::vector<std::unique_ptr<eng::LayerState>> layers;
+    layers.push_back(std::make_unique<eng::KvState>(kMaxCtx, kHeads, kHeadDim, eng::KvType::Q8));
+    eng::State other;
+    other.init(std::move(layers), kMaxCtx);
+    CHECK(loaded.restore(prompt, 4, other) == 0 && other.pos() == 0);
+    CHECK(loaded.count() == 1);
 }
 
 // A window keeps moving forward; the tokens it covers must stay readable and rollback must know its limits.
@@ -528,8 +548,12 @@ static void test_json_filter() {
 }
 
 int main() {
+    std::string dir = std::string(std::getenv("TMPDIR") != nullptr ? std::getenv("TMPDIR") : "/tmp") + "/nex_runtime_XXXXXX";
+    CHECK(mkdtemp(dir.data()) != nullptr);
+    setenv("TMPDIR", dir.c_str(), 1);
+
     test_prefix_cache();
-    test_prefix_cache_disk();
+    test_prefix_cache_file();
     test_sliding_window();
     test_mixed_state();
     test_kv_q8();
@@ -540,6 +564,8 @@ int main() {
     test_thread_pool();
     test_parallel_steps();
     test_c_api();
+
+    std::filesystem::remove_all(dir);
     std::puts("test_runtime: PASS");
     return 0;
 }

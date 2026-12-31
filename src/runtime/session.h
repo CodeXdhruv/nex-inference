@@ -29,7 +29,6 @@ struct Session {
     std::atomic<bool> cancelled{false};
 
     const float* logits = nullptr; // after the last token
-    std::vector<float> cached_logits;
     std::vector<uint32_t> history;
     std::vector<uint32_t> draft_buf;
 

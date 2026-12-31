@@ -2,41 +2,56 @@
 
 #include "runtime/state.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <list>
 #include <vector>
 
 namespace eng {
 
-// Remembers the state after one prompt. A new prompt that starts with the same tokens on the same model and
-// context size continues from there instead of evaluating them again.
+// States of earlier texts, for a new text that starts the same way. Holds a limited number of bytes; what was
+// not used for longest goes first. Logits are not kept: whoever restores a state evaluates one more token.
 class PrefixCache {
 public:
-    // `logits` are the n_logits values after the last of `tokens`.
-    void save(uint64_t model_key, uint32_t n_ctx, const std::vector<uint32_t>& tokens, const State& state,
-              const float* logits, size_t n_logits);
+    void set_limit(size_t max_bytes);
+    // Whether the states can also be restored up to a shorter length (see LayerState::keeps_all).
+    void set_cut(bool cut) { cut_ = cut; }
 
-    // Number of leading prompt tokens that are also in the cache (0 on miss).
-    size_t match_prefix(uint64_t model_key, uint32_t n_ctx, const std::vector<uint32_t>& prompt_tokens) const;
+    // Remembers `state`, which holds exactly `tokens`.
+    void put(const std::vector<uint32_t>& tokens, const State& state);
 
-    // Puts `state` after the first prefix_len cached tokens. Also sets `logits` if these are all of them;
-    // for a shorter prefix the cache does not know the logits. Returns false, with an empty state, if a
-    // layer cannot stop there (recurrent state only exists for the full length).
-    bool restore(size_t prefix_len, State& state, std::vector<float>& logits) const;
+    // How many of the first `limit` tokens of `text` an entry could restore. Marks the entry as used.
+    size_t find(const std::vector<uint32_t>& text, size_t limit);
+    // Restores that many. Returns 0 and leaves `state` empty if there is nothing to restore.
+    size_t restore(const std::vector<uint32_t>& text, size_t limit, State& state);
 
-    size_t size() const { return tokens_.size(); }
+    size_t count() const { return entries_.size(); }
+    size_t bytes() const { return bytes_; }
 
-    // Atomically save/load the cache to disk (writes temp file then renames).
-    bool save_to_file(const char* path) const;
-    bool load_from_file(const char* path, uint64_t expected_model_key, uint32_t expected_n_ctx);
-
-    void clear();
+    // `key` identifies the model and everything else that the states depend on. A file that was cut short,
+    // changed or made for another key is refused as a whole. Tokens in it are below n_vocab.
+    bool save_file(const char* path, uint64_t key) const;
+    bool load_file(const char* path, uint64_t key, uint32_t n_vocab);
 
 private:
-    uint64_t model_key_ = 0;
-    uint32_t n_ctx_ = 0;
-    std::vector<uint32_t> tokens_;
-    std::vector<uint8_t> snapshot_;
-    std::vector<float> last_logits_;
+    struct Entry {
+        std::vector<uint32_t> tokens;
+        std::vector<uint8_t> state;
+        size_t bytes() const { return tokens.size() * sizeof(uint32_t) + state.size(); }
+    };
+
+    size_t usable(const Entry& e, const std::vector<uint32_t>& text, size_t limit) const;
+
+    std::list<Entry> entries_; // last used first
+    size_t bytes_ = 0;
+    size_t max_bytes_ = 0;
+    bool cut_ = true;
 };
+
+// Number of tokens at the start that two texts have in common, at most `limit`.
+size_t common_prefix(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b, size_t limit);
+
+// Continues the checksum h. Finds damage, not malice.
+uint64_t checksum(uint64_t h, const void* data, size_t size);
 
 } // namespace eng

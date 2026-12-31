@@ -78,7 +78,8 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
     exec.set_logit_cap(!sampler.greedy() || p.repeat_penalty != 1.0f);
 
     drafter.reset(p.draft_max);
-    prefix_cache.clear();
+    prefix_cache.set_cut(exec.state().keeps_all());
+    prefix_cache.set_limit(size_t{128} << 20);
     history.clear();
     history.reserve(params.n_ctx);
     draft_buf.clear();
@@ -123,26 +124,14 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
         return ENG_CONTEXT_FULL;
     }
 
-    // Continue from the longest prefix of the prompt that the cache can restore. Unless the cache holds exactly
-    // this prompt, at least the last token must be evaluated to get its logits.
+    // Continue from the longest prefix of the prompt that the cache can restore. The logits after the last token
+    // are not kept anywhere, so that one is always evaluated.
     State& state = exec.state();
-    const uint64_t model_key = reinterpret_cast<uintptr_t>(model);
-    size_t done = prefix_cache.match_prefix(model_key, params.n_ctx, prompt_tokens);
-    if (done == prompt_tokens.size() && done != prefix_cache.size()) {
-        --done;
+    const size_t done = prefix_cache.restore(prompt_tokens, prompt_tokens.size() - 1, state);
+    if (const eng_status st = eval(prompt_tokens.data() + done, prompt_tokens.size() - done, err); st != ENG_OK) {
+        return st;
     }
-    if (done == 0 || !prefix_cache.restore(done, state, cached_logits)) {
-        state.reset();
-        done = 0;
-    }
-    logits = cached_logits.data();
-    if (done < prompt_tokens.size()) {
-        const eng_status st = eval(prompt_tokens.data() + done, prompt_tokens.size() - done, err);
-        if (st != ENG_OK) {
-            return st;
-        }
-        prefix_cache.save(model_key, params.n_ctx, prompt_tokens, state, logits, exec.n_vocab());
-    }
+    prefix_cache.put(prompt_tokens, state);
 
     history = prompt_tokens;
     sampler.restart();
