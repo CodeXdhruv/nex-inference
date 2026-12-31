@@ -158,3 +158,8 @@ add_executable(test_recurrent tests/test_recurrent.cpp)
 target_link_libraries(test_recurrent PRIVATE eng)
 target_include_directories(test_recurrent PRIVATE src)
 add_test(NAME test_recurrent COMMAND test_recurrent)
+
+add_executable(test_session tests/test_session.cpp)
+target_link_libraries(test_session PRIVATE eng)
+target_include_directories(test_session PRIVATE src)
+add_test(NAME test_session COMMAND test_session)

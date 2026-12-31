@@ -2,125 +2,148 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace eng {
 
-Sampler::Sampler(const SamplerParams& p)
-    : params_(p),
-      rng_state_(p.seed != 0 ? p.seed : 0x9e3779b97f4a7c15ULL) {}
+namespace {
 
-float Sampler::next_float() {
-    uint64_t x = rng_state_;
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    rng_state_ = x;
-    const uint64_t r = x * 2685821657736338717ULL;
-    return static_cast<float>(r >> 40) * (1.0f / 16777216.0f);
+constexpr float kLowest = -std::numeric_limits<float>::infinity();
+
+// Order of decreasing probability; ties do not depend on the sorting algorithm.
+constexpr auto kLikelier = [](const auto& a, const auto& b) {
+    return a.logit != b.logit ? a.logit > b.logit : a.id < b.id;
+};
+
+} // namespace
+
+void Sampler::restart() {
+    // splitmix64, so that neighbouring seeds give unrelated streams.
+    uint64_t z = params_.seed + 0x9e3779b97f4a7c15ULL;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    rng_ = z ^ (z >> 31);
+    rng_ += rng_ == 0;
 }
 
-uint32_t Sampler::sample(const float* logits, uint32_t n_vocab) {
-    if (n_vocab == 0) {
-        return 0;
-    }
+double Sampler::next_random() { // xorshift64*
+    rng_ ^= rng_ >> 12;
+    rng_ ^= rng_ << 25;
+    rng_ ^= rng_ >> 27;
+    return static_cast<double>((rng_ * 0x2545f4914f6cdd1dULL) >> 11) * 0x1p-53;
+}
 
-    // Greedy path: argmax with zero allocations.
-    if (params_.temperature <= 0.0f || params_.top_k == 1 || n_vocab == 1) {
-        uint32_t best_id = 0;
-        float best_val = logits[0];
-        for (uint32_t i = 1; i < n_vocab; ++i) {
-            if (logits[i] > best_val) {
-                best_val = logits[i];
-                best_id = i;
-            }
-        }
-        return best_id;
-    }
-
-    // Lazily allocate candidate buffer once.
-    if (candidates_.size() < n_vocab) {
-        candidates_.resize(n_vocab);
-    }
-
-    const float inv_temp = 1.0f / params_.temperature;
+// All candidates, or the top k of them with the likeliest first.
+void Sampler::collect(const float* logits, uint32_t n_vocab, const TokenFilter* filter) {
+    const size_t k = params_.top_k > 0 ? static_cast<size_t>(params_.top_k) : n_vocab;
+    candidates_.clear();
+    float floor = kLowest;
     for (uint32_t i = 0; i < n_vocab; ++i) {
-        candidates_[i].id = i;
-        candidates_[i].logit = logits[i] * inv_temp;
-        candidates_[i].prob = 0.0f;
-    }
-
-    size_t count = n_vocab;
-    bool sorted_desc = false;
-
-    if (params_.top_k > 0 && static_cast<uint32_t>(params_.top_k) < n_vocab) {
-        count = static_cast<size_t>(params_.top_k);
-        std::partial_sort(
-            candidates_.begin(),
-            candidates_.begin() + static_cast<std::ptrdiff_t>(count),
-            candidates_.begin() + static_cast<std::ptrdiff_t>(n_vocab),
-            [](const Candidate& a, const Candidate& b) {
-                return a.logit > b.logit;
-            });
-        sorted_desc = true;
-    }
-
-    // Softmax over candidates_[0..count).
-    float max_logit = candidates_[0].logit;
-    for (size_t i = 1; i < count; ++i) {
-        if (candidates_[i].logit > max_logit) {
-            max_logit = candidates_[i].logit;
+        if (!(logits[i] > floor) || (filter != nullptr && !filter->allows(i))) {
+            continue;
+        }
+        if (k >= n_vocab) {
+            candidates_.push_back({logits[i], i});
+            continue;
+        }
+        // A heap with the least likely of the best k on top.
+        if (candidates_.size() == k) {
+            std::pop_heap(candidates_.begin(), candidates_.end(), kLikelier);
+            candidates_.pop_back();
+        }
+        candidates_.push_back({logits[i], i});
+        std::push_heap(candidates_.begin(), candidates_.end(), kLikelier);
+        if (candidates_.size() == k) {
+            floor = candidates_.front().logit;
         }
     }
-
-    float sum = 0.0f;
-    for (size_t i = 0; i < count; ++i) {
-        const float p = std::exp(candidates_[i].logit - max_logit);
-        candidates_[i].prob = p;
-        sum += p;
+    if (k < n_vocab) {
+        std::sort_heap(candidates_.begin(), candidates_.end(), kLikelier);
     }
+}
 
-    const float inv_sum = (sum > 0.0f) ? (1.0f / sum) : 0.0f;
-    for (size_t i = 0; i < count; ++i) {
-        candidates_[i].prob *= inv_sum;
+// Keeps the likeliest candidates that together reach top_p.
+void Sampler::keep_top_p() {
+    float max = kLowest;
+    for (const Candidate& c : candidates_) {
+        max = std::max(max, c.logit);
     }
+    double sum = 0.0;
+    for (const Candidate& c : candidates_) {
+        sum += std::exp(c.logit - max);
+    }
+    // All candidates below this limit together weigh less than 1 - top_p, so none of them can be needed.
+    // What is left is short enough to sort.
+    const double rest = (1.0 - params_.top_p) * sum / static_cast<double>(candidates_.size());
+    const float limit = max + static_cast<float>(std::log(rest));
+    candidates_.erase(std::remove_if(candidates_.begin(), candidates_.end(),
+                                     [&](const Candidate& c) { return c.logit < limit && c.logit < max; }),
+                      candidates_.end());
+    std::sort(candidates_.begin(), candidates_.end(), kLikelier);
+    double left = params_.top_p * sum;
+    size_t n = 0;
+    while (n < candidates_.size() && (n == 0 || left > 0.0)) {
+        left -= std::exp(candidates_[n++].logit - max);
+    }
+    candidates_.resize(n);
+}
 
-    // Nucleus (top-p) filtering.
-    if (params_.top_p > 0.0f && params_.top_p < 1.0f) {
-        if (!sorted_desc) {
-            std::sort(
-                candidates_.begin(),
-                candidates_.begin() + static_cast<std::ptrdiff_t>(count),
-                [](const Candidate& a, const Candidate& b) {
-                    return a.prob > b.prob;
-                });
-        }
-
-        float cdf = 0.0f;
-        size_t kept = 0;
-        for (size_t i = 0; i < count; ++i) {
-            cdf += candidates_[i].prob;
-            kept = i + 1;
-            if (cdf >= params_.top_p) {
-                break;
+uint32_t Sampler::sample(const float* logits, uint32_t n_vocab, const std::vector<uint32_t>& text,
+                         const TokenFilter* filter) {
+    const size_t n_recent = std::min<size_t>(params_.repeat_last_n, text.size());
+    if (params_.repeat_penalty != 1.0f && n_recent != 0) {
+        penalized_.assign(logits, logits + n_vocab);
+        for (size_t i = text.size() - n_recent; i < text.size(); ++i) {
+            const uint32_t id = text[i];
+            if (id < n_vocab) { // starts from the original, so repeated tokens count once
+                penalized_[id] = logits[id] > 0.0f ? logits[id] / params_.repeat_penalty : logits[id] * params_.repeat_penalty;
             }
         }
-        count = kept;
-
-        const float renorm = (cdf > 0.0f) ? (1.0f / cdf) : 0.0f;
-        for (size_t i = 0; i < count; ++i) {
-            candidates_[i].prob *= renorm;
-        }
+        logits = penalized_.data();
     }
 
-    const float r = next_float();
-    float cdf = 0.0f;
-    for (size_t i = 0; i < count; ++i) {
-        cdf += candidates_[i].prob;
-        if (r <= cdf) {
-            return candidates_[i].id;
+    if (greedy()) {
+        uint32_t best = kNone;
+        float max = kLowest;
+        for (uint32_t i = 0; i < n_vocab; ++i) {
+            if (logits[i] > max && (filter == nullptr || filter->allows(i))) {
+                max = logits[i];
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    collect(logits, n_vocab, filter);
+    if (candidates_.empty()) {
+        return kNone;
+    }
+    if (params_.top_p < 1.0f) {
+        keep_top_p();
+    }
+    float max = kLowest;
+    for (const Candidate& c : candidates_) {
+        max = std::max(max, c.logit);
+    }
+    if (params_.min_p > 0.0f) {
+        const float limit = max + std::log(params_.min_p);
+        candidates_.erase(std::remove_if(candidates_.begin(), candidates_.end(),
+                                         [&](const Candidate& c) { return c.logit < limit && c.logit < max; }),
+                          candidates_.end());
+    }
+    double sum = 0.0;
+    for (Candidate& c : candidates_) {
+        c.logit = std::exp((c.logit - max) / params_.temperature); // now a weight
+        sum += c.logit;
+    }
+    double target = next_random() * sum;
+    for (const Candidate& c : candidates_) {
+        target -= c.logit;
+        if (target < 0.0) {
+            return c.id;
         }
     }
-    return candidates_[count - 1].id;
+    return candidates_.back().id;
 }
 
 } // namespace eng

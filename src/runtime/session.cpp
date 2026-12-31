@@ -1,60 +1,92 @@
 #include "runtime/session.h"
 
 #include <algorithm>
-#include <numeric>
+#include <chrono>
+#include <cmath>
+#include <cstring>
 
 namespace eng {
 
 namespace {
 
-// Returns the length of the longest prefix of `s` ending on a complete UTF-8 codepoint.
-size_t complete_utf8_prefix(const std::string& s) {
-    const size_t n = s.size();
-    if (n == 0) {
-        return 0;
+constexpr size_t kWorthKeeping = 64; // tokens of a prompt; fewer are evaluated again
+constexpr size_t kMaxTurnStart = 64; // tokens of a chat template between two messages
+
+double now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Length of the longest start of s[0, n) that does not end inside a UTF-8 character.
+size_t complete_utf8(const std::string& s, size_t n) {
+    for (size_t back = 1; back <= std::min<size_t>(n, 3); ++back) {
+        const auto c = static_cast<uint8_t>(s[n - back]);
+        if (c >= 0xC0) { // the first byte of a character
+            const size_t length = c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+            return back < length ? n - back : n;
+        }
+        if (c < 0x80) {
+            break;
+        }
     }
-    const unsigned char last = static_cast<unsigned char>(s[n - 1]);
-    if (last < 0x80) {
-        return n;
+    return n;
+}
+
+// Text on its way to the caller.
+struct Output {
+    eng_token_cb cb;
+    void* user;
+    std::string held; // not given out yet
+    bool refused = false;
+
+    void give(size_t n) {
+        if (n != 0 && cb != nullptr && !refused) {
+            refused = cb(held.data(), n, user) != 0;
+        }
+        held.erase(0, n);
     }
 
-    // Walk back up to 3 bytes to locate the lead byte of the trailing sequence.
-    const size_t max_back = std::min<size_t>(n, 4);
-    for (size_t back = 1; back <= max_back; ++back) {
-        const size_t idx = n - back;
-        const unsigned char b = static_cast<unsigned char>(s[idx]);
-        if ((b & 0xC0) == 0x80) {
-            continue;
+    // Gives out what cannot be the start of a stop string. Returns true if there was a whole one.
+    bool add(const std::string& piece, const std::vector<std::string>& stops) {
+        held += piece;
+        size_t end = std::string::npos;
+        size_t maybe = 0; // bytes at the end that a stop string starts with
+        for (const std::string& s : stops) {
+            end = std::min(end, held.find(s));
+            size_t n = std::min(s.size() - 1, held.size());
+            while (n > maybe && held.compare(held.size() - n, n, s, 0, n) != 0) {
+                --n;
+            }
+            maybe = std::max(maybe, n);
         }
-        size_t expected = 1;
-        if ((b & 0xE0) == 0xC0) {
-            expected = 2;
-        } else if ((b & 0xF0) == 0xE0) {
-            expected = 3;
-        } else if ((b & 0xF8) == 0xF0) {
-            expected = 4;
+        if (end != std::string::npos) {
+            held.resize(end);
+            return true;
         }
-        return (back < expected) ? idx : n;
+        give(complete_utf8(held, held.size() - maybe));
+        return false;
     }
-    // No lead byte in the last 4 bytes; emit invalid bytes rather than buffering forever.
-    return n;
+};
+
+// What the states of a session depend on, besides the text. The file is identified by its size and 64 of its pages.
+uint64_t cache_key(const Model& m, const ExecParams& p) {
+    const uint64_t numbers[] = {m.file.size, p.n_ctx, static_cast<uint64_t>(p.kv)};
+    uint64_t h = checksum(1, numbers, sizeof(numbers));
+    h = checksum(h, p.backend->name, std::strlen(p.backend->name));
+    const size_t step = m.file.size / 64 + 1;
+    for (size_t at = 0; at < m.file.size; at += step) {
+        h = checksum(h, m.file.data + at, std::min<size_t>(4096, m.file.size - at));
+    }
+    return h;
 }
 
 } // namespace
 
 bool Session::init(const Model* m, const eng_params& p, std::string& err) {
-    if (m == nullptr) {
-        err = "model is null";
-        return false;
-    }
-    model = m;
-    params = p;
-    use_json = (p.json_mode != 0);
-
+    model_ = m;
     ExecParams ep;
     ep.n_ctx = p.n_ctx;
     ep.n_threads = p.n_threads;
-    ep.kv = (p.kv_type == 1) ? KvType::Q8 : KvType::F16;
+    ep.kv = p.kv_type == 1 ? KvType::Q8 : KvType::F16;
 #if defined(ENG_ENABLE_METAL)
     if (p.use_gpu != 0) {
         const BackendOps* metal = metal_backend();
@@ -63,210 +95,342 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
         }
     }
 #endif
-    if (!exec.init(*m, ep, err)) {
+    params_ = p;
+    if (!set_params(p, err) || !exec_.init(*m, ep, err)) {
         return false;
     }
-    params.n_ctx = exec.params().n_ctx;
-    exec.set_logit_cap(p.temperature > 0.0f);
-    exec.set_best_only(p.temperature <= 0.0f && !use_json);
-
-    SamplerParams sp{};
-    sp.temperature = p.temperature;
-    sp.top_k = p.top_k;
-    sp.top_p = p.top_p;
-    sp.seed = p.seed;
-    sampler = Sampler(sp);
-
-    drafter.reset(p.draft_max);
-    prefix_cache.clear();
-    history.clear();
-    history.reserve(params.n_ctx);
-    draft_buf.clear();
-    draft_buf.reserve(std::max<uint32_t>(p.draft_max, 1));
-
-    cancelled.store(false, std::memory_order_relaxed);
+    exec_.set_interrupt(&cancelled_);
+    cache_.set_cut(exec_.state().keeps_all());
+    live_.reserve(exec_.params().n_ctx);
+    if (p.cache_file != nullptr && p.cache_file[0] != '\0') {
+        cache_path_ = p.cache_file;
+        cache_.load_file(cache_path_.c_str(), cache_key(*m, exec_.params()), exec_.n_vocab()); // or start without
+    }
     return true;
 }
 
-eng_status Session::eval(const uint32_t* tokens, size_t n, std::string& err) {
-    for (size_t i = 0; i < n;) {
-        if (cancelled.load(std::memory_order_relaxed)) {
-            err = "generation cancelled";
-            return ENG_CANCELLED;
-        }
-        const size_t count = std::min<size_t>(exec.params().n_batch, n - i);
-        if (!exec.eval(tokens + i, count, i + count == n ? Logits::Last : Logits::None)) {
-            err = "context full";
-            return ENG_CONTEXT_FULL;
-        }
-        i += count;
+bool Session::set_params(const eng_params& p, std::string& err) {
+    if ((p.n_ctx != params_.n_ctx && p.n_ctx != exec_.params().n_ctx) || p.n_threads != params_.n_threads ||
+        p.use_gpu != params_.use_gpu || p.kv_type != params_.kv_type) {
+        err = "n_ctx, n_threads, use_gpu and kv_type of a session cannot change";
+        return false;
     }
-    logits = exec.logits();
+    if (!std::isfinite(p.temperature) || !(p.top_p >= 0.0f) || !(p.min_p >= 0.0f && p.min_p <= 1.0f) ||
+        !(p.repeat_penalty > 0.0f && std::isfinite(p.repeat_penalty))) {
+        err = "temperature, top_p, min_p or repeat_penalty is out of range";
+        return false;
+    }
+    if (p.n_stop != 0 && (p.stop == nullptr || std::find(p.stop, p.stop + p.n_stop, nullptr) != p.stop + p.n_stop)) {
+        err = "a stop string is null";
+        return false;
+    }
+    const uint32_t n_ctx = params_.n_ctx;
+    params_ = p;
+    params_.n_ctx = n_ctx;
+    params_.stop = nullptr;
+    params_.cache_file = nullptr;
+    stops_.clear();
+    for (uint32_t i = 0; i < p.n_stop; ++i) {
+        if (p.stop[i][0] != '\0') {
+            stops_.emplace_back(p.stop[i]);
+        }
+    }
+    SamplerParams s;
+    s.temperature = p.temperature;
+    s.top_k = p.top_k;
+    s.top_p = p.top_p;
+    s.min_p = p.min_p;
+    s.repeat_penalty = p.repeat_penalty;
+    s.repeat_last_n = p.repeat_last_n;
+    s.seed = p.seed;
+    sampler_ = Sampler(s);
+    const bool best_only = sampler_.greedy() && p.repeat_penalty == 1.0f;
+    exec_.set_logit_cap(!best_only);
+    exec_.set_best_only(best_only && p.json_mode == 0);
+    cache_.set_limit(static_cast<size_t>(p.cache_mb) << 20);
+    return true;
+}
+
+// Appends tokens to the state. If it fails, live_ still says what the state holds.
+eng_status Session::eval(const uint32_t* tokens, size_t n, Logits want) {
+    State& state = exec_.state();
+    for (size_t i = 0; i < n;) {
+        const size_t count = want == Logits::All ? n : std::min<size_t>(exec_.params().n_batch, n - i);
+        const bool last = i + count == n;
+        if (cancelled_.load(std::memory_order_relaxed) || !exec_.eval(tokens + i, count, last ? want : Logits::None)) {
+            live_.resize(state.pos());
+            return cancelled_.load(std::memory_order_relaxed) ? ENG_CANCELLED : ENG_CONTEXT_FULL;
+        }
+        live_.insert(live_.end(), tokens + i, tokens + i + count);
+        i += count;
+        // Learn how far this kind of state can go back.
+        size_t undo = std::min<size_t>(Drafter::kMaxDraft, state.pos() - 1);
+        while (undo > undo_ && !state.can_truncate(state.pos() - static_cast<uint32_t>(undo))) {
+            --undo;
+        }
+        undo_ = std::max(undo_, undo);
+    }
     return ENG_OK;
 }
 
-eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, std::string& err) {
-    if (prompt == nullptr) {
-        err = "prompt is null";
-        return ENG_BAD_ARG;
+// Makes the state hold the first tokens of `text`, as many as can be had without evaluating, at most `limit`.
+size_t Session::reuse(const std::vector<uint32_t>& text, size_t limit) {
+    State& state = exec_.state();
+    const size_t same = common_prefix(live_, text, limit);
+    const size_t keep = state.can_truncate(static_cast<uint32_t>(same)) ? same : 0;
+    const size_t cached = cache_.find(text, limit);
+    if (live_prompt_ >= same + kWorthKeeping) { // another conversation, which may go on later
+        cache_.put(live_, state);
+    }
+    size_t done = keep;
+    if (cached > keep) {
+        done = cache_.restore(text, limit, state);
+    } else if (keep == 0) {
+        state.reset();
+    } else {
+        state.truncate(static_cast<uint32_t>(keep));
+    }
+    live_.assign(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(done));
+    return done;
+}
+
+// Takes back everything after the first n tokens of the text.
+eng_status Session::rewind(size_t n) {
+    if (exec_.state().truncate(static_cast<uint32_t>(n))) {
+        live_.resize(n);
+        return ENG_OK;
+    }
+    refused_ = true;
+    const size_t done = reuse(text_, n);
+    return eval(text_.data() + done, n - done, Logits::None);
+}
+
+// The place up to which the next prompt of this conversation will probably be the same: the end of the last
+// message. How the answer starts often looks different once it is part of the history.
+size_t Session::turn_start(const std::vector<uint32_t>& prompt) const {
+    const size_t last = prompt.size() - 1;
+    for (size_t n = last; n > 0 && n + kMaxTurnStart > last; --n) {
+        if (model_->tokenizer.is_end(prompt[n - 1])) {
+            return n;
+        }
+    }
+    return last;
+}
+
+eng_status Session::prefill(const std::vector<uint32_t>& prompt) {
+    // The logits after the last token are not kept anywhere, so that one is always evaluated.
+    size_t done = reuse(prompt, prompt.size() - 1);
+    stats_.cached_tokens = static_cast<uint32_t>(done);
+    live_prompt_ = prompt.size();
+    const double t0 = now();
+    const size_t first = done;
+    if (!exec_.state().keeps_all()) {
+        // This state cannot be cut later, so keep it at the place where it will be needed.
+        if (const size_t mark = turn_start(prompt); mark > done) {
+            if (const eng_status st = eval(prompt.data() + done, mark - done, Logits::None); st != ENG_OK) {
+                return st;
+            }
+            cache_.put(live_, exec_.state());
+            done = mark;
+        }
+    }
+    const eng_status st = eval(prompt.data() + done, prompt.size() - done, Logits::Last);
+    if (st == ENG_OK && prompt.size() - first >= 16) {
+        drafter_.record_prefill(prompt.size() - first, now() - t0);
+    }
+    return st;
+}
+
+uint32_t Session::pick(const float* logits) {
+    const uint32_t token = sampler_.sample(logits, exec_.n_vocab(), text_);
+    if (params_.json_mode == 0 || token == Sampler::kNone) {
+        return token;
+    }
+    json_->prepare();
+    return json_->allows(token) ? token : sampler_.sample(logits, exec_.n_vocab(), text_, json_.get());
+}
+
+// Fills draft_ with tokens to check together with the next one.
+void Session::guess() {
+    draft_.clear();
+    size_t most = refused_ ? 0 : std::min<size_t>(params_.draft_max, undo_);
+    most = std::min<size_t>(most, exec_.params().n_ctx - exec_.state().pos() - 1);
+    if (params_.max_tokens != 0) {
+        most = std::min<size_t>(most, params_.max_tokens - stats_.generated_tokens - 1);
+    }
+    if (most != 0) {
+        drafter_.guess(most, params_.draft_max == ENG_DRAFT_AUTO, draft_);
+    }
+    const auto end = std::find_if(draft_.begin(), draft_.end(), [&](uint32_t t) { return model_->tokenizer.is_end(t); });
+    draft_.erase(end, draft_.end()); // nothing after that would be used
+    stats_.drafted_tokens += static_cast<uint32_t>(draft_.size());
+}
+
+eng_status Session::decode(eng_token_cb cb, void* user, std::string& err) {
+    const Tokenizer& tokenizer = model_->tokenizer;
+    const bool json = params_.json_mode != 0;
+    Output out{cb, user, {}};
+    JsonGrammar closer;    // at the last place where the text could be closed;
+    bool closable = false; // text up to there is given out, the rest is held
+    std::vector<uint32_t> batch;
+    double seconds = 0.0; // of the last pass
+    size_t row = 0;       // the next logits are those after draft_[row - 1]
+    draft_.clear();
+
+    for (;;) {
+        if (cancelled_.load(std::memory_order_relaxed)) {
+            return ENG_CANCELLED;
+        }
+        const uint32_t token = pick(exec_.logits(row));
+        if (token == Sampler::kNone && !json) {
+            err = "the model computed no usable logits";
+            return ENG_BAD_MODEL;
+        }
+        if (token == Sampler::kNone || tokenizer.is_end(token)) {
+            stats_.finish = ENG_FINISH_STOP;
+            break;
+        }
+        const bool guessed = row < draft_.size() && draft_[row] == token;
+        text_.push_back(token);
+        ++stats_.generated_tokens;
+        stats_.accepted_tokens += guessed;
+        if (params_.draft_max != 0) {
+            drafter_.add(token, true);
+        }
+
+        const std::string piece = tokenizer.decode_token(token);
+        if (json) {
+            JsonGrammar g = json_->grammar();
+            size_t safe = 0;
+            const auto try_close = [&] {
+                if (g.can_close()) {
+                    closer = g;
+                    closable = true;
+                    safe = out.held.size();
+                }
+            };
+            for (char c : piece) {
+                if (c == ',') { // only now a number before it is known to be whole
+                    g.end_number();
+                    try_close();
+                }
+                g.advance(c);
+                out.held += c;
+                try_close();
+            }
+            json_->set(g);
+            out.give(safe);
+        }
+        if (json ? json_->grammar().is_done() : out.add(piece, stops_)) {
+            stats_.finish = ENG_FINISH_STOP;
+            break;
+        }
+        if (out.refused) {
+            return ENG_CANCELLED;
+        }
+        if (stats_.generated_tokens == params_.max_tokens) {
+            stats_.finish = ENG_FINISH_LENGTH;
+            break;
+        }
+        if (guessed) {
+            ++row; // the pass that checked the guess has these logits already
+            continue;
+        }
+
+        if (!batch.empty()) {
+            drafter_.record_pass(batch.size(), seconds, row + 1);
+        }
+        if (const eng_status st = rewind(text_.size() - 1); st != ENG_OK) {
+            return st;
+        }
+        if (exec_.state().pos() == exec_.params().n_ctx) {
+            stats_.finish = ENG_FINISH_CONTEXT;
+            break;
+        }
+        guess();
+        batch.assign(1, token);
+        batch.insert(batch.end(), draft_.begin(), draft_.end());
+        const double t0 = now();
+        if (const eng_status st = eval(batch.data(), batch.size(), draft_.empty() ? Logits::Last : Logits::All); st != ENG_OK) {
+            return st;
+        }
+        seconds = now() - t0;
+        ++passes_;
+        row = 0;
     }
 
-    cancelled.store(false, std::memory_order_relaxed);
+    if (json && !json_->grammar().is_complete()) {
+        if (closable) {
+            out.held = closer.closing(); // drops half a key, number or word
+        } else {
+            out.held += json_->grammar().closing();
+        }
+    }
+    out.give(complete_utf8(out.held, out.held.size()));
+    return out.refused ? ENG_CANCELLED : ENG_OK;
+}
 
-    const std::vector<uint32_t> prompt_tokens = model->tokenizer.encode(prompt, model->tokenizer.add_bos());
-    if (prompt_tokens.empty()) {
+eng_status Session::run(const char* prompt, eng_token_cb cb, void* user, std::string& err) {
+    std::vector<uint32_t> tokens = model_->tokenizer.encode(prompt, model_->tokenizer.add_bos());
+    stats_.prompt_tokens = static_cast<uint32_t>(tokens.size());
+    if (tokens.empty()) {
         err = "prompt produced no tokens";
         return ENG_BAD_ARG;
     }
-    if (prompt_tokens.size() >= params.n_ctx) {
-        err = "prompt exceeds context length";
+    if (tokens.size() >= exec_.params().n_ctx) {
+        err = "the prompt has " + std::to_string(tokens.size()) + " tokens, too many for a context of " +
+              std::to_string(exec_.params().n_ctx);
         return ENG_CONTEXT_FULL;
     }
-
-    // Continue from the longest prefix of the prompt that the cache can restore. Unless the cache holds exactly
-    // this prompt, at least the last token must be evaluated to get its logits.
-    State& state = exec.state();
-    const uint64_t model_key = reinterpret_cast<uintptr_t>(model);
-    size_t done = prefix_cache.match_prefix(model_key, params.n_ctx, prompt_tokens);
-    if (done == prompt_tokens.size() && done != prefix_cache.size()) {
-        --done;
+    text_ = std::move(tokens);
+    sampler_.restart();
+    if (params_.json_mode != 0) {
+        if (json_ == nullptr) {
+            json_ = std::make_unique<JsonFilter>(model_->tokenizer);
+        }
+        json_->restart();
     }
-    if (done == 0 || !prefix_cache.restore(done, state, cached_logits)) {
-        state.reset();
-        done = 0;
-    }
-    logits = cached_logits.data();
-    if (done < prompt_tokens.size()) {
-        const eng_status st = eval(prompt_tokens.data() + done, prompt_tokens.size() - done, err);
-        if (st != ENG_OK) {
-            return st;
-        }
-        prefix_cache.save(model_key, params.n_ctx, prompt_tokens, state, logits, exec.n_vocab());
-    }
-
-    history = prompt_tokens;
-    const bool use_draft = (!use_json && params.draft_max > 0 && params.temperature <= 0.0f);
-    drafter.reset(use_draft ? params.draft_max : 0);
-
-    if (use_json) {
-        json_grammar.reset();
-    }
-
-    const uint32_t eos_id = model->tokenizer.eos_id();
-    std::string utf8_buf;
-    std::vector<uint32_t> json_indices;
-
-    auto pick_next_token = [&](uint32_t candidate) -> uint32_t {
-        if (!use_json) {
-            return candidate;
-        }
-        if (candidate != eos_id && json_grammar.can_append(model->tokenizer.decode_token(candidate))) {
-            return candidate;
-        }
-        const uint32_t vocab_size = exec.n_vocab();
-        const size_t k_top = std::min<size_t>(64, vocab_size);
-        if (json_indices.size() != vocab_size) {
-            json_indices.resize(vocab_size);
-        }
-        std::iota(json_indices.begin(), json_indices.end(), 0u);
-        std::partial_sort(json_indices.begin(),
-                          json_indices.begin() + static_cast<ptrdiff_t>(k_top),
-                          json_indices.end(),
-                          [&](uint32_t a, uint32_t b) {
-                              return logits[a] > logits[b];
-                          });
-        for (size_t i = 0; i < k_top; ++i) {
-            const uint32_t tok = json_indices[i];
-            if (tok == eos_id) {
-                continue;
-            }
-            if (json_grammar.can_append(model->tokenizer.decode_token(tok))) {
-                return tok;
-            }
-        }
-        return candidate;
-    };
-
-    auto emit_token = [&](uint32_t tok) -> bool {
-        if (cb == nullptr) {
-            return true;
-        }
-        utf8_buf += model->tokenizer.decode_token(tok);
-        const size_t emit_len = complete_utf8_prefix(utf8_buf);
-        if (emit_len > 0) {
-            if (cb(utf8_buf.data(), emit_len, user) != 0) {
-                err = "generation cancelled by callback";
-                return false;
-            }
-            utf8_buf.erase(0, emit_len);
-        }
-        return true;
-    };
-
-    // Decode loop.
-    uint32_t step = 0;
-    while (step < params.max_tokens) {
-        if (cancelled.load(std::memory_order_relaxed)) {
-            err = "generation cancelled";
-            return ENG_CANCELLED;
-        }
-
-        const uint32_t next = pick_next_token(sampler.sample(logits, exec.n_vocab()));
-        if (model->tokenizer.is_end(next)) {
-            break;
-        }
-        if (!emit_token(next)) {
-            return ENG_CANCELLED;
-        }
-        if (use_json) {
-            json_grammar.accept(model->tokenizer.decode_token(next));
-        }
-        history.push_back(next);
-        ++step;
-
-        if (use_json && json_grammar.is_complete()) {
-            break;
-        }
-        if (step >= params.max_tokens) {
-            break;
-        }
-        if (state.pos() + 1 >= params.n_ctx) {
-            err = "context full";
-            return ENG_CONTEXT_FULL;
-        }
-        if (const eng_status st = eval(&next, 1, err); st != ENG_OK) {
-            return st;
-        }
-
-        // Optional greedy n-gram drafting: verify proposed tokens one by one while they match.
-        if (use_draft && drafter.enabled()) {
-            drafter.propose(history, draft_buf);
-            if (!draft_buf.empty()) {
-                size_t accepted = 0;
-                for (size_t d = 0; d < draft_buf.size() && step < params.max_tokens; ++d) {
-                    const uint32_t model_tok = sampler.sample(logits, exec.n_vocab());
-                    if (model_tok != draft_buf[d] || model_tok == eos_id) {
-                        break;
-                    }
-                    if (!emit_token(model_tok)) {
-                        return ENG_CANCELLED;
-                    }
-                    history.push_back(model_tok);
-                    ++accepted;
-                    ++step;
-                    if (step >= params.max_tokens || state.pos() + 1 >= params.n_ctx) {
-                        break;
-                    }
-                    if (const eng_status st = eval(&model_tok, 1, err); st != ENG_OK) {
-                        return st;
-                    }
-                }
-                drafter.record_result(draft_buf.size(), accepted);
-            }
+    if (params_.draft_max != 0) {
+        drafter_.restart(exec_.params().n_ctx);
+        for (uint32_t t : text_) {
+            drafter_.add(t, false);
         }
     }
 
-    return ENG_OK;
+    const double t0 = now();
+    eng_status st = prefill(text_);
+    const double t1 = now();
+    stats_.prefill_seconds = t1 - t0;
+    if (st == ENG_OK) {
+        st = decode(cb, user, err);
+        stats_.decode_seconds = now() - t1;
+    }
+    // Take back a guess that was not looked at any more.
+    const size_t right = common_prefix(live_, text_, live_.size());
+    if (exec_.state().truncate(static_cast<uint32_t>(right))) {
+        live_.resize(right);
+    }
+    live_prompt_ = std::min<size_t>(stats_.prompt_tokens, live_.size());
+    return st;
+}
+
+eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, std::string& err) {
+    stats_ = eng_stats{};
+    passes_ = 0;
+    const eng_status st = run(prompt, cb, user, err);
+    if (st == ENG_CANCELLED) {
+        stats_.finish = ENG_FINISH_CANCELLED;
+        err = "generation cancelled";
+    }
+    cancelled_.store(false, std::memory_order_relaxed); // it was meant for this call
+    return st;
+}
+
+void Session::save_cache() {
+    if (!cache_path_.empty() && !text_.empty()) {
+        cache_.put(live_, exec_.state());
+        cache_.save_file(cache_path_.c_str(), cache_key(*model_, exec_.params()));
+    }
 }
 
 } // namespace eng

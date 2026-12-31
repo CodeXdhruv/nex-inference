@@ -27,6 +27,9 @@ public:
     virtual bool can_truncate(uint32_t pos, uint32_t n) const = 0;
     virtual void truncate(uint32_t n) = 0;
 
+    // Whether truncate and restore work for every n, always.
+    virtual bool keeps_all() const { return false; }
+
     // A snapshot of `pos` tokens. restore() rebuilds the state after n <= pos of them and returns false,
     // with the state unspecified, if it cannot. `size` comes from outside and must be checked.
     virtual size_t snapshot_bytes(uint32_t pos) const = 0;
@@ -49,8 +52,11 @@ public:
 
     // Forgets every token from position n on. Returns false and changes nothing if a layer cannot go back.
     bool truncate(uint32_t n);
+    bool can_truncate(uint32_t n) const;
+    bool keeps_all() const; // see LayerState
 
     // Snapshot of the whole sequence.
+    size_t snapshot_bytes() const;
     void save(std::vector<uint8_t>& out) const;
     // Rebuilds the state after the first n of the `saved` tokens of a snapshot. The snapshot may come
     // from a file. Returns false and leaves an empty sequence if it does not fit or a layer cannot stop at n.

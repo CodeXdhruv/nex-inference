@@ -49,6 +49,7 @@ public:
     void prepare(uint32_t pos, uint32_t n) override;
     bool can_truncate(uint32_t pos, uint32_t n) const override;
     void truncate(uint32_t) override {}
+    bool keeps_all() const override { return window_ == 0; }
     size_t snapshot_bytes(uint32_t pos) const override;
     void save(uint32_t pos, uint8_t* out) const override;
     bool restore(const uint8_t* in, size_t size, uint32_t pos, uint32_t n) override;

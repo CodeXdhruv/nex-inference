@@ -123,6 +123,14 @@ bool Executor::eval(const uint32_t* tokens, size_t n, Logits want) {
         ctx_.pos = state_.pos();
         state_.prepare(static_cast<uint32_t>(count));
         pool_->run([&](Worker& w) { run(w, b); });
+        if (stop_) {
+            // Keys and values after the current position do not matter; other layers have moved on.
+            stop_ = false;
+            if (!state_.keeps_all()) {
+                state_.reset();
+            }
+            return false;
+        }
         state_.advance(static_cast<uint32_t>(count));
         i += count;
     }
@@ -168,6 +176,12 @@ void Executor::run(Worker& w, const Batch& b) {
     }
     for (size_t i = 0; i < model_->layers.size(); ++i) {
         const Layer& l = model_->layers[i];
+        if (interrupt_ != nullptr && p.n() > 1) { // one token is quick, but this step would cost it a barrier
+            p.each(1, 1, [&](int, int) { stop_ = interrupt_->load(std::memory_order_relaxed); });
+            if (stop_) {
+                return;
+            }
+        }
         if (l.keep_input) {
             p.keep_layer_input();
         }
