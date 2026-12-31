@@ -82,7 +82,11 @@ public:
     }
 
     // Rows [row0, row1) of w times every token of `in`, plus the bias. out[t * stride] receives row0 of token t.
-    void mul(const Weight& w, const Input& in, int row0, int row1, float* out, size_t stride) const;
+    void mul(const Weight& w, const Input& in, int row0, int row1, float* out, size_t stride) const {
+        mul(w, in, c_.n, row0, row1, out, stride);
+    }
+    // The same for an input of n tokens, at most the size of the batch.
+    void mul(const Weight& w, const Input& in, int n, int row0, int row1, float* out, size_t stride) const;
 
     // Step: whole products that share an input. out is [n][stride].
     struct Product {
@@ -98,6 +102,22 @@ public:
     // Step: adds a finished block output [n][n_embd], which is overwritten.
     void emit(float* out);
 
+    // Step: adds the output of a block that fn(row0, row1, out) computes for a few rows of all tokens at a
+    // time: value `row` of token t goes to out[t * n_embd + row]. The grain is one of rows.
+    template <typename F>
+    void emit_rows(int grain, F&& fn) {
+        if (*post_) {
+            each(c_.n_embd, grain, [&](int row0, int row1) { fn(row0, row1, c_.branch); });
+            emit(c_.branch);
+            return;
+        }
+        // Nothing else reads the residual stream now, so each piece of rows can be added as soon as it is there.
+        each(c_.n_embd, grain, [&](int row0, int row1) {
+            fn(row0, row1, c_.branch);
+            add_rows(row0, row1);
+        });
+    }
+
     // For the executor: normalises the residual stream, and starts a block.
     Input normalised(const Norm& norm);
     void begin_block(const Norm& post) {
@@ -107,6 +127,7 @@ public:
     }
 
 private:
+    void add_rows(int row0, int row1); // of `branch` to the residual stream
     static uint8_t* take(uint8_t* base, size_t size, size_t& used, size_t bytes);
 
     const PassContext& c_;

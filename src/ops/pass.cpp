@@ -44,15 +44,15 @@ uint8_t* Pass::take(uint8_t* base, size_t size, size_t& used, size_t bytes) {
     return p;
 }
 
-void Pass::mul(const Weight& w, const Input& in, int row0, int row1, float* out, size_t stride) const {
+void Pass::mul(const Weight& w, const Input& in, int tokens, int row0, int row1, float* out, size_t stride) const {
     const BackendOps& ops = *c_.ops;
     const size_t cols = static_cast<size_t>(in.cols);
-    const size_t n = static_cast<size_t>(c_.n);
+    const size_t n = static_cast<size_t>(tokens);
     const bool int8 = takes_int8(w);
     if (int8 && w.packed != nullptr && c_.packed) {
-        ops.matmul_packed(&w.t, w.packed, in.q, cols / 32, c_.n, out, stride, row0, row1);
+        ops.matmul_packed(&w.t, w.packed, in.q, cols / 32, tokens, out, stride, row0, row1);
     } else {
-        const int block = c_.n == 1 ? row1 - row0 : kRowBlock;
+        const int block = tokens == 1 ? row1 - row0 : kRowBlock;
         for (int r = row0; r < row1; r += block) {
             const int end = std::min(r + block, row1);
             for (size_t t = 0; t < n; ++t) {
@@ -95,20 +95,16 @@ void Pass::project(std::initializer_list<Product> products, const Input& in) {
 
 void Pass::emit(const Weight& w, const Input& in) {
     const size_t n_embd = static_cast<size_t>(c_.n_embd);
-    if (*post_) {
-        project({{&w, c_.branch, n_embd}}, in);
-        emit(c_.branch);
-        return;
-    }
-    // Nothing else reads the residual stream now, so each piece of rows can be added as soon as it is there.
-    each(w.rows(), row_grain(in.cols), [&](int row0, int row1) {
-        mul(w, in, row0, row1, c_.branch + row0, n_embd);
-        for (size_t t = 0; t < static_cast<size_t>(c_.n); ++t) {
-            for (size_t i = t * n_embd + static_cast<size_t>(row0); i < t * n_embd + static_cast<size_t>(row1); ++i) {
-                c_.x[i] += c_.residual_scale * c_.branch[i];
-            }
+    emit_rows(row_grain(in.cols), [&](int row0, int row1, float* out) { mul(w, in, row0, row1, out + row0, n_embd); });
+}
+
+void Pass::add_rows(int row0, int row1) {
+    const size_t n_embd = static_cast<size_t>(c_.n_embd);
+    for (size_t t = 0; t < static_cast<size_t>(c_.n); ++t) {
+        for (size_t i = t * n_embd + static_cast<size_t>(row0); i < t * n_embd + static_cast<size_t>(row1); ++i) {
+            c_.x[i] += c_.residual_scale * c_.branch[i];
         }
-    });
+    }
 }
 
 void Pass::emit(float* out) {

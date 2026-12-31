@@ -63,51 +63,59 @@ void activate(const BackendOps& ops, Activation a, const float* gate, const floa
     }
 }
 
+size_t Mlp::work_size(size_t n) {
+    return 2 * n * kRowAlign;
+}
+
+// Everything up to the rounded input of `down` happens on a few rows at a time, and only that input is
+// kept for the whole batch. It has a quarter of the size of the floats.
+void Mlp::hidden(const Pass& p, const Input& in, int tokens, int row0, int row1, float* work, float* f, Q8Act* q) const {
+    constexpr size_t stride = kRowAlign;
+    const size_t n = static_cast<size_t>(tokens);
+    const size_t width = down.t.cols;
+    const bool int8 = p.takes_int8(down);
+    float* u = work;
+    float* g = work + n * stride;
+    for (int row = row0; row < row1; row += kRowAlign) {
+        const int m = std::min(kRowAlign, row1 - row);
+        p.mul(up, in, tokens, row, row + m, u, stride);
+        if (gate) {
+            p.mul(gate, in, tokens, row, row + m, g, stride);
+        }
+        for (size_t t = 0; t < n; ++t) {
+            float* o = u + t * stride;
+            if (gate) {
+                activate(p.ops(), activation, g + t * stride, o, o, m);
+            } else {
+                activate(p.ops(), activation, o, nullptr, o, m);
+            }
+            if (int8) {
+                p.ops().quantize_q8(o, q + (t * width + static_cast<size_t>(row)) / 32, static_cast<uint64_t>(m));
+            } else {
+                std::memcpy(f + t * width + row, o, static_cast<size_t>(m) * sizeof(float));
+            }
+        }
+    }
+}
+
 Scratch Mlp::scratch(const Limits& limits) const {
     const size_t n = limits.batch;
     Scratch s;
     s.shared = scratch_bytes<float>(n * down.t.cols); // int8 needs less
-    s.local = 2 * scratch_bytes<float>(n * kRowAlign);
+    s.local = scratch_bytes<float>(work_size(n));
     return s;
 }
 
 void Mlp::forward(Pass& p, const Input& in) const {
-    const int hidden = down.cols();
     const size_t n = static_cast<size_t>(p.n());
     const bool int8 = p.takes_int8(down);
-    const size_t width = static_cast<size_t>(hidden);
-    float* hf = int8 ? nullptr : p.shared<float>(n * width);
-    Q8Act* hq = int8 ? p.shared<Q8Act>(n * (width / 32)) : nullptr;
-
-    // Everything up to the rounded input of `down` happens on a few rows at a time, and only that input is
-    // kept for the whole batch. It has a quarter of the size of the floats.
-    constexpr int block = kRowAlign;
-    constexpr size_t stride = kRowAlign;
-    float* g = p.local<float>(n * stride);
-    float* u = p.local<float>(n * stride);
-    p.each(hidden, p.row_grain(gate ? 2 * in.cols : in.cols), [&](int begin, int end) {
-        for (int row = begin; row < end; row += block) {
-            const int m = std::min(block, end - row);
-            p.mul(up, in, row, row + m, u, stride);
-            if (gate) {
-                p.mul(gate, in, row, row + m, g, stride);
-            }
-            for (size_t t = 0; t < n; ++t) {
-                float* o = u + t * stride;
-                if (gate) {
-                    activate(p.ops(), activation, g + t * stride, o, o, m);
-                } else {
-                    activate(p.ops(), activation, o, nullptr, o, m);
-                }
-                if (int8) {
-                    p.ops().quantize_q8(o, hq + (t * width + static_cast<size_t>(row)) / 32, static_cast<uint64_t>(m));
-                } else {
-                    std::memcpy(hf + t * width + row, o, static_cast<size_t>(m) * sizeof(float));
-                }
-            }
-        }
+    float* hf = int8 ? nullptr : p.shared<float>(n * down.t.cols);
+    Q8Act* hq = int8 ? p.shared<Q8Act>(n * (down.t.cols / 32)) : nullptr;
+    float* work = p.local<float>(work_size(n));
+    p.each(down.cols(), p.row_grain(hidden_work()), [&](int row0, int row1) {
+        hidden(p, in, p.n(), row0, row1, work, hf, hq);
     });
-    p.emit(down, {hf, hq, hidden});
+    p.emit(down, {hf, hq, down.cols()});
 }
 
 } // namespace eng

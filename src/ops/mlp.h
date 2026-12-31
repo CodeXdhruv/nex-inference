@@ -12,6 +12,13 @@ struct Mlp final : Ffn {
 
     Scratch scratch(const Limits& limits) const override;
     void forward(Pass& p, const Input& in) const override;
+
+    // Rows [row0, row1), row0 a multiple of kRowAlign, of what `down` reads, for an input of n tokens:
+    // [n][down.cols()], in q rounded to int8 if down takes that and in f otherwise. `work` has work_size(n) floats.
+    void hidden(const Pass& p, const Input& in, int n, int row0, int row1, float* work, float* f, Q8Act* q) const;
+    static size_t work_size(size_t n);
+    // Multiply-adds per row of hidden() and token.
+    int hidden_work() const { return (gate ? 2 : 1) * up.cols(); }
 };
 
 // out[i] = act(gate[i]) * up[i]; without `up`, act(gate[i]).
