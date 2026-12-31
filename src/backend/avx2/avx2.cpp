@@ -1,4 +1,5 @@
 #include "backend/avx2/packed.h"
+#include "backend/avx2/recurrent.h"
 #include "backend/backend.h"
 
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__AVX2__)
@@ -1053,6 +1054,8 @@ const BackendOps* avx2_backend() {
         avx2_pack_bytes,
         avx2_pack,
         avx2_matmul_packed,
+        avx2_conv_columns,
+        avx2_delta_rows,
     };
     return &ops;
 }
