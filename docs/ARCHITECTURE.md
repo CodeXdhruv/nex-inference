@@ -66,6 +66,14 @@ ordinary layer needs five meeting points. Threads sleep when there is nothing to
 
 The result does not depend on the number of threads or on how tokens are grouped into batches, down to the last bit.
 
+### The most likely token
+With a Q8_0 vocabulary the output matrix is a third or more of all bytes read per token. If only the largest logit matters
+(greedy decoding, `Executor::set_best_only`), most of it can stay unread. The backend stores the upper and the lower four
+bits of these weights apart. One pass over the upper halves gives each group of eight rows a limit that none of its logits
+can exceed; the exact value of the most promising ones then rules out all but a few groups, which are computed in full.
+The limit is a proven bound (see `packed_plain.cpp`), not an estimate, so the token is always the one that all logits would
+give. The logits left out are -infinity.
+
 ### Memory
 - Weights: memory-mapped. Repacked weights are extra private memory, so measure both.
 - KV cache with F16: `2 x layers x context x kv_heads x head_dim x 2` bytes at most; pages are used as the text grows.
