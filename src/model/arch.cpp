@@ -50,6 +50,9 @@ constexpr Arch kArchs[] = {
     Arch{"codeshell", W::Pre, R::Halves, A::Gelu}.with(&Arch::plain_mlp).with(&Arch::untied),
     Arch{"cohere2", W::Parallel, R::Pairs, A::Silu}
         .window(4, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers).with(&Arch::logits, kKey),
+    Arch{"cohere2moe", W::Parallel, R::Pairs, A::Silu}
+        .window(4, Arch::kFromFile, WindowRope::Same).with(&Arch::window_full_first)
+        .no_positions(NoRope::FullLayersButLeading).with(&Arch::logits, kKey).experts(G::Sigmoid, S::Averaged, false),
     Arch{"command-r", W::Parallel, R::Pairs, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::logits, kKey),
     Arch{"deepseek", W::Pre, R::Pairs, A::Silu}.experts(G::Softmax, S::Added, false),
     Arch{"dots1", W::Pre, R::Halves, A::Silu}

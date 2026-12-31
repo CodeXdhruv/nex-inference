@@ -51,6 +51,7 @@ struct Moe final : Ffn {
     bool sigmoid = false;
     bool norm_weights = false;
     float weight_scale = 1.0f;
+    float shared_scale = 1.0f;
 
     size_t hidden_size(size_t n) const {
         return n * (static_cast<size_t>(n_used) * experts[0].down.t.cols + shared.down.t.cols * (shared.up ? 1 : 0));
@@ -236,7 +237,7 @@ void Moe::forward(Pass& p, const Input& in) const {
             choose(logits, probs, picks + t * used, weights + t * used);
             if (shared.up) {
                 Share& s = shares[picked + t];
-                s = {static_cast<int>(t), 1.0f};
+                s = {static_cast<int>(t), shared_scale};
                 if (shared_gate) {
                     p.mul(shared_gate, one, 1, 0, 1, &s.weight, 0);
                     s.weight = 1.0f / (1.0f + std::exp(-s.weight));
@@ -409,6 +410,10 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
         s.gate = f.weight("ffn_up_shexp", embd, 2 * width, 0, width);
         s.up = f.weight("ffn_up_shexp", embd, 2 * width, width, width);
         s.down = f.weight("ffn_down_shexp", width, embd);
+    }
+    if (arch.shared_expert == SharedExpert::Averaged) {
+        m->weight_scale *= 0.5f;
+        m->shared_scale = 0.5f;
     }
     if (arch.shared_expert == SharedExpert::Gated) {
         m->shared_gate = f.weight("ffn_gate_inp_shexp", embd, 1);

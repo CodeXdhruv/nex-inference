@@ -44,6 +44,7 @@ enum class NoRope : uint8_t {
     Always,
     EveryFourth, // layers 3, 7, 11, ... have no positions
     FullLayers,  // layers without a sliding window have none, if the model has a window
+    FullLayersButLeading, // the same, except for the leading dense layers
     Pattern,     // attention.rope_pattern says which layers have them
     Finetuned,   // no layer has them if rope.scaling.finetuned is false
 };
@@ -60,6 +61,7 @@ enum class SharedExpert : uint8_t {
     None,
     Optional, // Added, if the file has the tensors
     Added,
+    Averaged, // the mean of it and the experts
     Gated,  // scaled by the sigmoid of a gate
     Beside, // the ordinary ffn tensors; it and the experts have norms of their own
 };

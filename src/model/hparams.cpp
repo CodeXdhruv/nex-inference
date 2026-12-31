@@ -126,6 +126,7 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
 
     hp.has_rope = arch.no_rope == NoRope::Pattern ? f.list("attention.rope_pattern", hp.n_layers, 1)
                                                   : std::vector<uint32_t>(hp.n_layers, 1);
+    const uint32_t leading = arch.no_rope == NoRope::FullLayersButLeading ? f.u32("leading_dense_block_count") : 0;
     const bool finetuned = f.flag("rope.scaling.finetuned", true);
     for (uint32_t i = 0; i < hp.n_layers; ++i) {
         switch (arch.no_rope) {
@@ -133,7 +134,8 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
         case NoRope::Pattern: break;
         case NoRope::Always: hp.has_rope[i] = 0; break;
         case NoRope::EveryFourth: hp.has_rope[i] = (i + 1) % 4 != 0; break;
-        case NoRope::FullLayers: hp.has_rope[i] = hp.window == 0 || hp.sliding[i] != 0; break;
+        case NoRope::FullLayers:
+        case NoRope::FullLayersButLeading: hp.has_rope[i] = hp.window == 0 || hp.sliding[i] != 0 || i < leading; break;
         case NoRope::Finetuned: hp.has_rope[i] = finetuned; break;
         }
     }
