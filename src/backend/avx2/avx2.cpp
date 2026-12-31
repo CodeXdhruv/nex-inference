@@ -23,6 +23,14 @@ inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
     }
 }
 
+inline float load_f16(uint16_t h) {
+#if defined(__F16C__)
+    return _cvtsh_ss(h);
+#else
+    return f16_to_f32(h);
+#endif
+}
+
 inline __m256 fmadd_f32(__m256 a, __m256 b, __m256 acc) {
 #if defined(__FMA__)
     return _mm256_fmadd_ps(a, b, acc);
@@ -133,14 +141,14 @@ void avx2_quantize_q8(const float* x, Q8Act* out, uint64_t cols) {
 }
 
 inline float dot_q8_q8_block(const Q8Block& w, const Q8Act& x) {
-    return (f16_to_f32(w.scale) * x.scale) * static_cast<float>(dot_s8_s8_32(w.qs, x.qs));
+    return (load_f16(w.scale) * x.scale) * static_cast<float>(dot_s8_s8_32(w.qs, x.qs));
 }
 
 inline float dot_q4_q8_block(const Q4Block& w, const __m256i vx,
                              int32_t sum_x, float x_scale, __m128i mask0f) {
     const __m256i wu = load_q4_u8_32(w.qs, mask0f);
     const int32_t sumi = hsum_i32(dot_u8_s8_32_i32(wu, vx)) - 8 * sum_x;
-    return (f16_to_f32(w.scale) * x_scale) * static_cast<float>(sumi);
+    return (load_f16(w.scale) * x_scale) * static_cast<float>(sumi);
 }
 
 inline float dot_q4_1_q8_block(const Q4_1Block& w, const Q8Act& x, __m128i mask0f) {
@@ -148,8 +156,8 @@ inline float dot_q4_1_q8_block(const Q4_1Block& w, const Q8Act& x, __m128i mask0
     const __m256i wu = load_q4_u8_32(w.qs, mask0f);
     const int32_t sumi = hsum_i32(dot_u8_s8_32_i32(wu, vx));
     const int32_t sum_x = hsum_s8_32(vx);
-    const float scale = f16_to_f32(w.scale);
-    const float min_val = f16_to_f32(w.min);
+    const float scale = load_f16(w.scale);
+    const float min_val = load_f16(w.min);
     return (scale * x.scale) * static_cast<float>(sumi)
          + (min_val * x.scale) * static_cast<float>(sum_x);
 }
@@ -166,12 +174,12 @@ inline float dot_q5_0_q8_block(const Q5_0Block& w, const Q8Act& x) {
         wq[j + 16] = static_cast<int8_t>(static_cast<int>((byte >> 4) | xh1) - 16);
     }
     const int32_t sumi = dot_s8_s8_32(wq, x.qs);
-    return (f16_to_f32(w.scale) * x.scale) * static_cast<float>(sumi);
+    return (load_f16(w.scale) * x.scale) * static_cast<float>(sumi);
 }
 
 inline float dot_q4_k_q8_block(const Q4KBlock& blk, const Q8Act* x, __m256i mask0f) {
-    const float d = f16_to_f32(blk.d);
-    const float dmin = f16_to_f32(blk.dmin);
+    const float d = load_f16(blk.d);
+    const float dmin = load_f16(blk.dmin);
     float sum = 0.0f;
 
     for (int chunk = 0; chunk < 4; ++chunk) {
@@ -238,7 +246,7 @@ inline float dot_q6_k_q8_sub(const Q6KBlock& blk, int n, int is,
                              __m128i vx0, __m128i vx1, __m128i vx2, __m128i vx3,
                              float xs0, float xs1, float xs2, float xs3,
                              __m128i mask0f, __m128i mask30, __m128i offset32) {
-    const float d = f16_to_f32(blk.d);
+    const float d = load_f16(blk.d);
     const int off = is * 16;
     const uint8_t* ql = blk.ql + n * 64 + off;
     const uint8_t* qh = blk.qh + n * 32 + off;
@@ -315,13 +323,13 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
             for (uint64_t b = 0; b < n_blocks; ++b) {
                 const __m256i vx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs));
                 const float xs = x[b].scale;
-                s0 += (f16_to_f32(b0[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
+                s0 += (load_f16(b0[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
                     _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b0[b].qs)), vx)));
-                s1 += (f16_to_f32(b1[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
+                s1 += (load_f16(b1[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
                     _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b1[b].qs)), vx)));
-                s2 += (f16_to_f32(b2[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
+                s2 += (load_f16(b2[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
                     _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b2[b].qs)), vx)));
-                s3 += (f16_to_f32(b3[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
+                s3 += (load_f16(b3[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
                     _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b3[b].qs)), vx)));
             }
             out[r + 0] = s0;
@@ -337,9 +345,9 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
             for (uint64_t b = 0; b < n_blocks; ++b) {
                 const __m256i vx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs));
                 const float xs = x[b].scale;
-                s0 += (f16_to_f32(b0[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
+                s0 += (load_f16(b0[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
                     _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b0[b].qs)), vx)));
-                s1 += (f16_to_f32(b1[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
+                s1 += (load_f16(b1[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
                     _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b1[b].qs)), vx)));
             }
             out[r + 0] = s0;
@@ -449,10 +457,10 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
             float s3 = 0.0f;
             for (uint64_t b = 0; b < n_super; ++b) {
                 const Q8Act* xb = x + b * 8;
-                const float d0 = f16_to_f32(b0[b].d), dm0 = f16_to_f32(b0[b].dmin);
-                const float d1 = f16_to_f32(b1[b].d), dm1 = f16_to_f32(b1[b].dmin);
-                const float d2 = f16_to_f32(b2[b].d), dm2 = f16_to_f32(b2[b].dmin);
-                const float d3 = f16_to_f32(b3[b].d), dm3 = f16_to_f32(b3[b].dmin);
+                const float d0 = load_f16(b0[b].d), dm0 = load_f16(b0[b].dmin);
+                const float d1 = load_f16(b1[b].d), dm1 = load_f16(b1[b].dmin);
+                const float d2 = load_f16(b2[b].d), dm2 = load_f16(b2[b].dmin);
+                const float d3 = load_f16(b3[b].d), dm3 = load_f16(b3[b].dmin);
                 for (int chunk = 0; chunk < 4; ++chunk) {
                     const Q8Act& xb0 = xb[chunk * 2 + 0];
                     const Q8Act& xb1 = xb[chunk * 2 + 1];
@@ -478,8 +486,8 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
             float s1 = 0.0f;
             for (uint64_t b = 0; b < n_super; ++b) {
                 const Q8Act* xb = x + b * 8;
-                const float d0 = f16_to_f32(b0[b].d), dm0 = f16_to_f32(b0[b].dmin);
-                const float d1 = f16_to_f32(b1[b].d), dm1 = f16_to_f32(b1[b].dmin);
+                const float d0 = load_f16(b0[b].d), dm0 = load_f16(b0[b].dmin);
+                const float d1 = load_f16(b1[b].d), dm1 = load_f16(b1[b].dmin);
                 for (int chunk = 0; chunk < 4; ++chunk) {
                     const Q8Act& xb0 = xb[chunk * 2 + 0];
                     const Q8Act& xb1 = xb[chunk * 2 + 1];
@@ -608,7 +616,7 @@ inline float dot_q8_block(const Q8Block& blk, const float* xp) {
     acc = fmadd_f32(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q3)),
                     _mm256_loadu_ps(xp + 24), acc);
 
-    return f16_to_f32(blk.scale) * hsum_f32(acc);
+    return load_f16(blk.scale) * hsum_f32(acc);
 }
 
 inline float dot_q4_block(const Q4Block& blk, const float* xp,
@@ -626,7 +634,7 @@ inline float dot_q4_block(const Q4Block& blk, const float* xp,
     acc = fmadd_f32(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_srli_si128(hi, 8))),
                     _mm256_loadu_ps(xp + 24), acc);
 
-    return f16_to_f32(blk.scale) * hsum_f32(acc);
+    return load_f16(blk.scale) * hsum_f32(acc);
 }
 
 inline float dot_q4_1_block(const Q4_1Block& blk, const float* xp, __m128i mask0f) {
@@ -646,7 +654,7 @@ inline float dot_q4_1_block(const Q4_1Block& blk, const float* xp, __m128i mask0
 
     const __m256 xsum = _mm256_add_ps(_mm256_add_ps(x0, x1), _mm256_add_ps(x2, x3));
 
-    return f16_to_f32(blk.scale) * hsum_f32(qsum) + f16_to_f32(blk.min) * hsum_f32(xsum);
+    return load_f16(blk.scale) * hsum_f32(qsum) + load_f16(blk.min) * hsum_f32(xsum);
 }
 
 inline float dot_q5_0_block(const Q5_0Block& blk, const float* xp,
@@ -680,12 +688,12 @@ inline float dot_q5_0_block(const Q5_0Block& blk, const float* xp,
     acc = fmadd_f32(_mm256_cvtepi32_ps(q2), _mm256_loadu_ps(xp + 16), acc);
     acc = fmadd_f32(_mm256_cvtepi32_ps(q3), _mm256_loadu_ps(xp + 24), acc);
 
-    return f16_to_f32(blk.scale) * hsum_f32(acc);
+    return load_f16(blk.scale) * hsum_f32(acc);
 }
 
 inline float dot_q4k_block(const Q4KBlock& blk, const float* xb, __m128i mask0f) {
-    const float d = f16_to_f32(blk.d);
-    const float dmin = f16_to_f32(blk.dmin);
+    const float d = load_f16(blk.d);
+    const float dmin = load_f16(blk.dmin);
     __m256 acc = _mm256_setzero_ps();
 
     for (int is = 0; is < 8; is += 2) {
@@ -747,7 +755,7 @@ inline __m256 dot_i8x16_f32(__m128i q, const float* xp) {
 
 inline float dot_q6k_block(const Q6KBlock& blk, const float* xb,
                            __m128i mask0f, __m128i mask30, __m128i offset32) {
-    const float d = f16_to_f32(blk.d);
+    const float d = load_f16(blk.d);
     const uint8_t* ql = blk.ql;
     const uint8_t* qh = blk.qh;
     const int8_t* sc = blk.scales;
@@ -931,7 +939,7 @@ void avx2_attention(const AttnArgs* a, int head0, int head1) {
             }
             float dot = hsum_f32(acc);
             for (; d < head_dim; ++d) {
-                dot += qh[d] * f16_to_f32(k[d]);
+                dot += qh[d] * load_f16(k[d]);
             }
             const float s = dot * a->scale;
             a->scores[t] = s;
@@ -969,7 +977,7 @@ void avx2_attention(const AttnArgs* a, int head0, int head1) {
                 _mm256_storeu_ps(oh + d, fmadd_f32(wv, vf, _mm256_loadu_ps(oh + d)));
             }
             for (; d < head_dim; ++d) {
-                oh[d] += w * f16_to_f32(v[d]);
+                oh[d] += w * load_f16(v[d]);
             }
         }
     }
