@@ -36,7 +36,7 @@ struct TokenizerData {
     int add_bos = -1;                      // -1: what is usual for this tokenizer
     int add_eos = -1;
     int add_space_prefix = -1;
-    bool mark_start = false; // BPE on UTF-8 only: the text starts with U+2581
+    bool mark_start = false; // BPE only: the text starts with U+2581
 
     TokenizerData() { roles.fill(kNone); }
 };

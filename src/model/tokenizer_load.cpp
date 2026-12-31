@@ -165,7 +165,7 @@ void Tokenizer::set_roles(const TokenizerData& data) {
     add_bos_ = (add_bos_ || (!spm && (pre_->flags & PreType::AlwaysBos) != 0)) && bos_id_ != kNone;
     add_eos_ = data.add_eos > 0 && eos_id_ != kNone;
     add_space_prefix_ = spm && data.add_space_prefix != 0;
-    mark_start_ = kind_ == Kind::Utf8 && data.mark_start;
+    mark_start_ = !spm && data.mark_start;
 
     for (int r = 0; r < TokenizerData::RoleCount; ++r) {
         uint32_t id = valid(data.roles[static_cast<size_t>(r)]);
@@ -278,6 +278,10 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
     }
     text("general.name", d.file_name);
     d.mark_start = scheme == "first";
+    if (!d.mark_start && !scheme.empty() && scheme != "never" && (scheme != "always" || d.model != "llama")) {
+        err = "unsupported " + key("metaspace.prepend_scheme") + ": " + scheme;
+        return false;
+    }
     for (const auto& [name, out] : {std::pair<const char*, int*>{"add_bos_token", &d.add_bos}, {"add_eos_token", &d.add_eos}, {"add_space_prefix", &d.add_space_prefix}}) {
         if (!flag(name, *out)) {
             return bad(name);

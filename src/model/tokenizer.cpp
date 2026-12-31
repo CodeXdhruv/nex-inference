@@ -306,18 +306,14 @@ std::vector<uint32_t> Tokenizer::encode(std::string_view text, bool add_bos, boo
             ids.push_back(part.id);
         } else {
             const std::string_view raw = text.substr(part.begin, part.end - part.begin);
-            if (kind_ == Kind::Bytes) {
-                encoder.encode_words(raw);
+            std::string marked = kind_ == Kind::Bytes ? std::string(raw) : replace_all(raw, " ", kMetaSpace);
+            if ((add_space_prefix_ && after_special) || (mark_start_ && start && marked.compare(0, kMetaSpace.size(), kMetaSpace) != 0)) {
+                marked.insert(0, kMetaSpace);
+            }
+            if (kind_ == Kind::SentencePiece) {
+                encoder.encode_word(marked);
             } else {
-                std::string marked = replace_all(raw, " ", kMetaSpace);
-                if ((add_space_prefix_ && after_special) || (mark_start_ && start && marked.compare(0, kMetaSpace.size(), kMetaSpace) != 0)) {
-                    marked.insert(0, kMetaSpace);
-                }
-                if (kind_ == Kind::SentencePiece) {
-                    encoder.encode_word(marked);
-                } else {
-                    encoder.encode_words(marked);
-                }
+                encoder.encode_words(marked);
             }
         }
         start = false;
