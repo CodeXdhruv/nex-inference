@@ -57,6 +57,9 @@ void activate(const BackendOps& ops, Activation a, const float* gate, const floa
     case Activation::Gelu:
         apply(gate, up, out, n, gelu);
         break;
+    case Activation::Relu:
+        apply(gate, up, out, n, [](float x) { return std::max(x, 0.0f); });
+        break;
     case Activation::Relu2:
         apply(gate, up, out, n, [](float x) { return x > 0.0f ? x * x : 0.0f; });
         break;

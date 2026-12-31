@@ -44,7 +44,7 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
         }
     }
     ctx_.local_size = std::max(ctx_.local_size, model.layer_inputs.scratch().local);
-    const bool keeps = std::any_of(model.layers.begin(), model.layers.end(), [](const Layer& l) { return l.keeps_input(); });
+    const bool keeps = std::any_of(model.layers.begin(), model.layers.end(), [](const Layer& l) { return l.keep_input; });
     state_.init(std::move(states), params_.n_ctx);
     pool_ = std::make_unique<ThreadPool>(params_.n_threads);
 
@@ -158,7 +158,7 @@ void Executor::run(Worker& w, const Batch& b) {
     }
     for (size_t i = 0; i < model_->layers.size(); ++i) {
         const Layer& l = model_->layers[i];
-        if (l.keeps_input()) {
+        if (l.keep_input) {
             p.keep_layer_input();
         }
         Input in = p.normalised(l.mix_norm, ctx_.x);

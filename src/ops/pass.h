@@ -54,7 +54,7 @@ public:
     const float* layer_inputs() const { return c_.layer_inputs; }
     // [n][n_embd], as it is before the current block.
     const float* residual() const { return c_.x; }
-    const float* layer_input() const { return c_.kept; } // the same at the start of the layer, see Layer::keeps_input
+    const float* layer_input() const { return c_.kept; } // the same at the start of the layer, see Layer::keep_input
 
     // Runs fn(begin, end) over [0, total); a step starts when the one before it is complete.
     template <typename F>

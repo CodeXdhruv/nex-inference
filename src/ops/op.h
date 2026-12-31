@@ -97,7 +97,7 @@ struct Layer {
     Norm extra_post;
     float out_scale = 1.0f; // the residual stream is multiplied by it at the end
 
-    bool keeps_input() const { return ffn_reads_input; }
+    bool keep_input = false; // some block needs Pass::layer_input()
 };
 
 } // namespace eng

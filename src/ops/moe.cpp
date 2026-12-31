@@ -45,6 +45,7 @@ struct Moe final : Ffn {
     // `in` is for the shared expert alone.
     Norm router_norm, expert_norm;
     Norm expert_post, shared_post;
+    bool early_router = false; // the router reads Pass::layer_input()
 
     int n_used = 0;
     bool sigmoid = false;
@@ -177,8 +178,9 @@ Scratch Moe::scratch(const Limits& limits) const {
               scratch_bytes<float>(Mlp::work_size(n));
     if (expert_norm) {
         s.shared += 3 * scratch_bytes<float>(n * cols) + scratch_bytes<Q8Act>(n * (cols / 32));
-        s.local += scratch_bytes<float>(cols) + scratch_bytes<Q8Act>(cols / 32);
+        s.local += scratch_bytes<float>(cols);
     }
+    s.local += scratch_bytes<Q8Act>(cols / 32);
     return s;
 }
 
@@ -202,12 +204,11 @@ void Moe::forward(Pass& p, const Input& in) const {
     float* ef = nullptr;
     Q8Act* eq = nullptr;
     float* rf = nullptr;
-    Q8Act* rq = nullptr;
+    Q8Act* rq = p.local<Q8Act>(cols / 32);
     if (expert_norm) {
         ef = p.shared<float>(batch * cols);
         eq = in.q != nullptr ? p.shared<Q8Act>(batch * (cols / 32)) : nullptr;
         rf = p.local<float>(cols);
-        rq = in.q != nullptr ? p.local<Q8Act>(cols / 32) : nullptr;
         expert_in = {ef, eq, in.cols};
     }
 
@@ -222,9 +223,14 @@ void Moe::forward(Pass& p, const Input& in) const {
                 apply_norm(p.ops(), router_norm, x, rf);
                 if (in.q != nullptr) {
                     p.ops().quantize_q8(ef + t * cols, eq + t * (cols / 32), cols);
-                    p.ops().quantize_q8(rf, rq, cols);
                 }
-                one = {rf, rq, in.cols};
+                one.f = rf;
+            } else if (early_router) {
+                one.f = p.layer_input() + t * cols;
+            }
+            if (one.q != nullptr && (expert_norm || early_router)) {
+                p.ops().quantize_q8(one.f, rq, cols);
+                one.q = rq;
             }
             p.mul(router, one, 1, 0, router.rows(), logits, 0);
             choose(logits, probs, picks + t * used, weights + t * used);
@@ -344,6 +350,7 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
         f.fail(gating == 0 ? "missing metadata key: expert_gating_func" : "unsupported expert_gating_func");
     }
     m->sigmoid = gating == 2;
+    m->early_router = arch.early_router;
     m->norm_weights = f.flag("expert_weights_norm", arch.norm_expert_weights);
     const float scale = f.f32("expert_weights_scale", 0.0f);
     m->weight_scale = scale != 0.0f ? scale : 1.0f;

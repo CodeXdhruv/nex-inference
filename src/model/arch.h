@@ -25,6 +25,7 @@ enum class RopeLayout : uint8_t {
 enum class Activation : uint8_t {
     Silu,
     Gelu,
+    Relu,
     Relu2,
     ClampedSwiglu, // g sigmoid(1.702 g) (u + 1) with g <= 7 and |u| <= 7
 };
@@ -95,6 +96,7 @@ struct Arch {
 
     // Sliding window: layer i slides if i % period < period - 1; period 0 means there is none.
     uint8_t window_period = 0;       // 1: the file must say which layers slide
+    bool window_full_first = false;  // slides if i % period > 0 instead
     uint8_t window_only_layers = 0;  // the window exists only in the model with this many layers
     uint32_t window_default = 0;     // size if the file has no attention.sliding_window; 0: then no window
     static constexpr uint32_t kFromFile = UINT32_MAX; // as window_default: the file must have it
@@ -117,6 +119,7 @@ struct Arch {
     Gating gating = Gating::Softmax;
     SharedExpert shared_expert = SharedExpert::None;
     bool norm_expert_weights = false; // to a sum of 1, unless expert_weights_norm says otherwise
+    bool early_router = false;        // the router reads the input of the layer, before the mixer and any norm
 
     bool gated = false;            // attn_gate scales the output of attention by its sigmoid
     bool norm_values = false;      // RMS norm without a weight on each head of V

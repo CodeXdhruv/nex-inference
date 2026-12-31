@@ -46,7 +46,7 @@ void read_window(Loader& f, const Arch& arch, Hparams& hp) {
     if (!f.is_array(key)) {
         for (uint32_t i = 0; i < hp.n_layers; ++i) {
             const uint32_t period = hp.sliding[i];
-            hp.sliding[i] = period == 0 || i % period < period - 1;
+            hp.sliding[i] = period == 0 || (arch.window_full_first ? i % period > 0 : i % period < period - 1);
         }
     }
 }

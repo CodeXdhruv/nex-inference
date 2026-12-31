@@ -108,6 +108,9 @@ constexpr Arch kArchs[] = {
     Arch{"qwen3vl", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head),
     Arch{"qwen3vlmoe", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head).experts(G::Softmax, S::None, true),
     Arch{"seed_oss", W::PreAlias, R::Halves, A::Silu},
+    Arch{"smallthinker", W::Pre, R::Halves, A::Relu}
+        .window(4, 0, WindowRope::Same).with(&Arch::window_full_first).no_positions(NoRope::FullLayers)
+        .experts(G::FromFile, S::None, true).with(&Arch::early_router),
     Arch{"spark2_5", W::Pre, R::Halves, A::Gelu}.window(1, Arch::kFromFile, WindowRope::Same).with(&Arch::gated),
     Arch{"stablelm", W::Pre, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::may_share_norm).with(&Arch::untied),
     Arch{"starcoder", W::Pre, R::Halves, A::Gelu}
