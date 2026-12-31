@@ -1,5 +1,6 @@
-// What the programs share: finding models.
+// What the programs share: finding models and reading options.
 #include "app/models.h"
+#include "app/options.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -129,10 +130,38 @@ void test_models() {
     CHECK(size_text(398064000) == "398 MB" && size_text(2040000000) == "2.0 GB");
 }
 
+void test_options() {
+    const auto read = [](std::vector<const char*> args, Command c, Options& o, std::string& err) {
+        args.insert(args.begin(), "nex");
+        return read_options(static_cast<int>(args.size()), const_cast<char**>(args.data()), 1, c, o, err);
+    };
+    std::string err;
+    Options o;
+    CHECK(read({"--temp", "0.5", "model", "--stop=a", "--stop", "b", "--threads=3", "--json", "--", "--prompt"}, kRun, o, err));
+    CHECK(o.words.size() == 2 && o.words[1] == "--prompt");
+    eng_params p = eng_default_params();
+    p.top_k = 9;
+    o.apply(p);
+    CHECK(p.temperature == 0.5f && p.n_threads == 3 && p.json_mode == 1 && p.top_k == 9 && p.max_tokens == UINT32_MAX);
+    CHECK(p.draft_max == ENG_DRAFT_AUTO && p.n_stop == 2 && std::string(p.stop[1]) == "b");
+    for (const std::vector<const char*>& bad : std::vector<std::vector<const char*>>{
+             {"--tmp", "1"}, {"-x"}, {"--temp"}, {"--temp", "a"}, {"--temp", "-1"}, {"--temp", "nan"}, {"--threads", "0"}, {"--threads", "2x"},
+             {"--json=1"}, {"--port", "1"}, {"--kv", "f32"}, {"--draft", "x"}, {"--max-tokens", "-1"}, {"--stop="}}) {
+        Options ignored;
+        err.clear();
+        CHECK(!read(bad, kRun, ignored, err) && err.find(std::string(bad[0]).substr(0, 5)) != err.npos);
+    }
+    Options other;
+    CHECK(read({"--draft", "off", "--kv=q8", "--seed", "18446744073709551615"}, kLoad, other, err));
+    other.apply(p);
+    CHECK(p.draft_max == 0 && p.kv_type == 1 && p.seed == UINT64_MAX && p.n_threads > 0);
+}
+
 } // namespace
 
 int main() {
     test_models();
+    test_options();
     std::printf("app tests passed\n");
     return 0;
 }

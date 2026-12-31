@@ -38,6 +38,7 @@ if(NOT MSVC)
         src/model/loader.cpp
         src/model/model.cpp
         src/app/models.cpp
+        src/app/options.cpp
         src/text/chat.cpp
         src/text/jinja.cpp
         src/text/jinja_parser.cpp
@@ -96,6 +97,7 @@ endif()
 # What nex and nex_server share.
 add_library(nex_app STATIC
     src/app/models.cpp
+    src/app/options.cpp
 )
 target_link_libraries(nex_app PUBLIC eng)
 target_include_directories(nex_app PUBLIC src)
