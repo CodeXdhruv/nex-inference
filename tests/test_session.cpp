@@ -437,6 +437,20 @@ void test_finish_reasons() {
     load(ends, alphabet('f'));
     a = run(*session(ends, params(50)), "a");
     CHECK(a.text == "bcdef" && a.stats.finish == ENG_FINISH_STOP && a.stats.generated_tokens == 5);
+
+    // Nor is another one than the EOS of the file, and a guess never goes past it.
+    tiny::File f = scripted([](uint32_t c) -> uint32_t { return c == 'f' - '!' ? 94 : c >= 'a' - '!' && c < 'f' - '!' ? c + 1 : c; });
+    std::vector<std::string> tokens;
+    for (uint32_t i = 0; i < tiny::kVocab; ++i) tokens.push_back(i < 94 ? std::string(1, static_cast<char>('!' + i)) : i == 94 ? "<|endoftext|>" : "</s>");
+    f.strings("tokenizer.ggml.tokens", tokens);
+    Model two;
+    load(two, f);
+    for (uint32_t draft : {0u, 31u}) {
+        p = params(50);
+        p.draft_max = draft;
+        a = run(*session(two, p), "abcdef<|endoftext|>a");
+        CHECK(a.text == "bcdef" && a.stats.finish == ENG_FINISH_STOP && a.stats.generated_tokens == 5);
+    }
 }
 
 void test_stop_strings() {
