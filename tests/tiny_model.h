@@ -151,11 +151,14 @@ inline File base(const std::string& arch, uint32_t layers) {
     f.u32(a + "attention.key_length", kHeadDim);
     f.f32(a + "attention.layer_norm_rms_epsilon", 0.01f);
     std::vector<std::string> tokens;
+    std::vector<int32_t> types;
     for (uint32_t i = 0; i < kVocab; ++i) {
         tokens.push_back(i < 94 ? std::string(1, static_cast<char>('!' + i)) : "<|special" + std::to_string(i) + "|>");
+        types.push_back(i < 94 ? 1 : 3); // normal or control
     }
     f.str("tokenizer.ggml.model", "gpt2");
     f.strings("tokenizer.ggml.tokens", tokens);
+    f.i32s("tokenizer.ggml.token_type", types);
     f.strings("tokenizer.ggml.merges", {"a b", "t h"});
     f.u32("tokenizer.ggml.bos_token_id", 94);
     f.u32("tokenizer.ggml.eos_token_id", 95);

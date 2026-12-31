@@ -592,7 +592,7 @@ static void test_json_grammar() {
 
 static void test_json_filter() {
     eng::Tokenizer t;
-    t.init_vocab({"{\"", "a", "\":", "1", "}", "]", "<|x|>", "</s>", "", "\"}"}, {}, UINT32_MAX, 7);
+    t.init_vocab({"{\"", "a", "\":", "1", "}", "]", "<|x|>", "</s>", "-", "\"}"}, {}, UINT32_MAX, 7);
     eng::JsonFilter f(t);
     const auto allowed = [&](const std::string& text) {
         f.set(after(text));
@@ -601,10 +601,10 @@ static void test_json_filter() {
         for (uint32_t id = 0; id < 12; ++id) ids += f.allows(id) ? '1' : '0';
         return ids;
     };
-    CHECK(allowed("") == "101100000100");
-    CHECK(allowed("{\"") == "111111000000"); // plain letters in a key, but no control token and no end
+    CHECK(allowed("") == "101100001100");
+    CHECK(allowed("{\"") == "111111001000"); // plain letters in a key, but no control token and no end
     CHECK(allowed("12") == "000100010000");   // more digits, or the end
-    CHECK(allowed("{\"a\":\"") == "110111000100");
+    CHECK(allowed("{\"a\":\"") == "110111001100");
     CHECK(allowed("{}") == "000000010000");
 }
 
