@@ -138,6 +138,15 @@ tiny::File gemma4() {
     return f;
 }
 
+// Weighed inputs, a shared expert and chunks of 5 tokens in all layers but the last.
+tiny::File llama4() {
+    constexpr uint32_t kLayers = 4;
+    tiny::File f = moe_model("llama4", kLayers);
+    f.u32("llama4.attention.sliding_window", 5);
+    for (uint32_t i = 1; i < kLayers; ++i) add_shared_expert(f, i);
+    return f;
+}
+
 std::vector<uint32_t> some_tokens(size_t n) {
     std::vector<uint32_t> ids;
     for (size_t i = 0; i < n; ++i) ids.push_back(static_cast<uint32_t>(i * i * 7 + i * 3) % tiny::kVocab);
@@ -188,7 +197,9 @@ void test_same_bits() {
     quantize_all(q8);
     tiny::File q8_gemma = gemma4();
     quantize_all(q8_gemma);
-    for (const tiny::File& f : {moe_model(), gated_shared_expert(), biased_experts(), gemma4(), q8, q8_gemma}) {
+    tiny::File q8_llama4 = llama4();
+    quantize_all(q8_llama4);
+    for (const tiny::File& f : {moe_model(), gated_shared_expert(), biased_experts(), gemma4(), llama4(), q8, q8_gemma, q8_llama4}) {
         Model m;
         load(m, f);
         for (KvType kv : {KvType::F16, KvType::Q8}) {
@@ -214,7 +225,7 @@ void test_same_bits() {
 // Layers that share a state must not disturb it when the sequence is cut or restored.
 void test_rollback() {
     const std::vector<uint32_t> ids = some_tokens(40);
-    for (const tiny::File& f : {gemma4(), biased_experts()}) {
+    for (const tiny::File& f : {gemma4(), biased_experts(), llama4()}) {
         Model m;
         load(m, f);
         Executor exec;
@@ -361,6 +372,24 @@ void test_shared_kv() {
     CHECK(largest_difference(float_logits(no_v), float_logits(own)) == 0.0f);
 }
 
+// In a layer with chunks a token sees nothing of the chunks before its own.
+void test_chunks() {
+    tiny::File f = llama4();
+    f.u32("llama4.attention.sliding_window_pattern", 0); // all layers
+    Model m;
+    load(m, f);
+    Executor exec;
+    init(exec, m);
+    std::vector<uint32_t> ids = some_tokens(20);
+    const std::vector<float> want = all_logits(exec, ids);
+    ids[6] += 1; // the second token of the second chunk
+    const std::vector<float> got = all_logits(exec, ids);
+    for (size_t t = 0; t < ids.size(); ++t) {
+        const auto row = [&](const std::vector<float>& v) { return v.begin() + static_cast<std::ptrdiff_t>(t * tiny::kVocab); };
+        CHECK(std::equal(row(want), row(want) + tiny::kVocab, row(got)) == (t < 6 || t >= 10));
+    }
+}
+
 void test_bad_files() {
     using Change = std::function<void(tiny::File&)>;
     const auto refused = [](const tiny::File& good, const char* part, const Change& change) {
@@ -384,7 +413,7 @@ void test_bad_files() {
     };
 
     // Every tensor that a model has is needed, and needs its shape.
-    for (const tiny::File& good : {moe_model(), gated_shared_expert(), biased_experts(), gemma4()}) {
+    for (const tiny::File& good : {moe_model(), gated_shared_expert(), biased_experts(), gemma4(), llama4()}) {
         for (const auto& [name, t] : good.tensors) {
             const bool optional = name == "output.weight" || name == "rope_freqs.weight" || name.find(".bias") != std::string::npos ||
                                   name.find("exps.scale") != std::string::npos || name.find("layer_output_scale") != std::string::npos ||
@@ -450,6 +479,7 @@ int main() {
     test_equal_experts();
     test_choice();
     test_shared_kv();
+    test_chunks();
     test_bad_files();
     std::puts("test_moe: PASS");
     return 0;

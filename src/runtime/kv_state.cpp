@@ -8,8 +8,9 @@
 
 namespace eng {
 
-KvState::KvState(uint32_t max_ctx, uint32_t n_heads, uint32_t head_dim, KvType type, uint32_t window, uint32_t batch)
-    : type_(type), n_heads_(n_heads), head_dim_(head_dim), window_(window < max_ctx ? window : 0),
+KvState::KvState(uint32_t max_ctx, uint32_t n_heads, uint32_t head_dim, KvType type, uint32_t window, uint32_t batch,
+                 WindowKind kind)
+    : type_(type), n_heads_(n_heads), head_dim_(head_dim), window_(window < max_ctx ? window : 0), kind_(kind),
       batch_(batch) {
     const uint64_t rows_wanted = 2 * (static_cast<uint64_t>(window_) + batch);
     capacity_ = window_ == 0 ? max_ctx : static_cast<uint32_t>(std::min<uint64_t>(max_ctx, rows_wanted));

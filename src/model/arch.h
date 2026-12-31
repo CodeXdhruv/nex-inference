@@ -38,6 +38,7 @@ enum class QkNorm : uint8_t {
     HeadOptional, // Head, if the file has the tensors
     HeadPost,     // each head, after RoPE
     Full,         // all heads as one vector, before RoPE
+    UnitPost,     // each head, after RoPE and only in layers that have it, without weights
 };
 
 enum class NoRope : uint8_t {
@@ -95,12 +96,14 @@ struct Arch {
     RopeLayout rope;
     Activation activation;
     QkNorm qk_norm = QkNorm::None;
+    uint32_t no_qk_norm_experts = 0; // the model with this many experts has no QK norm
     NoRope no_rope = NoRope::Never;
     OtherMixer other_mixer = OtherMixer::None;
 
     // Sliding window: layer i slides if i % period < period - 1; period 0 means there is none.
     uint8_t window_period = 0;       // 1: the file must say which layers slide
     bool window_full_first = false;  // slides if i % period > 0 instead
+    bool window_chunks = false;      // a layer that slides sees chunks of the sequence instead
     uint8_t window_only_layers = 0;  // the window exists only in the model with this many layers
     uint32_t window_default = 0;     // size if the file has no attention.sliding_window; 0: then no window
     static constexpr uint32_t kFromFile = UINT32_MAX; // as window_default: the file must have it
@@ -113,6 +116,7 @@ struct Arch {
     uint8_t scale_by_embd_layers = 0; // the model with this many layers uses sqrt(n_embd / n_heads)
     bool unscaled = false;            // they are not divided at all
     bool scale_from_key = false;      // attention.scale replaces the factor if present
+    bool full_temperature = false;    // without positions, also multiplied by 1 + 0.1 ln(1 + floor((pos + 1) / window))
 
     float score_cap = 0.0f;   // default of attn_logit_softcapping; 0: not capped
     float logit_cap = 0.0f;   // default of final_logit_softcapping; 0: only capped if the key exists
@@ -125,6 +129,7 @@ struct Arch {
     Gating gating = Gating::Softmax;
     SharedExpert shared_expert = SharedExpert::None;
     bool norm_expert_weights = false; // to a sum of 1, unless expert_weights_norm says otherwise
+    bool weigh_input = false;         // the weight of an expert multiplies its input, not its output
     bool early_router = false;        // the router reads the input of the layer, before the mixer and any norm
 
     bool gated = false;            // attn_gate scales the output of attention by its sigmoid
@@ -170,6 +175,7 @@ struct Arch {
     }
     constexpr Arch with(bool Arch::*flag) const { Arch a = *this; a.*flag = true; return a; }
     constexpr Arch with(Multiplier Arch::*m, Multiplier v) const { Arch a = *this; a.*m = v; return a; }
+    constexpr Arch with(uint32_t Arch::*n, uint32_t v) const { Arch a = *this; a.*n = v; return a; }
 };
 
 // nullptr when the architecture is not in the table.

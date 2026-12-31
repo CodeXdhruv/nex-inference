@@ -64,7 +64,13 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
         a->out.bias = nullptr;
     }
 
-    if (arch.qk_norm != QkNorm::None) {
+    const bool has_norm = arch.no_qk_norm_experts == 0 || arch.no_qk_norm_experts != f.u32("expert_count", 0);
+    if (arch.qk_norm == QkNorm::UnitPost) {
+        if (has_norm && hp.has_rope[i] != 0) {
+            a->q_norm = a->k_norm = f.scaled_norm(nullptr, dim, 1.0f);
+            a->norm_place = Attention::HeadNormAfterRope;
+        }
+    } else if (arch.qk_norm != QkNorm::None) {
         const bool full = arch.qk_norm == QkNorm::Full;
         const auto need = arch.qk_norm == QkNorm::HeadOptional ? Loader::Optional : Loader::Required;
         a->norm_per_head = !full && f.rows_in_file("attn_q_norm.weight") > 1;
@@ -84,17 +90,23 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
     }
     a->sinks = f.floats("attn_sinks.weight", hp.n_heads[i], arch.sinks ? Loader::Required : Loader::Optional);
     a->window = kind == 1 ? hp.window : 0;
+    a->window_kind = arch.window_chunks ? WindowKind::Chunks : WindowKind::Sliding;
     a->rope = hp.has_rope[i] != 0 ? static_cast<int>(kind) : -1;
     a->scale = hp.score_scale != 0.0f ? hp.score_scale : 1.0f / std::sqrt(static_cast<float>(dim));
     a->score_cap = hp.score_cap;
     a->temperature = hp.temperature;
     a->temperature_ctx = hp.rope[0].original_ctx;
+    if (arch.full_temperature && hp.has_rope[i] == 0) {
+        a->temperature = 0.1f;
+        a->temperature_ctx = hp.window;
+        a->temperature_shift = 1;
+    }
     return a;
 }
 
 std::unique_ptr<LayerState> Attention::make_state(const Limits& limits) const {
     return std::make_unique<KvState>(limits.ctx, static_cast<uint32_t>(n_kv_heads), static_cast<uint32_t>(head_dim),
-                                     limits.kv, window, limits.batch);
+                                     limits.kv, window, limits.batch, window_kind);
 }
 
 Scratch Attention::scratch(const Limits& limits) const {
@@ -148,7 +160,7 @@ void Attention::place(Pass& p, uint32_t t, float* qt, float* kt, float* vt) cons
         norm_qk();
     }
     if (temperature != 0.0f) {
-        const float s = 1.0f + temperature * std::log(1.0f + static_cast<float>((p.pos() + t) / temperature_ctx));
+        const float s = 1.0f + temperature * std::log(1.0f + static_cast<float>((p.pos() + t + temperature_shift) / temperature_ctx));
         for (int i = 0; i < n_heads * head_dim; ++i) {
             qt[i] *= s;
         }

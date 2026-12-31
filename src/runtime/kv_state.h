@@ -13,6 +13,11 @@ enum class KvType {
     F32 = 2, // exact; for checking the maths of a model
 };
 
+enum class WindowKind : uint8_t {
+    Sliding, // a token sees itself and window - 1 before it
+    Chunks,  // a token sees what came before it in its run of `window` tokens
+};
+
 // Keys and values of one attention layer. Each head has its own run of consecutive rows, one per token,
 // so attention reads memory in order.
 //
@@ -22,11 +27,15 @@ enum class KvType {
 class KvState final : public LayerState {
 public:
     // window 0: every earlier token stays visible. batch: most tokens evaluated at once.
-    KvState(uint32_t max_ctx, uint32_t n_heads, uint32_t head_dim, KvType type, uint32_t window = 0, uint32_t batch = 1);
+    KvState(uint32_t max_ctx, uint32_t n_heads, uint32_t head_dim, KvType type, uint32_t window = 0, uint32_t batch = 1,
+            WindowKind kind = WindowKind::Sliding);
 
     // First position that a token at `pos` can see.
     uint32_t first_visible(uint32_t pos) const {
-        return window_ != 0 && pos >= window_ ? pos + 1 - window_ : 0;
+        if (window_ == 0 || pos < window_) {
+            return 0;
+        }
+        return kind_ == WindowKind::Chunks ? pos / window_ * window_ : pos + 1 - window_;
     }
 
     // k and v are [n_heads][head_dim].
@@ -66,6 +75,7 @@ private:
     uint32_t n_heads_;
     uint32_t head_dim_;
     uint32_t window_;
+    WindowKind kind_;
     uint32_t batch_;
     uint32_t capacity_;  // rows per head
     uint32_t base_ = 0;  // position of the first row held

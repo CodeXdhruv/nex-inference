@@ -50,6 +50,7 @@ struct Moe final : Ffn {
     int n_used = 0;
     bool sigmoid = false;
     bool norm_weights = false;
+    bool weigh_input = false; // the weight of an expert multiplies its input
     float weight_scale = 1.0f;
     float shared_scale = 1.0f;
 
@@ -127,12 +128,12 @@ int Moe::group(const int* picks, const float* weights, int n, Share* shares, Gro
     return n_groups;
 }
 
-// The inputs of the tokens of a group, one after the other: a part of `in`, or a copy in f and q.
-Input gather(const Input& in, const Moe::Share* s, int count, float* f, Q8Act* q) {
+// The inputs of the tokens of a group, one after the other: a part of `in`, or a copy in f and q, which can be weighed.
+Input gather(const Input& in, const Moe::Share* s, int count, bool weigh, float* f, Q8Act* q) {
     const size_t cols = static_cast<size_t>(in.cols);
     const size_t blocks = cols / 32;
     const size_t first = static_cast<size_t>(s[0].token);
-    if (s[count - 1].token - s[0].token == count - 1) {
+    if (!weigh && s[count - 1].token - s[0].token == count - 1) {
         return {in.f + first * cols, in.q != nullptr ? in.q + first * blocks : nullptr, in.cols};
     }
     for (size_t i = 0; i < static_cast<size_t>(count); ++i) {
@@ -142,6 +143,14 @@ Input gather(const Input& in, const Moe::Share* s, int count, float* f, Q8Act* q
         }
         if (q != nullptr) {
             std::memcpy(q + i * blocks, in.q + t * blocks, blocks * sizeof(Q8Act));
+        }
+        if (weigh) {
+            for (size_t c = 0; f != nullptr && c < cols; ++c) {
+                f[i * cols + c] *= s[i].weight;
+            }
+            for (size_t b = 0; q != nullptr && b < blocks; ++b) {
+                q[i * blocks + b].scale *= s[i].weight;
+            }
         }
     }
     return {f, q, in.cols};
@@ -160,8 +169,9 @@ void Moe::add_down(const Pass& p, const Group& g, const Share* shares, int row0,
             const Share& s = shares[g.first + i];
             const float* y = work + i * kRowAlign;
             float* o = out + static_cast<size_t>(s.token) * down.t.rows + row;
+            const float weight = weigh_input ? 1.0f : s.weight;
             for (int r = 0; r < m; ++r) {
-                o[r] += s.weight * y[r];
+                o[r] += weight * y[r];
             }
         }
     }
@@ -286,7 +296,8 @@ void Moe::forward(Pass& p, const Input& in) const {
             if (row0 < row1) {
                 const bool int8 = p.takes_int8(e.up) && (!e.gate || p.takes_int8(e.gate));
                 const bool floats = !p.takes_int8(e.up) || (e.gate && !p.takes_int8(e.gate));
-                const Input x = gather(g->expert == &shared ? in : expert_in, shares + g->first, g->count, floats ? gf : nullptr, int8 ? gq : nullptr);
+                const bool own = g->expert != &shared;
+                const Input x = gather(own ? expert_in : in, shares + g->first, g->count, weigh_input && own, floats ? gf : nullptr, int8 ? gq : nullptr);
                 e.hidden(p, x, g->count, row0, row1, work, hf + g->hidden, hq + g->hidden / 32);
             }
         }
@@ -352,6 +363,7 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
     }
     m->sigmoid = gating == 2;
     m->early_router = arch.early_router;
+    m->weigh_input = arch.weigh_input;
     m->norm_weights = f.flag("expert_weights_norm", arch.norm_expert_weights);
     const float scale = f.f32("expert_weights_scale", 0.0f);
     m->weight_scale = scale != 0.0f ? scale : 1.0f;

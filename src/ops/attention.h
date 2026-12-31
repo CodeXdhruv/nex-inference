@@ -15,7 +15,8 @@ struct Attention final : Mixer {
     int n_kv_heads = 0;
     int head_dim = 0;
 
-    uint32_t window = 0; // a token sees itself and window - 1 before it; 0: all
+    uint32_t window = 0; // 0: a token sees all before it
+    WindowKind window_kind = WindowKind::Sliding;
     int rope = -1;       // index into the model's RoPE specs, -1: no positions
 
     Norm q_norm, k_norm;
@@ -26,8 +27,9 @@ struct Attention final : Mixer {
     float scale = 1.0f;
     float score_cap = 0.0f;       // c * tanh(score / c) if not 0
     const float* sinks = nullptr; // [n_heads]: score of an extra key whose value is zero
-    float temperature = 0.0f;     // q is scaled by 1 + temperature * ln(1 + floor(pos / temperature_ctx))
+    float temperature = 0.0f;     // q is scaled by 1 + temperature * ln(1 + floor((pos + shift) / temperature_ctx))
     uint32_t temperature_ctx = 1;
+    uint32_t temperature_shift = 0;
 
     std::unique_ptr<LayerState> make_state(const Limits& limits) const override;
     Scratch scratch(const Limits& limits) const override;
