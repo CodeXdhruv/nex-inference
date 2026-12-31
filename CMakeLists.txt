@@ -41,6 +41,8 @@ if(NOT MSVC)
         src/app/models.cpp
         src/app/options.cpp
         src/app/reply.cpp
+        src/app/serve.cpp
+        src/app/server.cpp
         src/text/chat.cpp
         src/text/jinja.cpp
         src/text/jinja_parser.cpp
@@ -102,6 +104,8 @@ add_library(nex_app STATIC
     src/app/models.cpp
     src/app/options.cpp
     src/app/reply.cpp
+    src/app/serve.cpp
+    src/app/server.cpp
 )
 target_link_libraries(nex_app PUBLIC eng)
 target_include_directories(nex_app PUBLIC src)
@@ -122,7 +126,7 @@ target_link_libraries(nex_eval PRIVATE eng)
 target_include_directories(nex_eval PRIVATE src)
 
 add_executable(nex_server tools/nex_server.cpp)
-target_link_libraries(nex_server PRIVATE eng)
+target_link_libraries(nex_server PRIVATE nex_app)
 
 enable_testing()
 
@@ -175,3 +179,7 @@ add_test(NAME test_app COMMAND test_app)
 add_executable(test_http tests/test_http.cpp)
 target_link_libraries(test_http PRIVATE nex_app)
 add_test(NAME test_http COMMAND test_http)
+
+add_executable(test_server tests/test_server.cpp)
+target_link_libraries(test_server PRIVATE nex_app)
+add_test(NAME test_server COMMAND test_server)
