@@ -117,11 +117,13 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
         f.fail("invalid RoPE metadata for sliding window layers");
     }
 
-    hp.has_rope.assign(hp.n_layers, 1);
+    hp.has_rope = arch.no_rope == NoRope::Pattern ? f.list("attention.rope_pattern", hp.n_layers, 1)
+                                                  : std::vector<uint32_t>(hp.n_layers, 1);
     const bool finetuned = f.flag("rope.scaling.finetuned", true);
     for (uint32_t i = 0; i < hp.n_layers; ++i) {
         switch (arch.no_rope) {
-        case NoRope::Never: break;
+        case NoRope::Never:
+        case NoRope::Pattern: break;
         case NoRope::EveryFourth: hp.has_rope[i] = (i + 1) % 4 != 0; break;
         case NoRope::FullLayers: hp.has_rope[i] = hp.window == 0 || hp.sliding[i] != 0; break;
         case NoRope::Finetuned: hp.has_rope[i] = finetuned; break;

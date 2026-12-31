@@ -23,6 +23,7 @@ struct Attention final : Mixer {
 
     float scale = 1.0f;
     float score_cap = 0.0f;       // c * tanh(score / c) if not 0
+    const float* sinks = nullptr; // [n_heads]: score of an extra key whose value is zero
     float temperature = 0.0f;     // q is scaled by 1 + temperature * ln(1 + floor(pos / temperature_ctx))
     uint32_t temperature_ctx = 1;
 

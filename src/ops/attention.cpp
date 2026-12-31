@@ -70,6 +70,7 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
         const bool per_head = f.rows_in_file("attn_gate.weight") == hp.n_heads[i];
         a->gate = f.weight("attn_gate", embd, per_head ? hp.n_heads[i] : q_dim);
     }
+    a->sinks = f.floats("attn_sinks.weight", hp.n_heads[i], arch.sinks ? Loader::Required : Loader::Optional);
     a->window = kind == 1 ? hp.window : 0;
     a->rope = hp.has_rope[i] != 0 ? static_cast<int>(kind) : -1;
     a->scale = hp.score_scale != 0.0f ? hp.score_scale : 1.0f / std::sqrt(static_cast<float>(dim));
@@ -90,7 +91,7 @@ Scratch Attention::scratch(const Limits& limits) const {
     const size_t kv_dim = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
     Scratch s;
     s.shared = 3 * scratch_bytes<float>(n * q_dim) + 2 * scratch_bytes<float>(n * kv_dim) + scratch_bytes<Q8Act>(n * (q_dim / 32));
-    s.local = scratch_bytes<float>(limits.ctx);
+    s.local = scratch_bytes<float>(static_cast<size_t>(limits.ctx) + 1);
     return s;
 }
 
@@ -152,7 +153,7 @@ void Attention::attend(Pass& p, const KvState& kv, int head, uint32_t pos, const
     const uint32_t first = kv.first_visible(pos);
     const int n = static_cast<int>(pos + 1 - first);
 
-    if (kv.type() == KvType::F16 && p.ops().dot_f16 == nullptr && score_cap == 0.0f) {
+    if (kv.type() == KvType::F16 && p.ops().dot_f16 == nullptr && score_cap == 0.0f && sinks == nullptr) {
         // The backend has attention as one piece only.
         AttnArgs a{};
         a.q = qh;
@@ -175,7 +176,10 @@ void Attention::attend(Pass& p, const KvState& kv, int head, uint32_t pos, const
             scores[i] = score_cap * std::tanh(scores[i] / score_cap);
         }
     }
-    softmax(scores, n);
+    if (sinks != nullptr) {
+        scores[n] = sinks[head];
+    }
+    softmax(scores, sinks != nullptr ? n + 1 : n);
     kv.mix(p.ops(), kv_head, first, n, scores, o);
 }
 
@@ -208,7 +212,7 @@ void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
 
     Q8Act* hq = p.takes_int8(out) ? p.shared<Q8Act>(batch * (qd / 32)) : nullptr;
     const bool whole_blocks = head_dim % 32 == 0; // a head can be rounded to int8 on its own
-    float* scores = p.local<float>(p.pos() + batch);
+    float* scores = p.local<float>(p.pos() + batch + 1);
 
     // One item is one head of a run of tokens, whose keys and values stay in cache meanwhile.
     const int runs = std::min(n, (4 * p.threads() + n_heads - 1) / n_heads);

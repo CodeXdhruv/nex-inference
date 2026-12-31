@@ -41,6 +41,7 @@ enum class NoRope : uint8_t {
     Never,
     EveryFourth, // layers 3, 7, 11, ... have no positions
     FullLayers,  // layers without a sliding window have none, if the model has a window
+    Pattern,     // attention.rope_pattern says which layers have them
     Finetuned,   // no layer has them if rope.scaling.finetuned is false
 };
 
@@ -114,6 +115,7 @@ struct Arch {
     bool norm_expert_weights = false; // to a sum of 1, unless expert_weights_norm says otherwise
 
     bool gated = false;            // attn_gate scales the output of attention by its sigmoid
+    bool sinks = false;            // attn_sinks is required, not just used if present
     bool may_share_norm = false;   // Pre, but Parallel if the file has no ffn_norm
     bool plain_mlp = false;        // no gate
     bool fused_glu = false;        // gate and up are one tensor, gate rows first
