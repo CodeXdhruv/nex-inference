@@ -93,7 +93,7 @@ KV entry: string key, u32 type, value. A string is u64 length plus bytes, no ter
 Value types: 0 u8, 1 i8, 2 u16, 3 i16, 4 u32, 5 i32, 6 f32, 7 bool, 8 string, 9 array (u32 element type, u64 count), 10 u64, 11 i64, 12 f64.
 Tensor info: string name, u32 n_dims, u64 dims[n_dims], u32 type, u64 offset.
 Data starts at the next multiple of `general.alignment` (default 32). Offsets are relative to it. dims[0] is the contiguous (row) length.
-Tensor types used: 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0, 8 Q8_0, 12 Q4_K, 14 Q6_K.
+Tensor types used: 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0, 8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K.
 
 Check every length, count, offset and multiplication against file size and overflow.
 

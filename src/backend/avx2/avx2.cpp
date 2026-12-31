@@ -218,132 +218,6 @@ inline void matmul_s8_blocks(const uint8_t* base, size_t row_bytes, uint64_t n_b
     }
 }
 
-inline float dot_q4_k_q8_block(const Q4KBlock& blk, const Q8Act* x, __m256i mask0f) {
-    const float d = load_f16(blk.d);
-    const float dmin = load_f16(blk.dmin);
-    float sum = 0.0f;
-
-    for (int chunk = 0; chunk < 4; ++chunk) {
-        const int is = chunk * 2;
-        uint8_t sc1 = 0;
-        uint8_t m1 = 0;
-        uint8_t sc2 = 0;
-        uint8_t m2 = 0;
-        get_scale_min_k4(is + 0, blk.scales, sc1, m1);
-        get_scale_min_k4(is + 1, blk.scales, sc2, m2);
-
-        const __m256i bytes = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i*>(blk.qs + chunk * 32));
-        const __m256i lo = _mm256_and_si256(bytes, mask0f);
-        const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(bytes, 4), mask0f);
-
-        const Q8Act& xb0 = x[is + 0];
-        const Q8Act& xb1 = x[is + 1];
-        const __m256i vx0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xb0.qs));
-        const __m256i vx1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xb1.qs));
-
-        sum += (d * static_cast<float>(sc1) * xb0.scale)
-                   * static_cast<float>(hsum_i32(dot_u8_s8_32_i32(lo, vx0)))
-             - (dmin * static_cast<float>(m1) * xb0.scale)
-                   * static_cast<float>(hsum_s8_32(vx0));
-        sum += (d * static_cast<float>(sc2) * xb1.scale)
-                   * static_cast<float>(hsum_i32(dot_u8_s8_32_i32(hi, vx1)))
-             - (dmin * static_cast<float>(m2) * xb1.scale)
-                   * static_cast<float>(hsum_s8_32(vx1));
-    }
-
-    return sum;
-}
-
-inline float dot_q4_k_q8_chunk(const Q4KBlock& blk, int chunk,
-                               float d, float dmin,
-                               __m256i vx0, __m256i vx1,
-                               float sum_x0, float sum_x1,
-                               float xs0, float xs1,
-                               __m256i mask0f) {
-    const int is = chunk * 2;
-    uint8_t sc1 = 0;
-    uint8_t m1 = 0;
-    uint8_t sc2 = 0;
-    uint8_t m2 = 0;
-    get_scale_min_k4(is + 0, blk.scales, sc1, m1);
-    get_scale_min_k4(is + 1, blk.scales, sc2, m2);
-
-    const __m256i bytes = _mm256_loadu_si256(
-        reinterpret_cast<const __m256i*>(blk.qs + chunk * 32));
-    const __m256i lo = _mm256_and_si256(bytes, mask0f);
-    const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(bytes, 4), mask0f);
-
-    const float s0 = (d * static_cast<float>(sc1) * xs0)
-                         * static_cast<float>(hsum_i32(dot_u8_s8_32_i32(lo, vx0)))
-                   - (dmin * static_cast<float>(m1) * xs0) * sum_x0;
-    const float s1 = (d * static_cast<float>(sc2) * xs1)
-                         * static_cast<float>(hsum_i32(dot_u8_s8_32_i32(hi, vx1)))
-                   - (dmin * static_cast<float>(m2) * xs1) * sum_x1;
-    return s0 + s1;
-}
-
-inline float dot_q6_k_q8_sub(const Q6KBlock& blk, int n, int is,
-                             __m128i vx0, __m128i vx1, __m128i vx2, __m128i vx3,
-                             float xs0, float xs1, float xs2, float xs3,
-                             __m128i mask0f, __m128i mask30, __m128i offset32) {
-    const float d = load_f16(blk.d);
-    const int off = is * 16;
-    const uint8_t* ql = blk.ql + n * 64 + off;
-    const uint8_t* qh = blk.qh + n * 32 + off;
-    const int8_t* sc = blk.scales + n * 8;
-
-    const __m128i ql0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ql + 0));
-    const __m128i ql1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ql + 32));
-    const __m128i qh0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(qh));
-
-    const __m128i q1 = _mm_sub_epi8(
-        _mm_or_si128(_mm_and_si128(ql0, mask0f),
-                     _mm_and_si128(_mm_slli_epi16(qh0, 4), mask30)),
-        offset32);
-    const __m128i q2 = _mm_sub_epi8(
-        _mm_or_si128(_mm_and_si128(ql1, mask0f),
-                     _mm_and_si128(_mm_slli_epi16(qh0, 2), mask30)),
-        offset32);
-    const __m128i q3 = _mm_sub_epi8(
-        _mm_or_si128(_mm_and_si128(_mm_srli_epi16(ql0, 4), mask0f),
-                     _mm_and_si128(qh0, mask30)),
-        offset32);
-    const __m128i q4 = _mm_sub_epi8(
-        _mm_or_si128(_mm_and_si128(_mm_srli_epi16(ql1, 4), mask0f),
-                     _mm_and_si128(_mm_srli_epi16(qh0, 2), mask30)),
-        offset32);
-
-    const float s0 = (d * xs0 * static_cast<float>(sc[is + 0]))
-                   * static_cast<float>(dot_s8_s8_16(q1, vx0));
-    const float s1 = (d * xs1 * static_cast<float>(sc[is + 2]))
-                   * static_cast<float>(dot_s8_s8_16(q2, vx1));
-    const float s2 = (d * xs2 * static_cast<float>(sc[is + 4]))
-                   * static_cast<float>(dot_s8_s8_16(q3, vx2));
-    const float s3 = (d * xs3 * static_cast<float>(sc[is + 6]))
-                   * static_cast<float>(dot_s8_s8_16(q4, vx3));
-    return (s0 + s1) + (s2 + s3);
-}
-
-inline float dot_q6_k_q8_block(const Q6KBlock& blk, const Q8Act* x,
-                               __m128i mask0f, __m128i mask30, __m128i offset32) {
-    float sum = 0.0f;
-    for (int n = 0; n < 2; ++n) {
-        const Q8Act* xb = x + n * 4;
-        for (int is = 0; is < 2; ++is) {
-            const int off = is * 16;
-            const __m128i vx0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xb[0].qs + off));
-            const __m128i vx1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xb[1].qs + off));
-            const __m128i vx2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xb[2].qs + off));
-            const __m128i vx3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xb[3].qs + off));
-            sum += dot_q6_k_q8_sub(blk, n, is, vx0, vx1, vx2, vx3,
-                                   xb[0].scale, xb[1].scale, xb[2].scale, xb[3].scale,
-                                   mask0f, mask30, offset32);
-        }
-    }
-    return sum;
-}
-
 void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int row1) {
     const uint8_t* base = static_cast<const uint8_t*>(w->data);
     const size_t row_bytes = tensor_row_bytes(w->type, w->cols);
@@ -426,149 +300,11 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
         matmul_s8_blocks<Q5_0Block>(base, row_bytes, n_blocks, x, out, row0, row1, load_q5_0_s8_32);
         break;
 
-    case TensorType::Q4_K: {
-        const uint64_t n_super = w->cols / 256;
-        const __m256i mask0f = _mm256_set1_epi8(0x0F);
-        int r = row0;
-        for (; r + 4 <= row1; r += 4) {
-            const Q4KBlock* b0 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 0) * row_bytes);
-            const Q4KBlock* b1 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
-            const Q4KBlock* b2 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 2) * row_bytes);
-            const Q4KBlock* b3 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 3) * row_bytes);
-            float s0 = 0.0f;
-            float s1 = 0.0f;
-            float s2 = 0.0f;
-            float s3 = 0.0f;
-            for (uint64_t b = 0; b < n_super; ++b) {
-                const Q8Act* xb = x + b * 8;
-                const float d0 = load_f16(b0[b].d), dm0 = load_f16(b0[b].dmin);
-                const float d1 = load_f16(b1[b].d), dm1 = load_f16(b1[b].dmin);
-                const float d2 = load_f16(b2[b].d), dm2 = load_f16(b2[b].dmin);
-                const float d3 = load_f16(b3[b].d), dm3 = load_f16(b3[b].dmin);
-                for (int chunk = 0; chunk < 4; ++chunk) {
-                    const Q8Act& xb0 = xb[chunk * 2 + 0];
-                    const Q8Act& xb1 = xb[chunk * 2 + 1];
-                    const __m256i vx0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xb0.qs));
-                    const __m256i vx1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xb1.qs));
-                    const float sum_x0 = static_cast<float>(hsum_s8_32(vx0));
-                    const float sum_x1 = static_cast<float>(hsum_s8_32(vx1));
-                    s0 += dot_q4_k_q8_chunk(b0[b], chunk, d0, dm0, vx0, vx1, sum_x0, sum_x1, xb0.scale, xb1.scale, mask0f);
-                    s1 += dot_q4_k_q8_chunk(b1[b], chunk, d1, dm1, vx0, vx1, sum_x0, sum_x1, xb0.scale, xb1.scale, mask0f);
-                    s2 += dot_q4_k_q8_chunk(b2[b], chunk, d2, dm2, vx0, vx1, sum_x0, sum_x1, xb0.scale, xb1.scale, mask0f);
-                    s3 += dot_q4_k_q8_chunk(b3[b], chunk, d3, dm3, vx0, vx1, sum_x0, sum_x1, xb0.scale, xb1.scale, mask0f);
-                }
-            }
-            out[r + 0] = s0;
-            out[r + 1] = s1;
-            out[r + 2] = s2;
-            out[r + 3] = s3;
-        }
-        for (; r + 2 <= row1; r += 2) {
-            const Q4KBlock* b0 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 0) * row_bytes);
-            const Q4KBlock* b1 = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
-            float s0 = 0.0f;
-            float s1 = 0.0f;
-            for (uint64_t b = 0; b < n_super; ++b) {
-                const Q8Act* xb = x + b * 8;
-                const float d0 = load_f16(b0[b].d), dm0 = load_f16(b0[b].dmin);
-                const float d1 = load_f16(b1[b].d), dm1 = load_f16(b1[b].dmin);
-                for (int chunk = 0; chunk < 4; ++chunk) {
-                    const Q8Act& xb0 = xb[chunk * 2 + 0];
-                    const Q8Act& xb1 = xb[chunk * 2 + 1];
-                    const __m256i vx0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xb0.qs));
-                    const __m256i vx1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xb1.qs));
-                    const float sum_x0 = static_cast<float>(hsum_s8_32(vx0));
-                    const float sum_x1 = static_cast<float>(hsum_s8_32(vx1));
-                    s0 += dot_q4_k_q8_chunk(b0[b], chunk, d0, dm0, vx0, vx1, sum_x0, sum_x1, xb0.scale, xb1.scale, mask0f);
-                    s1 += dot_q4_k_q8_chunk(b1[b], chunk, d1, dm1, vx0, vx1, sum_x0, sum_x1, xb0.scale, xb1.scale, mask0f);
-                }
-            }
-            out[r + 0] = s0;
-            out[r + 1] = s1;
-        }
-        for (; r < row1; ++r) {
-            const Q4KBlock* blocks = reinterpret_cast<const Q4KBlock*>(base + static_cast<size_t>(r) * row_bytes);
-            float sum = 0.0f;
-            for (uint64_t b = 0; b < n_super; ++b) {
-                sum += dot_q4_k_q8_block(blocks[b], x + b * 8, mask0f);
-            }
-            out[r] = sum;
-        }
+    case TensorType::Q4_K:
+    case TensorType::Q5_K:
+    case TensorType::Q6_K:
+        packed_kernel_k(w->type)->matmul(w, nullptr, x, 0, 1, out + row0, 0, row0, row1);
         break;
-    }
-
-    case TensorType::Q6_K: {
-        const uint64_t n_super = w->cols / 256;
-        const __m128i mask0f = _mm_set1_epi8(0x0F);
-        const __m128i mask30 = _mm_set1_epi8(0x30);
-        const __m128i offset32 = _mm_set1_epi8(32);
-        int r = row0;
-        for (; r + 4 <= row1; r += 4) {
-            const Q6KBlock* b0 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 0) * row_bytes);
-            const Q6KBlock* b1 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
-            const Q6KBlock* b2 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 2) * row_bytes);
-            const Q6KBlock* b3 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 3) * row_bytes);
-            float s0 = 0.0f;
-            float s1 = 0.0f;
-            float s2 = 0.0f;
-            float s3 = 0.0f;
-            for (uint64_t b = 0; b < n_super; ++b) {
-                const Q8Act* xb = x + b * 8;
-                for (int n = 0; n < 2; ++n) {
-                    const Q8Act* xn = xb + n * 4;
-                    for (int is = 0; is < 2; ++is) {
-                        const int off = is * 16;
-                        const __m128i vx0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xn[0].qs + off));
-                        const __m128i vx1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xn[1].qs + off));
-                        const __m128i vx2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xn[2].qs + off));
-                        const __m128i vx3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xn[3].qs + off));
-                        const float xs0 = xn[0].scale, xs1 = xn[1].scale, xs2 = xn[2].scale, xs3 = xn[3].scale;
-                        s0 += dot_q6_k_q8_sub(b0[b], n, is, vx0, vx1, vx2, vx3, xs0, xs1, xs2, xs3, mask0f, mask30, offset32);
-                        s1 += dot_q6_k_q8_sub(b1[b], n, is, vx0, vx1, vx2, vx3, xs0, xs1, xs2, xs3, mask0f, mask30, offset32);
-                        s2 += dot_q6_k_q8_sub(b2[b], n, is, vx0, vx1, vx2, vx3, xs0, xs1, xs2, xs3, mask0f, mask30, offset32);
-                        s3 += dot_q6_k_q8_sub(b3[b], n, is, vx0, vx1, vx2, vx3, xs0, xs1, xs2, xs3, mask0f, mask30, offset32);
-                    }
-                }
-            }
-            out[r + 0] = s0;
-            out[r + 1] = s1;
-            out[r + 2] = s2;
-            out[r + 3] = s3;
-        }
-        for (; r + 2 <= row1; r += 2) {
-            const Q6KBlock* b0 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 0) * row_bytes);
-            const Q6KBlock* b1 = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r + 1) * row_bytes);
-            float s0 = 0.0f;
-            float s1 = 0.0f;
-            for (uint64_t b = 0; b < n_super; ++b) {
-                const Q8Act* xb = x + b * 8;
-                for (int n = 0; n < 2; ++n) {
-                    const Q8Act* xn = xb + n * 4;
-                    for (int is = 0; is < 2; ++is) {
-                        const int off = is * 16;
-                        const __m128i vx0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xn[0].qs + off));
-                        const __m128i vx1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xn[1].qs + off));
-                        const __m128i vx2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xn[2].qs + off));
-                        const __m128i vx3 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xn[3].qs + off));
-                        const float xs0 = xn[0].scale, xs1 = xn[1].scale, xs2 = xn[2].scale, xs3 = xn[3].scale;
-                        s0 += dot_q6_k_q8_sub(b0[b], n, is, vx0, vx1, vx2, vx3, xs0, xs1, xs2, xs3, mask0f, mask30, offset32);
-                        s1 += dot_q6_k_q8_sub(b1[b], n, is, vx0, vx1, vx2, vx3, xs0, xs1, xs2, xs3, mask0f, mask30, offset32);
-                    }
-                }
-            }
-            out[r + 0] = s0;
-            out[r + 1] = s1;
-        }
-        for (; r < row1; ++r) {
-            const Q6KBlock* blocks = reinterpret_cast<const Q6KBlock*>(base + static_cast<size_t>(r) * row_bytes);
-            float sum = 0.0f;
-            for (uint64_t b = 0; b < n_super; ++b) {
-                sum += dot_q6_k_q8_block(blocks[b], x + b * 8, mask0f, mask30, offset32);
-            }
-            out[r] = sum;
-        }
-        break;
-    }
 
     case TensorType::F32:
     case TensorType::F16:
@@ -578,7 +314,8 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
 
 int avx2_supported() {
 #if defined(__GNUC__) || defined(__clang__)
-    return __builtin_cpu_supports("avx2") ? 1 : 0;
+    // Everything this file is compiled with.
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c") ? 1 : 0;
 #elif defined(_MSC_VER)
     return 1;
 #else
@@ -786,6 +523,56 @@ inline float dot_q6k_block(const Q6KBlock& blk, const float* xb,
     return d * hsum_f32(acc);
 }
 
+// Rows [row0, row1) times T inputs. Each weight is converted once for all of them. Every input is summed in
+// the same way whatever T is, so the results are the same too.
+template <int T>
+void f16_rows(const Tensor* w, const float* x, size_t x_stride, float* out, size_t out_stride, int row0, int row1) {
+    const size_t cols = static_cast<size_t>(w->cols);
+    for (int r = row0; r < row1; ++r) {
+        const auto* row = reinterpret_cast<const uint16_t*>(w->row(static_cast<uint64_t>(r)));
+        __m256 acc0[T];
+        __m256 acc1[T];
+        for (int t = 0; t < T; ++t) {
+            acc0[t] = acc1[t] = _mm256_setzero_ps();
+        }
+        size_t c = 0;
+        for (; c + 16 <= cols; c += 16) {
+            const __m256 w0 = load_f16x8(row + c);
+            const __m256 w1 = load_f16x8(row + c + 8);
+            for (int t = 0; t < T; ++t) {
+                const float* xt = x + static_cast<size_t>(t) * x_stride + c;
+                acc0[t] = fmadd_f32(w0, _mm256_loadu_ps(xt), acc0[t]);
+                acc1[t] = fmadd_f32(w1, _mm256_loadu_ps(xt + 8), acc1[t]);
+            }
+        }
+        for (int t = 0; t < T; ++t) {
+            float sum = hsum_f32(_mm256_add_ps(acc0[t], acc1[t]));
+            for (size_t i = c; i < cols; ++i) {
+                sum += load_f16(row[i]) * x[static_cast<size_t>(t) * x_stride + i];
+            }
+            out[static_cast<size_t>(t) * out_stride + static_cast<size_t>(r)] = sum;
+        }
+    }
+}
+
+void avx2_matmul_f16(const Tensor* w, const float* x, size_t x_stride, int n, float* out, size_t out_stride, int row0,
+                     int row1) {
+    constexpr int kTokens = 4;
+    constexpr int kBlock = 32; // rows that stay in the L2 cache while they meet all inputs
+    for (int r = row0; r < row1; r += kBlock) {
+        const int end = std::min(r + kBlock, row1);
+        int t = 0;
+        for (; t + kTokens <= n; t += kTokens) {
+            const size_t ts = static_cast<size_t>(t);
+            f16_rows<kTokens>(w, x + ts * x_stride, x_stride, out + ts * out_stride - row0, out_stride, r, end);
+        }
+        for (; t < n; ++t) {
+            const size_t ts = static_cast<size_t>(t);
+            f16_rows<1>(w, x + ts * x_stride, x_stride, out + ts * out_stride - row0, out_stride, r, end);
+        }
+    }
+}
+
 void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1) {
     const float* xf = static_cast<const float*>(x);
     const uint8_t* base = static_cast<const uint8_t*>(w->data);
@@ -812,21 +599,7 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
         break;
 
     case TensorType::F16:
-        for (int r = row0; r < row1; ++r) {
-            const uint16_t* row = reinterpret_cast<const uint16_t*>(base + static_cast<size_t>(r) * row_bytes);
-            __m256 acc0 = _mm256_setzero_ps();
-            __m256 acc1 = _mm256_setzero_ps();
-            uint64_t c = 0;
-            for (; c + 16 <= cols; c += 16) {
-                acc0 = fmadd_f32(load_f16x8(row + c), _mm256_loadu_ps(xf + c), acc0);
-                acc1 = fmadd_f32(load_f16x8(row + c + 8), _mm256_loadu_ps(xf + c + 8), acc1);
-            }
-            float sum = hsum_f32(_mm256_add_ps(acc0, acc1));
-            for (; c < cols; ++c) {
-                sum += load_f16(row[c]) * xf[c];
-            }
-            out[r] = sum;
-        }
+        f16_rows<1>(w, xf, 0, out, 0, row0, row1);
         break;
 
     case TensorType::Q8_0: {
@@ -901,6 +674,10 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
         }
         break;
     }
+
+    case TensorType::Q5_K:
+        scalar_backend()->matmul(w, x, out, row0, row1);
+        break;
 
     case TensorType::Q6_K: {
         const uint64_t n_blocks = cols / 256;
@@ -1283,7 +1060,16 @@ void avx2_pack(const Tensor* w, void* dst) {
 
 void avx2_matmul_packed(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out,
                         size_t out_stride, int row0, int row1) {
-    packed_kernel(w)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
+    if (packed != nullptr || packed_kernel_k(w->type) != nullptr) {
+        packed_kernel(w)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
+        return;
+    }
+    constexpr int kBlock = 16; // rows that stay in the L1 cache while they meet all inputs
+    for (int r = row0; r < row1; r += kBlock) {
+        for (size_t t = 0; t < static_cast<size_t>(n); ++t) {
+            avx2_matmul_q8(w, x + t * x_stride, out + t * out_stride - row0, r, std::min(r + kBlock, row1));
+        }
+    }
 }
 
 } // namespace
@@ -1309,6 +1095,7 @@ const BackendOps* avx2_backend() {
         avx2_gelu_mul,
         packed_slack,
         packed_limits,
+        avx2_matmul_f16,
     };
     return &ops;
 }

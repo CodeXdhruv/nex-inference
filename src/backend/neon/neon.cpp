@@ -442,6 +442,8 @@ void neon_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
             }
             out[r] = sum;
         }
+    } else {
+        scalar_backend()->matmul_q8(w, x, out, row0, row1);
     }
 }
 
@@ -553,6 +555,7 @@ void neon_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
 
     switch (w->type) {
     case TensorType::F16:
+    case TensorType::Q5_K:
         scalar_backend()->matmul(w, x, out, row0, row1);
         break;
 

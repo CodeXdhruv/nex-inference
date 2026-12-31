@@ -5,6 +5,7 @@
 #include "backend/backend.h"
 #include "model/gguf.h"
 #include "ops/op.h"
+#include "platform/platform.h"
 
 #include <cstdint>
 #include <initializer_list>
@@ -15,13 +16,19 @@
 
 namespace eng {
 
-// Memory for repacked weights, 64-byte aligned.
+// Memory for repacked weights. The matrices of a model lie close together in large pages.
 class PackedStore {
 public:
+    // 64-byte aligned.
     void* add(size_t bytes);
 
 private:
-    std::vector<std::unique_ptr<uint8_t[]>> blocks_;
+    struct Free {
+        size_t size;
+        void operator()(uint8_t* p) const { platform::free_pages(p, size); }
+    };
+    std::vector<std::unique_ptr<uint8_t, Free>> chunks_;
+    size_t used_ = 0; // of the last chunk
 };
 
 // The first problem is kept in error() and makes every later call return a harmless default, so callers
@@ -62,8 +69,16 @@ public:
     // span several dimensions). A missing optional tensor gives data == nullptr.
     Tensor tensor(const char* name, uint64_t cols, uint64_t rows, Need need = Required);
 
+    // How many bytes of matrices may be repacked, and whether experts may be, which are not all used for every
+    // token. Everything may, until this is called. What is over the limit is used as it is in the file.
+    void limit_packing(uint64_t bytes, bool experts) {
+        may_pack_ = bytes;
+        pack_experts_ = experts;
+    }
+
     // name.weight with name.bias if there is one, as a matmul operand. For a tensor that fuses several
-    // matrices, first and count select the rows of one of them.
+    // matrices, first and count select the rows of one of them. If the backend repacks the matrix, the copy
+    // is filled in by pack_weights().
     Weight weight(const char* name, uint64_t cols, uint64_t rows, Need need = Required);
     Weight weight(const char* name, uint64_t cols, uint64_t rows, uint64_t first, uint64_t count, Need need = Required,
                   bool split = false); // see Tensor::split
@@ -84,6 +99,10 @@ public:
     // Layers [first_unused, first_unused + n_unused) and the vision part of a multimodal file are fine.
     void check_all_used(uint32_t first_unused, uint32_t n_unused);
 
+    // Call last, when nothing has failed: repacks the weights on several threads. The pages of the file that
+    // held them are given back on the way, so the weights are never in memory twice.
+    void pack_weights();
+
 private:
     const GgufValue* find(const char* key) const { return gguf_.get_kv(prefix_ + key); }
     // The tensor called scope + name + suffix.
@@ -98,6 +117,13 @@ private:
     std::string scope_;  // of tensors
     std::string error_;
     std::vector<bool> used_;
+    struct Packing {
+        Tensor from;
+        void* to;
+    };
+    std::vector<Packing> packings_;
+    uint64_t may_pack_ = UINT64_MAX;
+    bool pack_experts_ = true;
     bool layer_norm_ = false;
     float norm_eps_ = 0.0f;
 };

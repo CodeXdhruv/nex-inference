@@ -13,6 +13,7 @@ enum class TensorType : uint32_t {
     Q5_0 = 6,
     Q8_0 = 8,
     Q4_K = 12,
+    Q5_K = 13,
     Q6_K = 14,
 };
 
@@ -60,6 +61,15 @@ struct Q4KBlock {
     uint16_t dmin;        // super-block min (f16)
     uint8_t scales[12];   // 8 packed 6-bit scales and 6-bit mins
     uint8_t qs[128];      // 4-bit quantized weights
+};
+
+// K-quant super-block: 256 weights.
+struct Q5KBlock {
+    uint16_t d;           // super-block scale (f16)
+    uint16_t dmin;        // super-block min (f16)
+    uint8_t scales[12];   // like Q4KBlock
+    uint8_t qh[32];       // 5th bits: bit j of byte l belongs to weight l of sub-block j
+    uint8_t qs[128];      // lower 4 bits, like Q4KBlock
 };
 
 // K-quant super-block: 256 weights.
@@ -139,9 +149,11 @@ struct BackendOps {
     void (*kv_mix)(const KvRows* v, const KvQuery* queries, int count) = nullptr;
 
     // Repacked weights. pack_bytes returns the size of the private copy, 0 to use the tensor as it is; pack
-    // fills it (64-byte aligned). matmul_packed multiplies rows [row0, row1) with n inputs that are x_stride
+    // fills it. The whole copy is 64-byte aligned, but it is filled in parts and from several threads: what
+    // pack writes for rows [r, ...), given as a tensor of their own with r a multiple of 32, must belong at
+    // offset pack_bytes(rows [0, r)). matmul_packed multiplies rows [row0, row1) with n inputs that are x_stride
     // blocks apart; out[t * out_stride] receives row0 of input t. row0 is a multiple of 32, and so is row1
-    // unless it is the last row.
+    // unless it is the last row. `packed` is nullptr if there is no copy, for want of memory.
     size_t (*pack_bytes)(const Tensor* w) = nullptr;
     void (*pack)(const Tensor* w, void* dst) = nullptr;
     void (*matmul_packed)(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n,
@@ -160,6 +172,11 @@ struct BackendOps {
     void (*slack)(const Q8Act* x, uint64_t cols, Slack* out) = nullptr;
     void (*limits)(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride,
                    int n, float* out, size_t out_stride, int row0, int row1) = nullptr;
+
+    // Rows [row0, row1) of an F16 matrix times n inputs that are x_stride floats apart, with the results of
+    // matmul to the bit. out[t * out_stride] receives row0 of input t.
+    void (*matmul_f16)(const Tensor* w, const float* x, size_t x_stride, int n, float* out, size_t out_stride,
+                       int row0, int row1) = nullptr;
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.
@@ -175,7 +192,7 @@ struct TypeInfo {
 // Looks up a GGUF type id; nullptr when the engine cannot read that type.
 const TypeInfo* type_info(uint32_t raw_type);
 
-// Scale and minimum of sub-block j (0..7) of a Q4_K block, 6 bits each.
+// Scale and minimum of sub-block j (0..7) of a Q4_K or Q5_K block, 6 bits each.
 inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
     if (j < 4) {
         d = q[j] & 63;

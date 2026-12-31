@@ -24,6 +24,18 @@ struct MappedFile {
 };
 
 bool map_file_readonly(const char* path, MappedFile& out, std::string& err);
+
+// Gives back the memory of all pages that lie completely inside [p, p + size) of a mapped file. The data
+// stays readable; it comes from the file again when it is needed.
+void release_file_pages(const void* p, size_t size);
+
+// Zeroed memory straight from the system, in large pages where possible, or nullptr. `size` is rounded up.
+void* alloc_pages(size_t& size);
+void free_pages(void* p, size_t size);
+
+// Memory that is free, or can be made so by dropping cached files, for this process and the container it is in.
+uint64_t available_memory();
+
 uint64_t now_ns();
 uint32_t cpu_count();
 

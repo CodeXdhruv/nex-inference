@@ -126,6 +126,11 @@ target_link_libraries(test_plain_kernels PRIVATE eng)
 target_include_directories(test_plain_kernels PRIVATE src)
 add_test(NAME test_plain_kernels COMMAND test_plain_kernels)
 
+add_executable(test_packed tests/test_packed.cpp)
+target_link_libraries(test_packed PRIVATE eng)
+target_include_directories(test_packed PRIVATE src)
+add_test(NAME test_packed COMMAND test_packed)
+
 add_executable(test_runtime tests/test_runtime.cpp)
 target_link_libraries(test_runtime PRIVATE eng)
 target_include_directories(test_runtime PRIVATE src)

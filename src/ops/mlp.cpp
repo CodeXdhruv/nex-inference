@@ -12,6 +12,9 @@ namespace eng {
 
 namespace {
 
+// Rows of `gate` and `up` that are finished before the next ones begin.
+constexpr int kBlock = 4 * kRowAlign;
+
 template <typename F>
 void apply(const float* gate, const float* up, float* out, int n, F act) {
     for (int i = 0; i < n; ++i) {
@@ -99,20 +102,20 @@ void activate(const BackendOps& ops, Activation a, const float* gate, const floa
 }
 
 size_t Mlp::work_size(size_t n) {
-    return 2 * n * kRowAlign;
+    return 2 * n * kBlock;
 }
 
 // Everything up to the rounded input of `down` happens on a few rows at a time, and only that input is
 // kept for the whole batch. It has a quarter of the size of the floats.
 void Mlp::hidden(const Pass& p, const Input& in, int tokens, int row0, int row1, float* work, float* f, Q8Act* q) const {
-    constexpr size_t stride = kRowAlign;
+    constexpr size_t stride = kBlock;
     const size_t n = static_cast<size_t>(tokens);
     const size_t width = down.t.cols;
     const bool int8 = p.takes_int8(down);
     float* u = work;
     float* g = work + n * stride;
-    for (int row = row0; row < row1; row += kRowAlign) {
-        const int m = std::min(kRowAlign, row1 - row);
+    for (int row = row0; row < row1; row += kBlock) {
+        const int m = std::min(kBlock, row1 - row);
         p.mul(up, in, tokens, row, row + m, u, stride);
         if (gate) {
             p.mul(gate, in, tokens, row, row + m, g, stride);

@@ -1,13 +1,20 @@
 #include "model/loader.h"
 
+#include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <new>
+#include <system_error>
+#include <thread>
 
 namespace eng {
 
 namespace {
+
+constexpr size_t kPackThreads = 4; // more are not faster than the memory
 
 std::string shape_text(const std::vector<uint64_t>& dims) {
     std::string s = "[";
@@ -20,9 +27,19 @@ std::string shape_text(const std::vector<uint64_t>& dims) {
 } // namespace
 
 void* PackedStore::add(size_t bytes) {
-    blocks_.emplace_back(new uint8_t[bytes + 63]); // not zeroed: pack fills it
-    const uintptr_t p = reinterpret_cast<uintptr_t>(blocks_.back().get());
-    return blocks_.back().get() + ((64 - p % 64) % 64);
+    constexpr size_t kChunk = size_t{64} << 20; // costs nothing until it is written to
+    if (chunks_.empty() || bytes > chunks_.back().get_deleter().size - used_) {
+        size_t size = std::max(bytes, kChunk);
+        auto* p = static_cast<uint8_t*>(platform::alloc_pages(size));
+        if (p == nullptr) {
+            throw std::bad_alloc();
+        }
+        chunks_.emplace_back(p, Free{size});
+        used_ = 0;
+    }
+    uint8_t* p = chunks_.back().get() + used_;
+    used_ = std::min(chunks_.back().get_deleter().size, used_ + (bytes + 63) / 64 * 64);
+    return p;
 }
 
 Loader::Loader(const GgufFile& gguf, const uint8_t* file, const BackendOps* backend, PackedStore& store, std::string prefix)
@@ -211,14 +228,56 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t f
     w.t.data = w.t.row(first);
     w.t.rows = count;
     w.t.split = split && w.t.type == TensorType::Q8_0;
-    if (backend_->pack_bytes != nullptr) {
-        if (const size_t bytes = backend_->pack_bytes(&w.t)) {
-            void* p = store_.add(bytes);
-            backend_->pack(&w.t, p);
-            w.packed = p;
-        }
+    const bool expert = std::strstr(name, "_exps") != nullptr;
+    const size_t bytes = backend_->pack_bytes != nullptr && (pack_experts_ || !expert) ? backend_->pack_bytes(&w.t) : 0;
+    if (bytes != 0 && bytes <= may_pack_) {
+        may_pack_ -= bytes;
+        void* to = store_.add(bytes);
+        packings_.push_back({w.t, to});
+        w.packed = to;
     }
     return w;
+}
+
+void Loader::pack_weights() {
+    // Pieces of about 1 MB. Any multiple of 32 rows can be packed on its own, see BackendOps::pack.
+    std::vector<Packing> pieces;
+    for (const Packing& p : packings_) {
+        const uint64_t step = (1 + (size_t{1} << 20) / (32 * tensor_row_bytes(p.from.type, p.from.cols))) * 32;
+        size_t done = 0;
+        for (uint64_t r = 0; r < p.from.rows; r += step) {
+            Tensor t = p.from;
+            t.data = p.from.row(r);
+            t.rows = std::min(step, p.from.rows - r);
+            pieces.push_back({t, static_cast<uint8_t*>(p.to) + done});
+            done += backend_->pack_bytes(&t);
+        }
+    }
+    std::atomic<size_t> next{0};
+    const auto work = [&] {
+        for (size_t i = next++; i < pieces.size(); i = next++) {
+            const Tensor& t = pieces[i].from;
+            backend_->pack(&t, pieces[i].to);
+            platform::release_file_pages(t.data, tensor_total_bytes(t.type, t.cols, t.rows));
+        }
+    };
+    std::vector<std::thread> threads;
+    threads.reserve(kPackThreads);
+    try {
+        while (threads.size() + 1 < std::min<size_t>(platform::cpu_count(), std::min<size_t>(kPackThreads, pieces.size()))) {
+            threads.emplace_back(work);
+        }
+    } catch (const std::system_error&) {
+        // Fewer threads will do.
+    }
+    work();
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    for (const Packing& p : packings_) { // the pages that two pieces shared
+        platform::release_file_pages(p.from.data, tensor_total_bytes(p.from.type, p.from.cols, p.from.rows));
+    }
+    packings_.clear();
 }
 
 const float* Loader::take_floats(const char* name, const char* suffix, uint64_t cols, uint64_t rows, Need need) {
