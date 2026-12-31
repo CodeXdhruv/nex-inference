@@ -5,6 +5,7 @@
 #include "runtime/state.h"
 #include "runtime/thread_pool.h"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -33,6 +34,9 @@ public:
     // the vocabulary or the context would overflow. Does not allocate, except for Logits::All with more
     // tokens than ever before.
     bool eval(const uint32_t* tokens, size_t n, Logits want);
+
+    // While *flag is true, eval stops within a layer's time and returns false. The sequence may be empty then.
+    void set_interrupt(const std::atomic<bool>* flag) { interrupt_ = flag; }
 
     // Logits of the last eval: one row of n_vocab for Last, one per token for All.
     const float* logits(size_t row = 0) const { return logits_.data() + row * model_->hp.n_vocab; }
@@ -70,6 +74,8 @@ private:
     std::vector<RopeAngles> angles_;
     std::vector<float> logits_;
     bool logit_cap_ = true;
+    const std::atomic<bool>* interrupt_ = nullptr;
+    bool stop_ = false; // what all threads agreed on
 };
 
 } // namespace eng
