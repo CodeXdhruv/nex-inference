@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,7 +24,7 @@ struct Session {
     PrefixCache prefix_cache;
     NgramDrafter drafter{0, 3};
     Sampler sampler;
-    JsonGrammar json_grammar;
+    std::unique_ptr<JsonFilter> json; // made when first needed
     bool use_json = false;
     std::atomic<bool> cancelled{false};
 

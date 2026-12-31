@@ -1,7 +1,6 @@
 #include "runtime/session.h"
 
 #include <algorithm>
-#include <numeric>
 
 namespace eng {
 
@@ -151,42 +150,22 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
     drafter.reset(use_draft ? params.draft_max : 0);
 
     if (use_json) {
-        json_grammar.reset();
+        if (json == nullptr) {
+            json = std::make_unique<JsonFilter>(model->tokenizer);
+        }
+        json->restart();
     }
 
     const uint32_t eos_id = model->tokenizer.eos_id();
     std::string utf8_buf;
-    std::vector<uint32_t> json_indices;
 
-    auto pick_next_token = [&](uint32_t candidate) -> uint32_t {
-        if (!use_json || candidate == Sampler::kNone) {
-            return candidate;
+    auto pick_next_token = [&]() -> uint32_t {
+        const uint32_t token = sampler.sample(logits, exec.n_vocab(), history);
+        if (!use_json || token == Sampler::kNone) {
+            return token;
         }
-        if (candidate != eos_id && json_grammar.can_append(model->tokenizer.decode_token(candidate))) {
-            return candidate;
-        }
-        const uint32_t vocab_size = exec.n_vocab();
-        const size_t k_top = std::min<size_t>(64, vocab_size);
-        if (json_indices.size() != vocab_size) {
-            json_indices.resize(vocab_size);
-        }
-        std::iota(json_indices.begin(), json_indices.end(), 0u);
-        std::partial_sort(json_indices.begin(),
-                          json_indices.begin() + static_cast<ptrdiff_t>(k_top),
-                          json_indices.end(),
-                          [&](uint32_t a, uint32_t b) {
-                              return logits[a] > logits[b];
-                          });
-        for (size_t i = 0; i < k_top; ++i) {
-            const uint32_t tok = json_indices[i];
-            if (tok == eos_id) {
-                continue;
-            }
-            if (json_grammar.can_append(model->tokenizer.decode_token(tok))) {
-                return tok;
-            }
-        }
-        return candidate;
+        json->prepare();
+        return json->allows(token) ? token : sampler.sample(logits, exec.n_vocab(), history, json.get());
     };
 
     auto emit_token = [&](uint32_t tok) -> bool {
@@ -213,7 +192,7 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
             return ENG_CANCELLED;
         }
 
-        const uint32_t next = pick_next_token(sampler.sample(logits, exec.n_vocab(), history));
+        const uint32_t next = pick_next_token();
         if (next == Sampler::kNone) {
             err = "the model computed no usable logits";
             return ENG_BAD_MODEL;
@@ -225,12 +204,16 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
             return ENG_CANCELLED;
         }
         if (use_json) {
-            json_grammar.accept(model->tokenizer.decode_token(next));
+            JsonGrammar g = json->grammar();
+            for (char c : model->tokenizer.decode_token(next)) {
+                g.advance(c);
+            }
+            json->set(g);
         }
         history.push_back(next);
         ++step;
 
-        if (use_json && json_grammar.is_complete()) {
+        if (use_json && json->grammar().is_done()) {
             break;
         }
         if (step >= params.max_tokens) {

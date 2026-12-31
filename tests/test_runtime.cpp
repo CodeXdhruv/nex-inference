@@ -461,16 +461,70 @@ void test_kv_q8() {
     }
 }
 
-void test_json_grammar() {
+static eng::JsonGrammar after(const std::string& text) {
     eng::JsonGrammar g;
-    CHECK(!g.is_complete());
-    CHECK(g.can_append("{\"a\": [1, true, null, \"hi\"]}"));
-    CHECK(!g.can_append("{\"a\": }"));
-    CHECK(!g.can_append("{bad}"));
-    g.accept("{\"name\":\"nex\",\"ok\":true}");
-    CHECK(g.is_complete());
-    g.reset();
-    CHECK(!g.is_complete());
+    for (char c : text) CHECK(g.advance(c));
+    return g;
+}
+
+static void test_json_grammar() {
+    const eng::JsonGrammar start;
+    CHECK(!start.is_complete());
+    for (const char* good : {"{\"a\": [1, true, null, \"hi\"]}", "0", "-0.5e+10", "12", "1E5", "\"\"", " [ ] ", "{}", "[[],{}]", "false",
+                             "\"\\u00e9\\n\\/\\ud83d\\ude00\"", "\"\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80\"", "[1 , 2]\n",
+                             "{\"a\":{\"b\":[0,{\"c\":-1}]},\"d\":\"}\"}"}) {
+        CHECK(after(good).is_complete());
+    }
+    for (const char* bad : {"{\"a\": }", "{bad}", "01", "-a", "1.e", "1e+]", "[1,]", "{\"a\":1,}", "[1}", "{\"a\"]", "tru ", "nulll", "\"\\x",
+                            "\"\\u12g", "\"\t", "{} {", "1 2", "+1", ".5", "]", ",", "The", "\"\\udc00", "\"\\ud83dx", "\"\\ud83d\\n",
+                            "\"\\ud83d\\u0041", "\"\xff", "\"\xc3\"", "\"\xc0\x80", "\"\xed\xa0\x80", "\"\xf5", "\"\xe0\x80", "\n\n\n\n"}) {
+        CHECK(!start.can_append(bad));
+    }
+    CHECK(!start.can_append(std::string(200, ' ')));
+    CHECK(!start.can_append(std::string(65, '[')) && start.can_append(std::string(64, '[')));
+
+    // A number at top level can stop or go on; everything else is done when it is complete.
+    CHECK(after("4").is_complete() && !after("4").is_done() && after("4").can_append("2"));
+    CHECK(!after("4.").is_complete() && !after("-").is_complete());
+    CHECK(after("4 ").is_done() && after("{}").is_done() && after("\"a\"").is_done());
+
+    // Any text can be completed where it is allowed to be closed, and outside of arrays and objects anywhere.
+    const std::string text = "{\"key\": [1.5e3, \"a\\n\\ud83d\\ude00\xf0\x9f\x98\x80\", {}, [], null], \"b\": {\"c\": \"d\"}}";
+    eng::JsonGrammar g;
+    int closable = 0;
+    for (char c : text) {
+        CHECK(g.advance(c));
+        if (g.can_close()) {
+            ++closable;
+            eng::JsonGrammar closed = g;
+            for (char e : g.closing()) CHECK(closed.advance(e));
+            CHECK(closed.is_done());
+        }
+    }
+    CHECK(closable == 20);
+    CHECK(after("{\"a\":[1").can_close() == false && after("{\"a\":[1,").can_close() == false && after("{\"a").can_close() == false);
+    CHECK(after("{\"a\":[1 ").closing() == "]}" && after("[\"x").closing() == "\"]");
+    for (const char* scalar : {"", "t", "fals", "-", "0.", "1e", "1e-", "12", "\"abc"}) {
+        CHECK(after(std::string(scalar) + after(scalar).closing()).is_complete());
+    }
+}
+
+static void test_json_filter() {
+    eng::Tokenizer t;
+    t.init_vocab({"{\"", "a", "\":", "1", "}", "]", "<|x|>", "</s>", "", "\"}"}, {}, UINT32_MAX, 7);
+    eng::JsonFilter f(t);
+    const auto allowed = [&](const std::string& text) {
+        f.set(after(text));
+        f.prepare();
+        std::string ids;
+        for (uint32_t id = 0; id < 12; ++id) ids += f.allows(id) ? '1' : '0';
+        return ids;
+    };
+    CHECK(allowed("") == "101100000100");
+    CHECK(allowed("{\"") == "111111000000"); // plain letters in a key, but no control token and no end
+    CHECK(allowed("12") == "000100010000");   // more digits, or the end
+    CHECK(allowed("{\"a\":\"") == "110111000100");
+    CHECK(allowed("{}") == "000000010000");
 }
 
 int main() {
@@ -480,6 +534,7 @@ int main() {
     test_mixed_state();
     test_kv_q8();
     test_json_grammar();
+    test_json_filter();
     test_ngram_drafter();
     test_sampler();
     test_thread_pool();
