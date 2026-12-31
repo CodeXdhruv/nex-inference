@@ -75,6 +75,10 @@ add_executable(nex tools/nex.cpp)
 target_link_libraries(nex PRIVATE eng)
 target_include_directories(nex PRIVATE src)
 
+add_executable(nex_eval tools/nex_eval.cpp)
+target_link_libraries(nex_eval PRIVATE eng)
+target_include_directories(nex_eval PRIVATE src)
+
 add_executable(nex_server tools/nex_server.cpp)
 target_link_libraries(nex_server PRIVATE eng)
 
