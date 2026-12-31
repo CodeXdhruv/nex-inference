@@ -28,7 +28,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     endif()
 endif()
 
-# These run once, while loading.
+# These run once, while loading or between answers.
 if(NOT MSVC)
     set_source_files_properties(
         src/model/arch.cpp
@@ -37,6 +37,8 @@ if(NOT MSVC)
         src/model/layer.cpp
         src/model/loader.cpp
         src/model/model.cpp
+        src/text/json.cpp
+        src/text/value.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
 endif()
 
@@ -71,6 +73,8 @@ add_library(eng STATIC
     src/runtime/prefix_cache.cpp
     src/runtime/drafter.cpp
     src/runtime/session.cpp
+    src/text/json.cpp
+    src/text/value.cpp
     src/api/engine.cpp
 )
 target_include_directories(eng PUBLIC include PRIVATE src)
@@ -128,3 +132,8 @@ add_executable(test_model tests/test_model.cpp)
 target_link_libraries(test_model PRIVATE eng)
 target_include_directories(test_model PRIVATE src)
 add_test(NAME test_model COMMAND test_model)
+
+add_executable(test_json tests/test_json.cpp)
+target_link_libraries(test_json PRIVATE eng)
+target_include_directories(test_json PRIVATE src)
+add_test(NAME test_json COMMAND test_json)
