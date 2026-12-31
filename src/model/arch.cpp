@@ -36,6 +36,11 @@ constexpr Arch kArchs[] = {
         .with(&Arch::scale_from_key).no_positions(NoRope::Finetuned).experts(G::Softmax, S::Optional, true),
     Arch{"qwen2moe", W::Pre, R::Halves, A::Silu}.with(&Arch::untied).experts(G::Softmax, S::Gated, false),
     Arch{"qwen3moe", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Head).experts(G::Softmax, S::None, true),
+    Arch{"lfm3", W::Sandwich, R::Halves, A::Silu}
+        .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).with(&Arch::gated).with(&Arch::may_lack_post_norms)
+        .window(1, Arch::kFromFile, WindowRope::Base10k).with(&Arch::freqs_full_only),
+    Arch{"qwen35", W::PreAlias, R::HalvesSections, A::Silu}
+        .mixer(OtherMixer::GatedDelta).qk(QkNorm::Head).with(&Arch::gate_in_q),
 
     // Checked on random weights only, against llama.cpp's logits.
     Arch{"afmoe", W::Sandwich, R::Halves, A::Silu}
@@ -107,6 +112,9 @@ constexpr Arch kArchs[] = {
         .qk(QkNorm::UnitPost).with(&Arch::no_qk_norm_experts, 128).window(4, 8192, WindowRope::Same)
         .with(&Arch::window_chunks).no_positions(NoRope::FullLayers).with(&Arch::full_temperature)
         .experts(G::Sigmoid, S::Added, false).with(&Arch::weigh_input),
+    Arch{"lfm2", W::Pre, R::Halves, A::Silu}
+        .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).window(Arch::kEveryLayer, 0, WindowRope::Same)
+        .last_norm_called("token_embd_norm"),
     Arch{"maincoder", W::Pre, R::Pairs, A::Silu}.qk(QkNorm::HeadPost),
     Arch{"maple", W::Pre, R::Halves, A::LimitedGate}
         .qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers)

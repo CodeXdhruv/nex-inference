@@ -41,6 +41,9 @@ Layer load_layer(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
     if (arch.maybe_parallel && !f.flag("use_parallel_residual", true)) {
         wiring = Wiring::Pre;
     }
+    if (arch.may_lack_post_norms && !f.has_tensor("post_attention_norm.weight")) {
+        wiring = Wiring::Pre;
+    }
     switch (wiring) {
     case Wiring::Pre:
         l.ffn_norm = f.norm("ffn_norm", hp.n_embd);

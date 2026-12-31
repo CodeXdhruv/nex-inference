@@ -20,7 +20,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
-    set(avx2_sources src/backend/avx2/avx2.cpp src/backend/avx2/packed_k.cpp src/backend/avx2/packed_plain.cpp)
+    set(avx2_sources src/backend/avx2/avx2.cpp src/backend/avx2/packed_k.cpp src/backend/avx2/packed_plain.cpp
+        src/backend/avx2/recurrent.cpp)
     if(MSVC)
         set_source_files_properties(${avx2_sources} PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     else()
@@ -48,6 +49,7 @@ add_library(eng STATIC
     src/backend/avx2/avx2.cpp
     src/backend/avx2/packed_k.cpp
     src/backend/avx2/packed_plain.cpp
+    src/backend/avx2/recurrent.cpp
     src/ops/attention.cpp
     src/ops/gated_delta.cpp
     src/ops/latent_attention.cpp
@@ -65,6 +67,7 @@ add_library(eng STATIC
     src/model/model.cpp
     src/model/tokenizer.cpp
     src/runtime/executor.cpp
+    src/runtime/history.cpp
     src/runtime/kv_state.cpp
     src/runtime/state.cpp
     src/runtime/json_grammar.cpp
@@ -150,3 +153,8 @@ add_executable(test_latent_attention tests/test_latent_attention.cpp)
 target_link_libraries(test_latent_attention PRIVATE eng)
 target_include_directories(test_latent_attention PRIVATE src)
 add_test(NAME test_latent_attention COMMAND test_latent_attention)
+
+add_executable(test_recurrent tests/test_recurrent.cpp)
+target_link_libraries(test_recurrent PRIVATE eng)
+target_include_directories(test_recurrent PRIVATE src)
+add_test(NAME test_recurrent COMMAND test_recurrent)

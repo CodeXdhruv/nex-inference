@@ -42,6 +42,10 @@ void read_window(Loader& f, const Arch& arch, Hparams& hp) {
     if (hp.window == 0) {
         return;
     }
+    if (arch.window_period == Arch::kEveryLayer) {
+        hp.sliding.assign(hp.n_layers, 1);
+        return;
+    }
     hp.sliding = f.list(key, hp.n_layers, arch.window_period);
     if (!f.is_array(key)) {
         for (uint32_t i = 0; i < hp.n_layers; ++i) {
@@ -186,6 +190,9 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
     const uint32_t extra = f.u32("nextn_predict_layers", 0);
     if (f.ok() && (hp.max_ctx == 0 || hp.n_embd == 0 || blocks <= extra || blocks > n_tensors)) {
         f.fail("invalid context_length, embedding_length or block_count");
+    }
+    if (!f.flag("attention.causal", true)) {
+        f.fail("models that see later tokens are not supported");
     }
     if (!f.ok()) {
         return hp; // the count of layers sizes everything below

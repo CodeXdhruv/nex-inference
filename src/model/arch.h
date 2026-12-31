@@ -106,6 +106,7 @@ struct Arch {
     uint8_t window_period = 0;       // 1: the file must say which layers slide
     bool window_full_first = false;  // slides if i % period > 0 instead
     bool window_chunks = false;      // a layer that slides sees chunks of the sequence instead
+    static constexpr uint8_t kEveryLayer = 255; // as window_period
     uint8_t window_only_layers = 0;  // the window exists only in the model with this many layers
     uint32_t window_default = 0;     // size if the file has no attention.sliding_window; 0: then no window
     static constexpr uint32_t kFromFile = UINT32_MAX; // as window_default: the file must have it
@@ -145,6 +146,8 @@ struct Arch {
     bool may_share_norm = false;   // Pre, but Parallel if the file has no ffn_norm
     bool maybe_parallel = false;   // Parallel with an ffn_norm, but Pre if use_parallel_residual is false
     bool learned_positions = false; // position_embd is added to the embedding
+    bool gate_in_q = false;        // the same, but each head of attn_q holds a query and then as many gates
+    bool may_lack_post_norms = false; // Sandwich, but Pre in layers without them
     bool plain_mlp = false;        // no gate
     bool fused_glu = false;        // gate and up are one tensor, gate rows first
     bool untied = false;           // output.weight is required
@@ -153,11 +156,13 @@ struct Arch {
     bool yarn_only_scores = false; // then, with yarn_log_multiplier, nothing else
     bool log_temperature = false;  // attention.temperature_scale
     bool ignores_out_bias = false; // attn_output.bias exists but is not applied
+    const char* last_norm = "output_norm";
 
     // Table notation.
     constexpr Arch qk(QkNorm q) const { Arch a = *this; a.qk_norm = q; return a; }
     constexpr Arch no_positions(NoRope n) const { Arch a = *this; a.no_rope = n; return a; }
     constexpr Arch mixer(OtherMixer m) const { Arch a = *this; a.other_mixer = m; return a; }
+    constexpr Arch last_norm_called(const char* tensor) const { Arch a = *this; a.last_norm = tensor; return a; }
     constexpr Arch window(uint8_t period, uint32_t size, WindowRope r, uint8_t only_layers = 0) const {
         Arch a = *this;
         a.window_period = period;

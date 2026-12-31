@@ -239,6 +239,62 @@ void scalar_silu_mul(const float* gate, const float* up, float* out, int n) {
     }
 }
 
+void scalar_conv_columns(const float* in, const float* taps, size_t in_stride, int n_taps, int n, int width,
+                         float* out, size_t out_stride) {
+    for (int t = 0; t < n; ++t, in += in_stride, out += out_stride) {
+        std::fill_n(out, width, 0.0f);
+        for (int j = 0; j < n_taps; ++j) {
+            const float* x = in + static_cast<size_t>(j) * in_stride;
+            const float* w = taps + static_cast<size_t>(j) * in_stride;
+            for (int i = 0; i < width; ++i) {
+                out[i] += w[i] * x[i];
+            }
+        }
+    }
+}
+
+float dot_f32(const float* a, const float* b, int n) {
+    float sum[8] = {}; // lets compilers use vectors; n is a multiple of 8
+    for (int i = 0; i < n; i += 8) {
+        for (int l = 0; l < 8; ++l) {
+            sum[l] += a[i + l] * b[i + l];
+        }
+    }
+    return ((sum[0] + sum[4]) + (sum[2] + sum[6])) + ((sum[1] + sum[5]) + (sum[3] + sum[7]));
+}
+
+void scalar_delta_rows(const DeltaArgs* g, int row0, int row1) {
+    const int dim = g->dim;
+    const float scale = 1.0f / std::sqrt(static_cast<float>(dim));
+    for (int j = row0; j < row1; ++j) {
+        float* row = g->m + static_cast<size_t>(j) * dim;
+        for (int e = 0; e < g->n_old + g->n; ++e) {
+            const bool old = e < g->n_old;
+            const size_t t = static_cast<size_t>(old ? e : e - g->n_old) * dim;
+            const float* k = (old ? g->old_k : g->k) + t;
+            const float a = old ? g->old_a[e] : g->a[e - g->n_old];
+            float d = 0.0f;
+            const float* from = row;
+            if (old) {
+                d = g->old_d[t + j];
+            } else {
+                const float* q = g->q + t;
+                d = g->b[e - g->n_old] * (g->v[t + j] - a * dot_f32(row, k, dim));
+                g->d[t + j] = d;
+                g->out[t + j] = scale * (a * dot_f32(row, q, dim) + d * dot_f32(k, q, dim));
+                if (e + 1 == g->n_old + g->n) {
+                    break;
+                }
+                row = g->scratch;
+            }
+            // The only place that updates a row, so that doing it late cannot change a bit.
+            for (int i = 0; i < dim; ++i) {
+                row[i] = a * from[i] + d * k[i];
+            }
+        }
+    }
+}
+
 } // namespace
 
 const BackendOps* scalar_backend() {
@@ -260,6 +316,11 @@ const BackendOps* scalar_backend() {
         scalar_kv_write,
         scalar_softmax,
         scalar_gelu_mul,
+        nullptr,
+        nullptr,
+        nullptr,
+        scalar_conv_columns,
+        scalar_delta_rows,
     };
     return &ops;
 }

@@ -27,6 +27,10 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
         return a;
     }
     const uint32_t kind = hp.sliding[i] != 0 ? 1 : 0;
+    if (arch.gate_in_q && hp.value_dim[kind] != hp.head_dim[kind]) { // the gates of a head are as many as its queries
+        f.fail("attention.key_length and value_length differ");
+        return a;
+    }
     const uint64_t embd = hp.n_embd;
     const uint64_t dim = hp.head_dim[kind];
     const uint64_t q_dim = hp.n_heads[i] * dim;
@@ -38,8 +42,9 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
     a->head_dim = static_cast<int>(dim);
     a->value_dim = static_cast<int>(hp.value_dim[kind]);
 
+    a->gate_in_q = arch.gate_in_q;
     const bool own_kv = hp.kv_layer[i] == i;
-    if (f.has_tensor("attn_qkv.weight")) {
+    if (f.has_tensor("attn_qkv.weight") && !a->gate_in_q) {
         const uint64_t all = q_dim + k_dim + v_dim;
         a->q = f.weight("attn_qkv", embd, all, 0, q_dim);
         if (own_kv) {
@@ -47,7 +52,7 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
             a->v = f.weight("attn_qkv", embd, all, q_dim + k_dim, v_dim);
         }
     } else {
-        a->q = f.weight("attn_q", embd, q_dim);
+        a->q = f.weight("attn_q", embd, a->gate_in_q ? 2 * q_dim : q_dim);
         if (own_kv) {
             a->k = f.weight("attn_k", embd, k_dim);
             a->v = f.weight(arch.keys_as_values && !f.has_tensor("attn_v.weight") ? "attn_k" : "attn_v", embd, v_dim);
@@ -117,6 +122,9 @@ Scratch Attention::scratch(const Limits& limits) const {
     Scratch s;
     s.shared = scratch_bytes<float>(n * q_dim) + 2 * scratch_bytes<float>(n * out_dim) + scratch_bytes<float>(n * k_dim) +
                scratch_bytes<float>(n * v_dim) + scratch_bytes<Q8Act>(n * (out_dim / 32));
+    if (gate_in_q) {
+        s.shared += scratch_bytes<float>(n * 2 * q_dim);
+    }
     s.local = kQueries * scratch_bytes<float>(static_cast<size_t>(limits.ctx) + 1);
     return s;
 }
@@ -230,12 +238,17 @@ void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
     float* ks = p.shared<float>(batch * kd);
     float* vs = p.shared<float>(batch * vd);
     float* os = p.shared<float>(batch * od);
-    float* gs = gate ? p.shared<float>(batch * od) : nullptr;
+    float* gs = gate || gate_in_q ? p.shared<float>(batch * od) : nullptr;
+    float* both = gate_in_q ? p.shared<float>(batch * 2 * qd) : nullptr;
 
-    p.project({{&q, qs, qd}, {&k, ks, kd}, {&v, vs, vd}, {&gate, gs, gate.t.rows}}, in);
+    p.project({{&q, gate_in_q ? both : qs, q.t.rows}, {&k, ks, kd}, {&v, vs, vd}, {&gate, gs, gate.t.rows}}, in);
     p.each(n, p.grain(8 * static_cast<int64_t>(qd + kd)), [&](int t0, int t1) {
         for (int t = t0; t < t1; ++t) {
             const size_t i = static_cast<size_t>(t);
+            for (size_t d = 0; gate_in_q && d < qd; d += static_cast<size_t>(head_dim)) {
+                std::copy_n(both + 2 * (i * qd + d), head_dim, qs + i * qd + d);
+                std::copy_n(both + 2 * (i * qd + d) + head_dim, head_dim, gs + i * qd + d);
+            }
             place(p, static_cast<uint32_t>(t), qs + i * qd, ks + i * kd, vs + i * vd);
             if (k) {
                 kv.store(p.pos() + static_cast<uint32_t>(t), ks + i * kd, vs + i * vd, p.ops());
@@ -262,8 +275,8 @@ void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
             attend(p, kv, kv_head, queries, count);
             for (const KvQuery* o = queries; o != queries + count; ++o) {
                 const size_t at = static_cast<size_t>(o->out - os);
-                if (gate) {
-                    apply_gate(gs + at / od * gate.t.rows, static_cast<int>(at % od) / value_dim, o->out);
+                if (gs != nullptr) {
+                    apply_gate(gs + at / od * (gate ? gate.t.rows : od), static_cast<int>(at % od) / value_dim, o->out);
                 }
                 if (hq != nullptr && whole_blocks) {
                     p.ops().quantize_q8(o->out, hq + at / 32, static_cast<uint64_t>(value_dim));
