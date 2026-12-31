@@ -9,6 +9,7 @@
 | option | default | |
 |---|---|---|
 | `ENG_ENABLE_SANITIZERS` | off | AddressSanitizer and UndefinedBehaviorSanitizer |
+| `ENG_SMALL` | off | smaller programs through link-time optimization; `libeng.a` can then only be linked by the same compiler |
 | `ENG_ENABLE_METAL` | on | the Metal backend, only on Apple systems |
 
 The library is `eng`. The programs are `nex`, `nex_server`, and for work on the engine:
@@ -20,7 +21,8 @@ The library is `eng`. The programs are `nex`, `nex_server`, and for work on the 
 | `nex_eval FILE IDS` | log-probabilities for given token ids, as JSON |
 | `nex_eval FILE --bench` | speed, as JSON |
 
-The code for loading, text and programs is compiled for size, the rest for speed. The linker drops what a program does not use.
+Release builds use `-O3` for the kernels, `-Os` for loading, text and the programs, and `-O2` for the rest. The linker drops what a program does
+not use.
 
 ## Tests
 
