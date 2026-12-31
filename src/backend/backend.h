@@ -118,7 +118,9 @@ struct BackendOps {
     void (*sum_f16)(const float* weights, const uint16_t* rows, int n, int dim, float* out) = nullptr;
 
     // Repacked weights. pack_bytes returns the size of the private copy, 0 to use the tensor as it is; pack
-    // fills it (64-byte aligned). matmul_packed multiplies rows [row0, row1) with n inputs that are x_stride
+    // fills it. The whole copy is 64-byte aligned, but it is filled in parts and from several threads: what
+    // pack writes for rows [r, ...), given as a tensor of their own with r a multiple of 32, must belong at
+    // offset pack_bytes(rows [0, r)). matmul_packed multiplies rows [row0, row1) with n inputs that are x_stride
     // blocks apart; out[t * out_stride] receives row0 of input t. row0 is a multiple of 32, and so is row1
     // unless it is the last row.
     size_t (*pack_bytes)(const Tensor* w) = nullptr;

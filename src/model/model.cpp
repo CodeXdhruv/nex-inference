@@ -71,6 +71,9 @@ bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
         layers.push_back(load_layer(f, *arch, hp, i));
     }
     f.check_all_used(hp.n_layers, hp.n_extra_layers);
+    if (f.ok()) {
+        f.pack_weights();
+    }
     err = f.error();
     return f.ok();
 }

@@ -1,6 +1,7 @@
 #include "platform/platform.h"
 
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
@@ -91,6 +92,43 @@ bool map_file_readonly(const char* path, MappedFile& out, std::string& err) {
     out.size = file_size;
     out.fd = fd;
     return true;
+}
+
+void release_file_pages(const void* p, size_t size) {
+    const uintptr_t page = static_cast<uintptr_t>(::sysconf(_SC_PAGESIZE));
+    const uintptr_t begin = (reinterpret_cast<uintptr_t>(p) + page - 1) / page * page;
+    const uintptr_t end = (reinterpret_cast<uintptr_t>(p) + size) / page * page;
+    if (begin < end) {
+        ::madvise(reinterpret_cast<void*>(begin), end - begin, MADV_DONTNEED);
+    }
+}
+
+void* alloc_pages(size_t& size) {
+    constexpr size_t kLarge = size_t{2} << 20;
+    if (size > SIZE_MAX - 2 * kLarge) {
+        return nullptr;
+    }
+    size = (size + kLarge - 1) / kLarge * kLarge;
+    // Only addresses that are multiples of kLarge can get large pages, so map more and cut it to size.
+    void* p = ::mmap(nullptr, size + kLarge, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) {
+        return nullptr;
+    }
+    uint8_t* begin = static_cast<uint8_t*>(p);
+    const size_t before = (kLarge - reinterpret_cast<uintptr_t>(p) % kLarge) % kLarge;
+    if (before != 0) {
+        ::munmap(begin, before);
+    }
+    begin += before;
+    ::munmap(begin + size, kLarge - before);
+#if defined(MADV_HUGEPAGE)
+    ::madvise(begin, size, MADV_HUGEPAGE);
+#endif
+    return begin;
+}
+
+void free_pages(void* p, size_t size) {
+    ::munmap(p, size);
 }
 
 uint64_t now_ns() {
