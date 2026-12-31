@@ -99,7 +99,8 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
             f.fail("invalid rope.dimension_sections");
         }
     }
-    full.factors = f.floats("rope_freqs.weight", full.n_rot / 2, arch.freqs_full_only ? Loader::Required : Loader::Optional);
+    const bool need_freqs = arch.freqs_full_only && !arch.full_turns_half;
+    full.factors = f.floats("rope_freqs.weight", full.n_rot / 2, need_freqs ? Loader::Required : Loader::Optional);
     if (full.factors == nullptr) {
         full.factors = f.floats("rope_factors_short.weight", full.n_rot / 2, Loader::Optional);
         full.long_factors = f.floats("rope_factors_long.weight", full.n_rot / 2, Loader::Optional);
@@ -115,11 +116,14 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
     if (arch.freqs_full_only) {
         sliding.factors = nullptr;
     }
+    if (arch.full_turns_half) {
+        full.n_rot = full.n_rot / 4 * 2;
+    }
     if (arch.window_rope == WindowRope::Plain) {
         sliding.yarn = false;
         sliding.magnitude = 1.0f;
     }
-    if (sliding.n_rot == 0 || sliding.n_rot % 2 != 0 || sliding.n_rot > hp.head_dim[1] || !(sliding.base > 0.0f) ||
+    if (full.n_rot == 0 || sliding.n_rot == 0 || sliding.n_rot % 2 != 0 || sliding.n_rot > hp.head_dim[1] || !(sliding.base > 0.0f) ||
         (sliding.factors != nullptr && sliding.n_rot > full.n_rot)) {
         f.fail("invalid RoPE metadata for sliding window layers");
     }

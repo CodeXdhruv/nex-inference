@@ -28,6 +28,7 @@ enum class Activation : uint8_t {
     Relu,
     Relu2,
     ClampedSwiglu, // g sigmoid(1.702 g) (u + 1) with g <= 7 and |u| <= 7
+    LimitedSilu,   // silu(g) u with silu(g) <= limit and |u| <= limit; Silu becomes it in files that name a limit
     Xielu,         // a square for x > 0, an exponential below; each layer has its own shape
 };
 
@@ -105,6 +106,8 @@ struct Arch {
     static constexpr uint32_t kFromFile = UINT32_MAX; // as window_default: the file must have it
     WindowRope window_rope = WindowRope::Same;
     bool freqs_full_only = false; // rope_freqs is required and does not apply to sliding layers
+
+    bool full_turns_half = false; // full layers rotate only half of rope.dimension_count
 
     // Attention scores are divided by sqrt(head size), except:
     uint8_t scale_by_embd_layers = 0; // the model with this many layers uses sqrt(n_embd / n_heads)

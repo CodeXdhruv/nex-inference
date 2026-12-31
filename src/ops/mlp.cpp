@@ -25,16 +25,6 @@ void apply(const float* gate, const float* up, float* out, int n, F act) {
     }
 }
 
-void load_shape(Loader& f, uint32_t i, Mlp& m) {
-    if (m.activation == Activation::Xielu) {
-        const float beta = f.layer_f32("xielu.beta", i);
-        m.shape[0] = softplus(f.layer_f32("xielu.alpha_p", i));
-        m.shape[1] = beta + softplus(f.layer_f32("xielu.alpha_n", i));
-        m.shape[2] = beta;
-        m.shape[3] = f.layer_f32("xielu.eps", i);
-    }
-}
-
 } // namespace
 
 std::unique_ptr<Ffn> load_mlp(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
@@ -52,8 +42,23 @@ std::unique_ptr<Ffn> load_mlp(Loader& f, const Arch& arch, const Hparams& hp, ui
         m->up = f.weight("ffn_up", embd, ff);
     }
     m->down = f.weight("ffn_down", ff, embd);
-    load_shape(f, i, *m);
+    m->load_shape(f, i, "swiglu_clamp_shexp");
     return m;
+}
+
+void Mlp::load_shape(Loader& f, uint32_t i, const char* limit_key) {
+    if (activation == Activation::Xielu) {
+        const float beta = f.layer_f32("xielu.beta", i);
+        shape[0] = softplus(f.layer_f32("xielu.alpha_p", i));
+        shape[1] = beta + softplus(f.layer_f32("xielu.alpha_n", i));
+        shape[2] = beta;
+        shape[3] = f.layer_f32("xielu.eps", i);
+    } else if (activation == Activation::Silu && gate) {
+        shape[0] = f.layer_f32(limit_key, i, 0.0f);
+        if (shape[0] > 1e-6f) {
+            activation = Activation::LimitedSilu;
+        }
+    }
 }
 
 void activate(const BackendOps& ops, Activation a, const float* gate, const float* up, float* out, int n,
@@ -79,6 +84,11 @@ void activate(const BackendOps& ops, Activation a, const float* gate, const floa
         for (int i = 0; i < n; ++i) {
             const float g = std::min(gate[i], 7.0f);
             out[i] = g / (1.0f + std::exp(-1.702f * g)) * (std::clamp(up[i], -7.0f, 7.0f) + 1.0f);
+        }
+        break;
+    case Activation::LimitedSilu: // always has a gate
+        for (int i = 0; i < n; ++i) {
+            out[i] = std::min(gate[i] / (1.0f + std::exp(-gate[i])), shape[0]) * std::clamp(up[i], -shape[0], shape[0]);
         }
         break;
     case Activation::Xielu:

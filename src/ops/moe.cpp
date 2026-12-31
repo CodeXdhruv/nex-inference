@@ -380,6 +380,7 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
             x.up = f.weight("ffn_up_exps", embd, ff * count, e * ff, ff);
         }
         x.down = f.weight("ffn_down_exps", ff, embd * count, e * embd, embd);
+        x.load_shape(f, i, "swiglu_clamp_exp");
     }
     m->output_scale = f.floats("ffn_down_exps.scale", count, Loader::Optional);
     if (m->output_scale != nullptr && m->experts[0].down.bias != nullptr) {
@@ -411,6 +412,7 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
         s.up = f.weight("ffn_up_shexp", embd, 2 * width, width, width);
         s.down = f.weight("ffn_down_shexp", width, embd);
     }
+    s.load_shape(f, i, "swiglu_clamp_shexp");
     if (arch.shared_expert == SharedExpert::Averaged) {
         m->weight_scale *= 0.5f;
         m->shared_scale = 0.5f;

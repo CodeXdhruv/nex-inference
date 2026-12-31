@@ -123,6 +123,9 @@ constexpr Arch kArchs[] = {
     Arch{"starcoder", W::Pre, R::Halves, A::Gelu}
         .with(&Arch::plain_mlp).with(&Arch::learned_positions).no_positions(NoRope::Always),
     Arch{"starcoder2", W::Pre, R::Halves, A::Gelu}.with(&Arch::plain_mlp),
+    Arch{"step35", W::Pre, R::Halves, A::Silu}
+        .qk(QkNorm::HeadOptional).window(1, Arch::kFromFile, WindowRope::Base10k).with(&Arch::full_turns_half)
+        .with(&Arch::freqs_full_only).with(&Arch::gated).with(&Arch::untied).experts(G::Sigmoid, S::Added, false),
     Arch{"xverse", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
 };
 
