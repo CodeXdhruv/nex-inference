@@ -87,12 +87,6 @@ inline __m256i dot_s8_s8_32_i32(__m256i vw, __m256i vx) {
     return _mm256_madd_epi16(_mm256_set1_epi16(1), prod);
 }
 
-inline int32_t dot_s8_s8_32(const int8_t* w, const int8_t* x) {
-    const __m256i vw = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w));
-    const __m256i vx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x));
-    return hsum_i32(dot_s8_s8_32_i32(vw, vx));
-}
-
 inline int32_t dot_s8_s8_16(__m128i vw, __m128i vx) {
     const __m128i ax = _mm_sign_epi8(vw, vw);
     const __m128i sy = _mm_sign_epi8(vx, vw);
@@ -138,10 +132,6 @@ void avx2_quantize_q8(const float* x, Q8Act* out, uint64_t cols) {
         const __m256i packed = _mm256_permute4x64_epi64(_mm256_packs_epi16(p01, p23), 0xD8);
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(out[b].qs), packed);
     }
-}
-
-inline float dot_q8_q8_block(const Q8Block& w, const Q8Act& x) {
-    return (load_f16(w.scale) * x.scale) * static_cast<float>(dot_s8_s8_32(w.qs, x.qs));
 }
 
 inline float dot_q4_q8_block(const Q4Block& w, const __m256i vx,
@@ -356,60 +346,11 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
     const uint64_t n_blocks = w->cols / 32;
 
     switch (w->type) {
-    case TensorType::Q8_0: {
-        int r = row0;
-        for (; r + 4 <= row1; r += 4) {
-            const Q8Block* b0 = reinterpret_cast<const Q8Block*>(base + static_cast<size_t>(r + 0) * row_bytes);
-            const Q8Block* b1 = reinterpret_cast<const Q8Block*>(base + static_cast<size_t>(r + 1) * row_bytes);
-            const Q8Block* b2 = reinterpret_cast<const Q8Block*>(base + static_cast<size_t>(r + 2) * row_bytes);
-            const Q8Block* b3 = reinterpret_cast<const Q8Block*>(base + static_cast<size_t>(r + 3) * row_bytes);
-            float s0 = 0.0f;
-            float s1 = 0.0f;
-            float s2 = 0.0f;
-            float s3 = 0.0f;
-            for (uint64_t b = 0; b < n_blocks; ++b) {
-                const __m256i vx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs));
-                const float xs = x[b].scale;
-                s0 += (load_f16(b0[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b0[b].qs)), vx)));
-                s1 += (load_f16(b1[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b1[b].qs)), vx)));
-                s2 += (load_f16(b2[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b2[b].qs)), vx)));
-                s3 += (load_f16(b3[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b3[b].qs)), vx)));
-            }
-            out[r + 0] = s0;
-            out[r + 1] = s1;
-            out[r + 2] = s2;
-            out[r + 3] = s3;
-        }
-        for (; r + 2 <= row1; r += 2) {
-            const Q8Block* b0 = reinterpret_cast<const Q8Block*>(base + static_cast<size_t>(r + 0) * row_bytes);
-            const Q8Block* b1 = reinterpret_cast<const Q8Block*>(base + static_cast<size_t>(r + 1) * row_bytes);
-            float s0 = 0.0f;
-            float s1 = 0.0f;
-            for (uint64_t b = 0; b < n_blocks; ++b) {
-                const __m256i vx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs));
-                const float xs = x[b].scale;
-                s0 += (load_f16(b0[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b0[b].qs)), vx)));
-                s1 += (load_f16(b1[b].scale) * xs) * static_cast<float>(hsum_i32(dot_s8_s8_32_i32(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b1[b].qs)), vx)));
-            }
-            out[r + 0] = s0;
-            out[r + 1] = s1;
-        }
-        for (; r < row1; ++r) {
-            const Q8Block* blocks = reinterpret_cast<const Q8Block*>(base + static_cast<size_t>(r) * row_bytes);
-            float sum = 0.0f;
-            for (uint64_t b = 0; b < n_blocks; ++b) {
-                sum += dot_q8_q8_block(blocks[b], x[b]);
-            }
-            out[r] = sum;
-        }
+    case TensorType::Q8_0:
+        matmul_s8_blocks<Q8Block>(base, row_bytes, n_blocks, x, out, row0, row1, [](const Q8Block& w) {
+            return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w.qs));
+        });
         break;
-    }
 
     case TensorType::Q4_0: {
         const __m128i mask0f = _mm_set1_epi8(0x0F);
