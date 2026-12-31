@@ -17,9 +17,9 @@ namespace eng::platform {
 namespace {
 
 // What follows `key` at the start of a line in a small text file, or an empty string.
-std::string read_value(const std::string& path, const char* key) {
+std::string read_value(const std::string& dir, const char* name, const char* key) {
     std::string value;
-    if (std::FILE* f = std::fopen(path.c_str(), "r")) {
+    if (std::FILE* f = std::fopen((dir + name).c_str(), "r")) {
         char line[4096];
         while (value.empty() && std::fgets(line, sizeof(line), f) != nullptr) {
             if (std::strncmp(line, key, std::strlen(key)) == 0) {
@@ -32,8 +32,8 @@ std::string read_value(const std::string& path, const char* key) {
     return value;
 }
 
-uint64_t read_number(const std::string& path, const char* key) {
-    return std::strtoull(read_value(path, key).c_str(), nullptr, 10);
+uint64_t read_number(const std::string& dir, const char* name, const char* key) {
+    return std::strtoull(read_value(dir, name, key).c_str(), nullptr, 10);
 }
 
 } // namespace
@@ -159,17 +159,19 @@ void free_pages(void* p, size_t size) {
 }
 
 uint64_t available_memory() {
-    uint64_t available = read_number("/proc/meminfo", "MemAvailable:") * 1024;
+    const std::string proc = "/proc/";
+    uint64_t available = read_number(proc, "meminfo", "MemAvailable:") * 1024;
     if (available == 0) { // not Linux
         const long pages = ::sysconf(_SC_PHYS_PAGES);
         return pages > 0 ? static_cast<uint64_t>(pages) * static_cast<uint64_t>(::sysconf(_SC_PAGESIZE)) / 2 : 0;
     }
     // Control groups, version 2: each one on the way to the root may have a limit.
-    for (std::string group = read_value("/proc/self/cgroup", "0::"); group[0] == '/'; group.erase(group.rfind('/'))) {
-        const std::string dir = "/sys/fs/cgroup" + group;
-        if (const uint64_t limit = read_number(dir + "/memory.max", ""); limit != 0) { // "max" reads as 0
-            const uint64_t cached = read_number(dir + "/memory.stat", "inactive_file ") + read_number(dir + "/memory.stat", "active_file ");
-            const uint64_t used = read_number(dir + "/memory.current", "");
+    std::string group = "/sys/fs/cgroup";
+    const size_t root = group.size();
+    for (group += read_value(proc, "self/cgroup", "0::"); group.size() > root; group.erase(group.rfind('/'))) {
+        if (const uint64_t limit = read_number(group, "/memory.max", ""); limit != 0) { // "max" reads as 0
+            const uint64_t used = read_number(group, "/memory.current", "");
+            const uint64_t cached = read_number(group, "/memory.stat", "inactive_file ") + read_number(group, "/memory.stat", "active_file ");
             available = std::min(available, limit - std::min(limit, used - std::min(used, cached)));
         }
     }
