@@ -22,6 +22,7 @@ struct Options {
     bool help = false;
     bool raw = false; // no chat template
     bool stats = false;
+    bool seeded = false; // the user gave a seed
     uint32_t chat_flags = 0; // ENG_CHAT_THINK or ENG_CHAT_NO_THINK
     int show_thinking = -1;  // 1 or 0; -1: if the output is a terminal
     uint32_t max_tokens = UINT32_MAX; // unless the option of that name is given

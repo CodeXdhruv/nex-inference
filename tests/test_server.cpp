@@ -121,6 +121,13 @@ void test_answers(uint16_t port) {
     CHECK(joined == text && events >= 4 && (finish == "stop" || finish == "length"));
     CHECK(stream.find("\"usage\"") != std::string::npos);
 
+    // Without a seed every answer is another one.
+    const auto sampled = [&](const char* more) {
+        const std::string body = std::string("{\"prompt\": \"abc\", \"max_tokens\": 30, \"temperature\": 3") + more + "}";
+        return choice(body_of(ask(port, post("/v1/completions", body))), "text", nullptr);
+    };
+    CHECK(sampled("") != sampled("") && sampled(", \"seed\": 5") == sampled(", \"seed\": 5"));
+
     const std::string plain = ask(port, post("/v1/completions", "{\"prompt\": \"abc\", \"max_tokens\": 5, \"temperature\": 0}"));
     CHECK(status_of(plain) == 200 && !choice(body_of(plain), "text", nullptr).empty());
 }

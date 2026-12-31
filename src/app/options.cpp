@@ -118,6 +118,7 @@ bool set_other(int id, const char* v, Options& o) {
         case ShowThinking: o.show_thinking = 1; return true;
         case HideThinking: o.show_thinking = 0; return true;
         case Stats: o.stats = true; return true;
+        case Seed: o.seeded = true; return true;
         case Host: o.host = v; return true;
         case Port: return whole(v, 0, UINT16_MAX, o.port);
         case Prompt: return whole(v, 1, 1000000, o.bench_prompt);

@@ -234,7 +234,9 @@ struct Server::Impl {
         ApiRequest request;
         std::string err;
         eng_params defaults = options.params;
-        defaults.seed = std::random_device{}();
+        if (options.random_seed) {
+            defaults.seed = std::random_device{}();
+        }
         if (!read_api_request(http.body, chat, defaults, request, err)) {
             return socket.reply(400, error_json(400, err));
         }

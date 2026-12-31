@@ -37,6 +37,7 @@ int serve_command(int argc, char** argv, int first) {
     so.port = o.port;
     so.model_name = found.name;
     so.log = o.stats;
+    so.random_seed = !o.seeded;
     so.params = eng_model_params(model);
     o.apply(so.params);
     int status = 1;

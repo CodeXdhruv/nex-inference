@@ -15,7 +15,8 @@ struct ServerOptions {
     uint16_t port = 0; // 0: any free one
     std::string model_name;
     eng_params params{}; // for what a request leaves open; pointers must stay valid
-    bool log = false;    // one line per answer, to stderr
+    bool random_seed = true; // a new one for every request that has none
+    bool log = false;        // one line per answer, to stderr
     size_t max_body = size_t{4} << 20;
     size_t max_connections = 64;
     int timeout_ms = 30000; // for a whole request to arrive, and for a client to take more of the answer

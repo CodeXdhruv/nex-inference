@@ -271,7 +271,8 @@ int run_command(Options& o) {
         return fail("the prompt is empty");
     }
     Chat chat(o);
-    return chat.open(o.words[0]) && chat.ask(prompt) ? 0 : 1;
+    const bool ok = chat.open(o.words[0]) && chat.ask(prompt);
+    return g_interrupted != 0 ? 130 : ok ? 0 : 1;
 }
 
 // Reads a line; one that ends with a backslash goes on in the next.
