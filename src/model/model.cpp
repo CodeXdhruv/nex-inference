@@ -3,6 +3,8 @@
 #include "model/gguf.h"
 #include "model/layer.h"
 
+#include <algorithm>
+
 namespace eng {
 
 namespace {
@@ -61,6 +63,10 @@ bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
 
     backend = ops != nullptr ? ops : best_backend();
     Loader f(gguf, file.data, backend, packed, name + ".");
+    // Unlike pages of the file, repacked weights cannot be dropped when memory gets short, so a part is left
+    // free. If a model is too large, its experts stay in the file: then only those in use take up memory.
+    const uint64_t room = std::min(max_packed, platform::available_memory() / 4 * 3);
+    f.limit_packing(room, file.size <= room);
     hp = read_hparams(f, *arch, tokenizer.vocab_size(), gguf.tensors.size());
     token_embd = f.tensor("token_embd.weight", hp.n_embd, hp.n_vocab);
     output_norm = f.norm("output_norm", hp.n_embd);

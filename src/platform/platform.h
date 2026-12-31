@@ -33,6 +33,9 @@ void release_file_pages(const void* p, size_t size);
 void* alloc_pages(size_t& size);
 void free_pages(void* p, size_t size);
 
+// Memory that is free, or can be made so by dropping cached files, for this process and the container it is in.
+uint64_t available_memory();
+
 uint64_t now_ns();
 uint32_t cpu_count();
 

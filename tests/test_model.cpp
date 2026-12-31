@@ -237,11 +237,15 @@ void test_packed_weights() {
     const std::string path = quantized_model().write();
     const std::vector<uint32_t> ids = some_tokens(20);
     std::vector<float> want;
-    for (const BackendOps* ops : {&plain, &packing}) {
+    const uint64_t output_bytes = tensor_total_bytes(TensorType::Q8_0, tiny::kEmbd, tiny::kVocab);
+    const std::pair<const BackendOps*, uint64_t> cases[] = {
+        {&plain, UINT64_MAX}, {&packing, 0}, {&packing, output_bytes}, {&packing, UINT64_MAX}};
+    for (const auto& [ops, limit] : cases) {
         Model m;
+        m.max_packed = limit;
         std::string err;
         CHECK(m.load(path.c_str(), err, ops));
-        CHECK((m.output.packed != nullptr) == (ops == &packing));
+        CHECK((m.output.packed != nullptr) == (ops == &packing && limit != 0));
         Executor exec;
         ExecParams p;
         p.n_threads = 2;

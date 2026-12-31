@@ -65,6 +65,13 @@ public:
     // span several dimensions). A missing optional tensor gives data == nullptr.
     Tensor tensor(const char* name, uint64_t cols, uint64_t rows, Need need = Required);
 
+    // How many bytes of matrices may be repacked, and whether experts may be, which are not all used for every
+    // token. Everything may, until this is called. What is over the limit is used as it is in the file.
+    void limit_packing(uint64_t bytes, bool experts) {
+        may_pack_ = bytes;
+        pack_experts_ = experts;
+    }
+
     // name.weight with name.bias if there is one, as a matmul operand. For a tensor that fuses several
     // matrices, first and count select the rows of one of them. If the backend repacks the matrix, the copy
     // is filled in by pack_weights().
@@ -105,6 +112,8 @@ private:
         void* to;
     };
     std::vector<Packing> packings_;
+    uint64_t may_pack_ = UINT64_MAX;
+    bool pack_experts_ = true;
     bool layer_norm_ = false;
     float norm_eps_ = 0.0f;
 };

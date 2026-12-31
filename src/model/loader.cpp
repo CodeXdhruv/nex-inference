@@ -193,12 +193,13 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t f
     }
     w.t.data = w.t.row(first);
     w.t.rows = count;
-    if (backend_->pack_bytes != nullptr) {
-        if (const size_t bytes = backend_->pack_bytes(&w.t)) {
-            void* to = store_.add(bytes);
-            packings_.push_back({w.t, to});
-            w.packed = to;
-        }
+    const bool expert = std::strstr(name, "_exps") != nullptr;
+    const size_t bytes = backend_->pack_bytes != nullptr && (pack_experts_ || !expert) ? backend_->pack_bytes(&w.t) : 0;
+    if (bytes != 0 && bytes <= may_pack_) {
+        may_pack_ -= bytes;
+        void* to = store_.add(bytes);
+        packings_.push_back({w.t, to});
+        w.packed = to;
     }
     return w;
 }

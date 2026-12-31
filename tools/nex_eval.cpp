@@ -28,6 +28,7 @@ struct Options {
     size_t prompt = 256;
     size_t decode = 64;
     int reps = 5;
+    uint64_t pack = UINT64_MAX;
     eng::ExecParams exec;
 };
 
@@ -47,6 +48,7 @@ int usage() {
         "  --kv f16|q8|f32  type of the KV cache\n"
         "  --float          do not round matmul inputs to int8\n"
         "  --scalar         use the portable kernels\n"
+        "  --pack MB        repack at most this much of the weights\n"
         "  --min-work N     multiply-adds worth handing to another thread; 1 splits even tiny models\n"
         "  --prompt N, --decode N, --reps N   sizes for --bench (256, 64, 5)\n",
         stderr);
@@ -77,6 +79,8 @@ bool parse(int argc, char** argv, Options& o) {
             o.exec.n_ctx = number();
         } else if (a == "--min-work") {
             o.exec.min_work = static_cast<int>(number());
+        } else if (a == "--pack") {
+            o.pack = uint64_t{number()} << 20;
         } else if (a == "--prompt") {
             o.prompt = number();
         } else if (a == "--decode") {
@@ -230,6 +234,7 @@ int main(int argc, char** argv) {
         o.exec.n_ctx = std::max<uint32_t>(o.exec.n_ctx, static_cast<uint32_t>(o.prompt + o.decode));
     }
     eng::Model model;
+    model.max_packed = o.pack;
     eng::Executor exec;
     std::string err;
     if (!model.load(o.model, err) || !exec.init(model, o.exec, err)) {

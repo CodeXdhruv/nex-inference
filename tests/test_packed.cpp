@@ -1,5 +1,7 @@
 // Repacked K-quants and batched F16 products against plain sums in double precision.
 #include "backend/backend.h"
+#include "model/loader.h"
+#include "tiny_model.h"
 
 #include <algorithm>
 #include <cmath>
@@ -190,10 +192,48 @@ void test_f16(const BackendOps& ops) {
     }
 }
 
+// What is repacked when memory is short.
+void test_limit() {
+    tiny::File f = tiny::base("llama", 1);
+    f.random("blk.0.ffn_up_exps.weight", {64, 3 * 40}, 1.0f); // of 3 experts
+    f.random("blk.0.ffn_up.weight", {64, 40}, 1.0f);
+    platform::MappedFile file;
+    GgufFile gguf;
+    std::string err;
+    CHECK(platform::map_file_readonly(f.write().c_str(), file, err) && parse_gguf(file.data, file.size, gguf, err));
+
+    BackendOps ops = *scalar_backend();
+    ops.pack_bytes = [](const Tensor* w) { return tensor_total_bytes(w->type, w->cols, w->rows); };
+    ops.pack = [](const Tensor* w, void* to) { std::memcpy(to, w->data, tensor_total_bytes(w->type, w->cols, w->rows)); };
+    constexpr uint64_t one = 64 * 40 * sizeof(float);
+    struct Case {
+        uint64_t limit;
+        bool experts;
+        bool want[4]; // the matrix that every token uses, and the experts
+    };
+    for (const Case& c : {Case{UINT64_MAX, true, {true, true, true, true}}, Case{UINT64_MAX, false, {true, false, false, false}},
+                          Case{2 * one, true, {true, true, false, false}}, Case{one - 1, true, {false, false, false, false}}}) {
+        PackedStore store;
+        Loader loader(gguf, file.data, &ops, store, "llama.");
+        loader.limit_packing(c.limit, c.experts);
+        loader.enter_layer(0);
+        Weight w[4] = {loader.weight("ffn_up", 64, 40)};
+        for (uint64_t e = 0; e < 3; ++e) w[e + 1] = loader.weight("ffn_up_exps", 64, 3 * 40, e * 40, 40);
+        CHECK(loader.ok());
+        loader.pack_weights();
+        for (int i = 0; i < 4; ++i) {
+            CHECK((w[i].packed != nullptr) == c.want[i]);
+            CHECK(w[i].packed == nullptr || std::memcmp(w[i].packed, w[i].t.data, one) == 0);
+        }
+    }
+    CHECK(platform::available_memory() > 0);
+}
+
 } // namespace
 
 int main() {
     test_q5_k_values();
+    test_limit();
     const BackendOps* ops = avx2_backend();
     if (ops == nullptr || !ops->supported()) {
         std::puts("test_packed: SKIP (no AVX2)");

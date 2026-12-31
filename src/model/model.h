@@ -8,6 +8,7 @@
 #include "ops/op.h"
 #include "platform/platform.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,7 @@ struct SamplingHints {
 struct Model {
     platform::MappedFile file;
     PackedStore packed;
+    uint64_t max_packed = UINT64_MAX; // set before load() to repack fewer bytes than there is memory for
     const BackendOps* backend = nullptr;
 
     const Arch* arch = nullptr;
