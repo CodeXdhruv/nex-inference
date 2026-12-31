@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -22,6 +23,19 @@ struct Tensor {
     uint32_t type = 0;
     std::vector<uint8_t> data;
 };
+
+// One file for each process, because tests may run at the same time. Removed at exit.
+inline const std::string& temporary_path() {
+    static const struct Path {
+        std::string name;
+        Path() {
+            const char* dir = std::getenv("TMPDIR");
+            name = std::string(dir != nullptr ? dir : "/tmp") + "/nex_tiny_test." + std::to_string(std::random_device{}()) + ".gguf";
+        }
+        ~Path() { std::remove(name.c_str()); }
+    } path;
+    return path.name;
+}
 
 // Change the members freely before write(): that is how tests make unusual or broken files.
 struct File {
@@ -120,8 +134,7 @@ struct File {
             data.resize((data.size() + 31) / 32 * 32);
         }
         head.resize((head.size() + 31) / 32 * 32);
-        const char* dir = std::getenv("TMPDIR");
-        const std::string path = std::string(dir != nullptr ? dir : "/tmp") + "/nex_tiny_test.gguf";
+        const std::string& path = temporary_path();
         std::ofstream out(path, std::ios::binary);
         out.write(reinterpret_cast<const char*>(head.data()), static_cast<std::streamsize>(head.size()));
         out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
