@@ -13,6 +13,7 @@ enum class TensorType : uint32_t {
     Q5_0 = 6,
     Q8_0 = 8,
     Q4_K = 12,
+    Q5_K = 13,
     Q6_K = 14,
 };
 
@@ -59,6 +60,15 @@ struct Q4KBlock {
     uint16_t dmin;        // super-block min (f16)
     uint8_t scales[12];   // 8 packed 6-bit scales and 6-bit mins
     uint8_t qs[128];      // 4-bit quantized weights
+};
+
+// K-quant super-block: 256 weights.
+struct Q5KBlock {
+    uint16_t d;           // super-block scale (f16)
+    uint16_t dmin;        // super-block min (f16)
+    uint8_t scales[12];   // like Q4KBlock
+    uint8_t qh[32];       // 5th bits: bit j of byte l belongs to weight l of sub-block j
+    uint8_t qs[128];      // lower 4 bits, like Q4KBlock
 };
 
 // K-quant super-block: 256 weights.
@@ -130,7 +140,7 @@ struct TypeInfo {
 // Looks up a GGUF type id; nullptr when the engine cannot read that type.
 const TypeInfo* type_info(uint32_t raw_type);
 
-// Scale and minimum of sub-block j (0..7) of a Q4_K block, 6 bits each.
+// Scale and minimum of sub-block j (0..7) of a Q4_K or Q5_K block, 6 bits each.
 inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
     if (j < 4) {
         d = q[j] & 63;

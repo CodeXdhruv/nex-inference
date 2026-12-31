@@ -299,6 +299,7 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
         break;
 
     case TensorType::Q4_K:
+    case TensorType::Q5_K:
     case TensorType::Q6_K:
         scalar_backend()->matmul_q8(w, x, out, row0, row1); // slow: the loader repacks these, see packed_k.cpp
         break;
@@ -635,6 +636,10 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
         }
         break;
     }
+
+    case TensorType::Q5_K:
+        scalar_backend()->matmul(w, x, out, row0, row1);
+        break;
 
     case TensorType::Q6_K: {
         const uint64_t n_blocks = cols / 256;

@@ -139,15 +139,36 @@ void test_extremes(const BackendOps& ops, TensorType type) {
     }
 }
 
+void test_q5_k_values() {
+    Q5KBlock b{};
+    b.d = f32_to_f16(0.5f);
+    b.dmin = f32_to_f16(2.0f);
+    b.scales[2] = 3; // sub-block 2: scale 3, minimum 1
+    b.scales[6] = 1;
+    b.scales[9] = 0x21; // sub-block 5: scale 1, minimum 2
+    b.qs[32 + 7] = 0xC9; // weight 7 of sub-blocks 2 (9) and 3 (12)
+    b.qh[7] = 1 << 2;    // 16 more for sub-block 2
+    b.qs[64 + 31] = 0xF0;
+    b.qh[31] = 1 << 5;
+    float f[256];
+    dequantize_row(TensorType::Q5_K, &b, 256, f);
+    CHECK(sizeof(b) == 176);
+    CHECK(f[2 * 32 + 7] == 0.5f * 3 * 25 - 2.0f);
+    CHECK(f[2 * 32 + 8] == -2.0f);
+    CHECK(f[3 * 32 + 7] == 0.0f); // its scale is 0
+    CHECK(f[5 * 32 + 31] == 0.5f * 31 - 4.0f);
+}
+
 } // namespace
 
 int main() {
+    test_q5_k_values();
     const BackendOps* ops = avx2_backend();
     if (ops == nullptr || !ops->supported()) {
         std::puts("test_packed: SKIP (no AVX2)");
         return 0;
     }
-    for (TensorType type : {TensorType::Q4_K, TensorType::Q6_K}) {
+    for (TensorType type : {TensorType::Q4_K, TensorType::Q5_K, TensorType::Q6_K}) {
         test_random(*ops, type, 256, 1, 1);
         test_random(*ops, type, 512, 67, 9);
         test_random(*ops, type, 2304, 40, 5);  // wider than one piece of columns

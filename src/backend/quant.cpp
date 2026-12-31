@@ -16,6 +16,7 @@ constexpr TypeInfo kTypes[] = {
     {TensorType::Q5_0, 32, sizeof(Q5_0Block)},
     {TensorType::Q8_0, 32, sizeof(Q8Block)},
     {TensorType::Q4_K, 256, sizeof(Q4KBlock)},
+    {TensorType::Q5_K, 256, sizeof(Q5KBlock)},
     {TensorType::Q6_K, 256, sizeof(Q6KBlock)},
 };
 
@@ -67,7 +68,9 @@ void dequantize(const Q5_0Block& b, float* out) {
     }
 }
 
-void dequantize(const Q4KBlock& b, float* out) {
+// Q4_K and Q5_K; `high` gives the bits above the lower four.
+template <typename Block, typename High>
+void dequantize_with_mins(const Block& b, float* out, High high) {
     const float d = f16_to_f32(b.d);
     const float dmin = f16_to_f32(b.dmin);
     for (int is = 0; is < 8; ++is) {
@@ -79,9 +82,17 @@ void dequantize(const Q4KBlock& b, float* out) {
         const uint8_t* q = b.qs + (is / 2) * 32;
         const int shift = (is % 2) * 4; // even sub-blocks sit in the low nibbles
         for (int l = 0; l < 32; ++l) {
-            out[is * 32 + l] = ds * static_cast<float>((q[l] >> shift) & 0x0F) - ms;
+            out[is * 32 + l] = ds * static_cast<float>(((q[l] >> shift) & 0x0F) | high(is, l)) - ms;
         }
     }
+}
+
+void dequantize(const Q4KBlock& b, float* out) {
+    dequantize_with_mins(b, out, [](int, int) { return 0; });
+}
+
+void dequantize(const Q5KBlock& b, float* out) {
+    dequantize_with_mins(b, out, [&](int is, int l) { return ((b.qh[l] >> is) & 1) << 4; });
 }
 
 void dequantize(const Q6KBlock& b, float* out) {
@@ -147,6 +158,7 @@ void dequantize_row(TensorType type, const void* src, uint64_t n, float* out) {
     case TensorType::Q5_0: dequantize_blocks<Q5_0Block>(src, n, 32, out); break;
     case TensorType::Q8_0: dequantize_blocks<Q8Block>(src, n, 32, out); break;
     case TensorType::Q4_K: dequantize_blocks<Q4KBlock>(src, n, 256, out); break;
+    case TensorType::Q5_K: dequantize_blocks<Q5KBlock>(src, n, 256, out); break;
     case TensorType::Q6_K: dequantize_blocks<Q6KBlock>(src, n, 256, out); break;
     }
 }

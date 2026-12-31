@@ -127,6 +127,43 @@ struct Q4K : MinFormat<4> {
     static uint32_t read(const Block& b, int j, int s) { return get4(b.qs + j / 2 * 32 + 4 * s, j % 2 * 4, 0x0F); }
 };
 
+// Five vectors hold steps 0 to 4 in their low 5 bits; their high bits hold steps 5, 6 and 7:
+//   vector  0        1             2        3             4
+//   bits    5: 4..2  5: 1..0, 7:1  6: 4..2  6: 1..0, 7:0  7: 4..2
+struct Q5K : MinFormat<5> {
+    using Block = Q5KBlock;
+    static constexpr int kFlush = 4; // 4 * 2 * 31 * 128 = 31744
+
+    static __m256i weights(const uint8_t* q, int s) {
+        if (s < 5) {
+            return mask8(load(q + s * 32), 0x1F);
+        }
+        if (s < 7) {
+            q += (s - 5) * 64;
+            return shr<3>(or8(mask8(load(q), 0xE0), shr<3>(mask8(load(q + 32), 0xC0))));
+        }
+        const __m256i mid = shr<1>(mask8(load(q + 32), 0x20));
+        const __m256i low = shr<2>(mask8(load(q + 96), 0x20));
+        return shr<3>(or8(mask8(load(q + 128), 0xE0), or8(mid, low)));
+    }
+    static void store(uint8_t* q, int s, int r, uint32_t w) {
+        if (s < 5) {
+            put(q + s * 32, r, w, 0x1F, 0);
+        } else if (s < 7) {
+            q += (s - 5) * 64;
+            put(q, r, w, 0x1C, 3);
+            put(q + 32, r, w, 0x03, 6);
+        } else {
+            put(q + 128, r, w, 0x1C, 3);
+            put(q + 32, r, w, 0x02, 4);
+            put(q + 96, r, w, 0x01, 5);
+        }
+    }
+    static uint32_t read(const Block& b, int j, int s) {
+        return get4(b.qs + j / 2 * 32 + 4 * s, j % 2 * 4, 0x0F) | get4(b.qh + 4 * s, j, 0x01) << 4;
+    }
+};
+
 // Q6_K has 16 signed scales and no minimums. Weights w are stored as v = 31 - w, which is 0 .. 63, and d as -d.
 // Three vectors hold steps 0 to 2 in their low 6 bits and step 3 in the high ones; the next three steps 4 to 7.
 //
@@ -361,6 +398,7 @@ constexpr PackedKernel kKernel = {bytes<F>, pack<F>, matmul<F>};
 const PackedKernel* packed_kernel_k(TensorType type) {
     switch (type) {
     case TensorType::Q4_K: return &kKernel<Q4K>;
+    case TensorType::Q5_K: return &kKernel<Q5K>;
     case TensorType::Q6_K: return &kKernel<Q6K>;
     default: return nullptr;
     }
