@@ -27,6 +27,7 @@ enum class WindowKind : uint8_t {
 class KvState final : public LayerState {
 public:
     // window 0: every earlier token stays visible. batch: most tokens evaluated at once. value_dim 0: as head_dim.
+    static constexpr uint32_t kNoValues = UINT32_MAX; // as value_dim: only keys are stored, and mix() sums them
     KvState(uint32_t max_ctx, uint32_t n_heads, uint32_t head_dim, KvType type, uint32_t window = 0, uint32_t batch = 1,
             WindowKind kind = WindowKind::Sliding, uint32_t value_dim = 0);
 
@@ -38,7 +39,7 @@ public:
         return kind_ == WindowKind::Chunks ? pos / window_ * window_ : pos + 1 - window_;
     }
 
-    // k is [n_heads][head_dim], v is [n_heads][value_dim].
+    // k is [n_heads][head_dim], v is [n_heads][value_dim] and not used without values.
     void store(uint32_t pos, const float* k, const float* v);
     void load(uint32_t pos, float* k, float* v) const;
 
@@ -65,8 +66,8 @@ private:
     };
     // Keys or values: one row per head and token.
     struct Table {
-        uint32_t dim;
-        size_t row_bytes;
+        uint32_t dim = 0;
+        size_t row_bytes = 0;
         std::unique_ptr<uint8_t, Free> data;
 
         uint8_t* row(size_t i) const { return data.get() + i * row_bytes; }

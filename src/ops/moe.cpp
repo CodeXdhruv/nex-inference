@@ -357,7 +357,8 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
         m->favour = f.floats("exp_probs_b", count, Loader::Optional);
     }
 
-    const uint32_t gating = f.u32("expert_gating_func", arch.gating == Gating::Softmax ? 1 : arch.gating == Gating::Sigmoid ? 2 : 0);
+    const bool sigmoid = arch.gating == Gating::Sigmoid || arch.sigmoid_vocab == hp.n_vocab;
+    const uint32_t gating = f.u32("expert_gating_func", sigmoid ? 2 : arch.gating == Gating::Softmax ? 1 : 0);
     if (gating != 1 && gating != 2) {
         f.fail(gating == 0 ? "missing metadata key: expert_gating_func" : "unsupported expert_gating_func");
     }

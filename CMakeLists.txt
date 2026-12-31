@@ -50,6 +50,7 @@ add_library(eng STATIC
     src/backend/avx2/packed_plain.cpp
     src/ops/attention.cpp
     src/ops/gated_delta.cpp
+    src/ops/latent_attention.cpp
     src/ops/layer_inputs.cpp
     src/ops/mlp.cpp
     src/ops/moe.cpp
@@ -134,3 +135,8 @@ add_executable(test_moe tests/test_moe.cpp)
 target_link_libraries(test_moe PRIVATE eng)
 target_include_directories(test_moe PRIVATE src)
 add_test(NAME test_moe COMMAND test_moe)
+
+add_executable(test_latent_attention tests/test_latent_attention.cpp)
+target_link_libraries(test_latent_attention PRIVATE eng)
+target_include_directories(test_latent_attention PRIVATE src)
+add_test(NAME test_latent_attention COMMAND test_latent_attention)

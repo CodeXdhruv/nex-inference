@@ -55,6 +55,9 @@ constexpr Arch kArchs[] = {
         .no_positions(NoRope::FullLayersButLeading).with(&Arch::logits, kKey).experts(G::Sigmoid, S::Averaged, false),
     Arch{"command-r", W::Parallel, R::Pairs, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::logits, kKey),
     Arch{"deepseek", W::Pre, R::Pairs, A::Silu}.experts(G::Softmax, S::Added, false),
+    Arch{"deepseek2", W::Pre, R::Pairs, A::Silu} // V2, V3 and GLM 4.7 Flash
+        .mixer(OtherMixer::Latent).with(&Arch::yarn_scores).with(&Arch::yarn_only_scores)
+        .experts(G::Softmax, S::Added, false).with(&Arch::sigmoid_vocab, 154880),
     Arch{"dots1", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).with(&Arch::untied).experts(G::FromFile, S::Added, false),
     Arch{"ernie4_5", W::Pre, R::Pairs, A::Silu}.with(&Arch::ignores_out_bias),
@@ -109,8 +112,13 @@ constexpr Arch kArchs[] = {
     Arch{"minicpm", W::Pre, R::Pairs, A::Silu}
         .with(&Arch::embed, {M::Key, 12.0f, M::Nothing}).with(&Arch::residual, {M::Key, 1.4f, M::SqrtLayers})
         .with(&Arch::logits, {M::Key, 256.0f, M::Embd}).with(&Arch::logits_divide),
+    Arch{"minicpm3", W::Pre, R::Halves, A::Silu}
+        .mixer(OtherMixer::Latent).with(&Arch::embed, {M::Key, 12.0f, M::Nothing})
+        .with(&Arch::residual, {M::Key, 1.4f, M::SqrtLayers}).with(&Arch::logits, {M::Key, 256.0f, M::Embd}),
     Arch{"minimax-m2", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Full).with(&Arch::untied).experts(G::FromFile, S::None, true),
+    Arch{"mistral4", W::Pre, R::Pairs, A::Silu}
+        .mixer(OtherMixer::Latent).with(&Arch::yarn_scores).experts(G::Softmax, S::Added, false),
     Arch{"nemotron", W::Pre, R::Halves, A::Relu2}.with(&Arch::plain_mlp).with(&Arch::untied),
     Arch{"olmoe", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Full).with(&Arch::untied).experts(G::Softmax, S::None, false),
     Arch{"orion", W::Pre, R::Halves, A::Silu}.with(&Arch::untied),

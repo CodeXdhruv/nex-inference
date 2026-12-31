@@ -72,6 +72,7 @@ enum class SharedExpert : uint8_t {
 enum class OtherMixer : uint8_t {
     None,
     ShortConv,  // layers whose attention.head_count_kv is 0
+    Latent,     // all of them: latent attention
     GatedDelta, // layers listed in attention.recurrent_layers, or all but every full_attention_interval-th
 };
 
@@ -128,6 +129,7 @@ struct Arch {
     // Mixture-of-experts layers; whether a layer is one is up to the file.
     Gating gating = Gating::Softmax;
     SharedExpert shared_expert = SharedExpert::None;
+    uint32_t sigmoid_vocab = 0;       // files with a vocabulary of this size mean Sigmoid if they do not say
     bool norm_expert_weights = false; // to a sum of 1, unless expert_weights_norm says otherwise
     bool weigh_input = false;         // the weight of an expert multiplies its input, not its output
     bool early_router = false;        // the router reads the input of the layer, before the mixer and any norm
@@ -145,12 +147,15 @@ struct Arch {
     bool fused_glu = false;        // gate and up are one tensor, gate rows first
     bool untied = false;           // output.weight is required
     bool yarn_keys = false;        // reads YaRN betas from the file
+    bool yarn_scores = false;      // YaRN also scales attention scores; yarn_log_multiplier is a tenth of what it says
+    bool yarn_only_scores = false; // then, with yarn_log_multiplier, nothing else
     bool log_temperature = false;  // attention.temperature_scale
     bool ignores_out_bias = false; // attn_output.bias exists but is not applied
 
     // Table notation.
     constexpr Arch qk(QkNorm q) const { Arch a = *this; a.qk_norm = q; return a; }
     constexpr Arch no_positions(NoRope n) const { Arch a = *this; a.no_rope = n; return a; }
+    constexpr Arch mixer(OtherMixer m) const { Arch a = *this; a.other_mixer = m; return a; }
     constexpr Arch window(uint8_t period, uint32_t size, WindowRope r, uint8_t only_layers = 0) const {
         Arch a = *this;
         a.window_period = period;

@@ -37,6 +37,7 @@ struct Hparams {
     RopeSpec rope[2];
 
     float score_scale = 0.0f; // 0: 1 / sqrt(head_dim)
+    float score_factor = 1.0f; // of YaRN, for latent attention
     float score_cap = 0.0f;
     float temperature = 0.0f;
 

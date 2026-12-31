@@ -9,8 +9,6 @@
 
 namespace eng {
 
-namespace {
-
 void softmax(float* x, int n) {
     const float max = *std::max_element(x, x + n);
     float sum = 0.0f;
@@ -23,8 +21,6 @@ void softmax(float* x, int n) {
         x[i] *= inv;
     }
 }
-
-} // namespace
 
 std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
     auto a = std::make_unique<Attention>();

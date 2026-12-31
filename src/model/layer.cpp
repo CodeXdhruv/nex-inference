@@ -20,6 +20,8 @@ std::unique_ptr<Mixer> load_mixer(Loader& f, const Arch& arch, const Hparams& hp
             return load_gated_delta(f, arch, hp, i);
         }
         break;
+    case OtherMixer::Latent:
+        return load_latent_attention(f, hp, i);
     }
     return load_attention(f, arch, hp, i);
 }

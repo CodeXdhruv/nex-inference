@@ -74,11 +74,20 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
             full.beta_fast = f.f32("rope.scaling.yarn_beta_fast", full.beta_fast);
             full.beta_slow = f.f32("rope.scaling.yarn_beta_slow", full.beta_slow);
             log_multiplier = f.f32("rope.scaling.yarn_log_multiplier", 0.0f);
+        } else if (arch.yarn_scores) {
+            log_multiplier = 10.0f * f.f32("rope.scaling.yarn_log_multiplier", 0.0f);
         }
         const auto magnitude = [&](float m) { return factor <= 1.0f ? 1.0f : 1.0f + 0.1f * m * std::log(factor); };
         full.magnitude = magnitude(1.0f) / (log_multiplier != 0.0f ? magnitude(log_multiplier) : 1.0f);
+        if (arch.yarn_only_scores && log_multiplier != 0.0f) {
+            full.magnitude = 1.0f;
+        }
+        hp.score_factor = arch.yarn_scores ? full.magnitude * magnitude(log_multiplier) : 1.0f;
     }
-    full.magnitude *= f.f32("rope.scaling.attn_factor", 1.0f);
+    const float attn_factor = f.f32("rope.scaling.attn_factor", 1.0f);
+    full.magnitude *= attn_factor;
+    hp.score_factor *= arch.yarn_scores ? attn_factor : 1.0f;
+    hp.score_factor *= hp.score_factor;
 
     if (full.n_rot == 0 || full.n_rot % 2 != 0 || full.n_rot > hp.head_dim[0] || !(full.base > 0.0f) ||
         !(factor > 0.0f) || full.original_ctx == 0 || !(full.beta_fast > 0.0f) || !(full.beta_slow > 0.0f)) {

@@ -14,7 +14,9 @@ KvState::KvState(uint32_t max_ctx, uint32_t n_heads, uint32_t head_dim, KvType t
     const uint64_t rows_wanted = 2 * (static_cast<uint64_t>(window_) + batch);
     capacity_ = window_ == 0 ? max_ctx : static_cast<uint32_t>(std::min<uint64_t>(max_ctx, rows_wanted));
     k_ = make_table(head_dim);
-    v_ = make_table(value_dim != 0 ? value_dim : head_dim);
+    if (value_dim != kNoValues) {
+        v_ = make_table(value_dim != 0 ? value_dim : head_dim);
+    }
 }
 
 KvState::Table KvState::make_table(uint32_t dim) const {
@@ -81,14 +83,18 @@ void KvState::read_row(const Table& t, const uint8_t* in, float* x) const {
 void KvState::store(uint32_t pos, const float* k, const float* v) {
     for (uint32_t h = 0; h < n_heads_; ++h) {
         write_row(k_, k + static_cast<size_t>(h) * k_.dim, k_.row(at(h, pos)));
-        write_row(v_, v + static_cast<size_t>(h) * v_.dim, v_.row(at(h, pos)));
+        if (v_.data) {
+            write_row(v_, v + static_cast<size_t>(h) * v_.dim, v_.row(at(h, pos)));
+        }
     }
 }
 
 void KvState::load(uint32_t pos, float* k, float* v) const {
     for (uint32_t h = 0; h < n_heads_; ++h) {
         read_row(k_, k_row(h, pos), k + static_cast<size_t>(h) * k_.dim);
-        read_row(v_, v_row(h, pos), v + static_cast<size_t>(h) * v_.dim);
+        if (v_.data) {
+            read_row(v_, v_row(h, pos), v + static_cast<size_t>(h) * v_.dim);
+        }
     }
 }
 
@@ -121,15 +127,16 @@ void KvState::score(const BackendOps& ops, uint32_t head, uint32_t first, int n,
 }
 
 void KvState::mix(const BackendOps& ops, uint32_t head, uint32_t first, int n, const float* weights, float* out) const {
-    const uint8_t* rows = v_row(head, first);
-    const int dim = static_cast<int>(v_.dim);
+    const Table& t = v_.data ? v_ : k_;
+    const uint8_t* rows = t.row(at(head, first));
+    const int dim = static_cast<int>(t.dim);
     if (type_ == KvType::F16) {
         const auto fn = ops.sum_f16 != nullptr ? ops.sum_f16 : scalar_backend()->sum_f16;
         fn(weights, reinterpret_cast<const uint16_t*>(rows), n, dim, out);
         return;
     }
     std::fill_n(out, dim, 0.0f);
-    for (int i = 0; i < n; ++i, rows += v_.row_bytes) {
+    for (int i = 0; i < n; ++i, rows += t.row_bytes) {
         float w = weights[i];
         if (type_ == KvType::F32) {
             const auto* v = reinterpret_cast<const float*>(rows);
@@ -154,7 +161,7 @@ void KvState::prepare(uint32_t pos, uint32_t n) {
     }
     const uint32_t from = std::max(base_, first_visible(pos - std::min(pos, batch_)));
     for (const Table* t : {&k_, &v_}) {
-        for (uint32_t h = 0; h < n_heads_; ++h) {
+        for (uint32_t h = 0; t->data && h < n_heads_; ++h) {
             std::memmove(t->row(static_cast<size_t>(h) * capacity_), t->row(at(h, from)), (pos - from) * t->row_bytes);
         }
     }
@@ -175,7 +182,7 @@ void KvState::save(uint32_t pos, uint8_t* out) const {
     out += sizeof(base_);
     for (const Table* t : {&k_, &v_}) {
         const size_t bytes = (pos - base_) * t->row_bytes;
-        for (uint32_t h = 0; h < n_heads_; ++h, out += bytes) {
+        for (uint32_t h = 0; t->data && h < n_heads_; ++h, out += bytes) {
             std::memcpy(out, t->row(at(h, base_)), bytes);
         }
     }
@@ -196,7 +203,7 @@ bool KvState::restore(const uint8_t* in, size_t size, uint32_t pos, uint32_t n) 
         return false;
     }
     for (const Table* t : {&k_, &v_}) {
-        for (uint32_t h = 0; h < n_heads_; ++h, in += (pos - base) * t->row_bytes) {
+        for (uint32_t h = 0; t->data && h < n_heads_; ++h, in += (pos - base) * t->row_bytes) {
             std::memcpy(t->row(at(h, base)), in, (n - base) * t->row_bytes);
         }
     }

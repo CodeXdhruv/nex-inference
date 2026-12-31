@@ -44,4 +44,6 @@ private:
     void attend(Pass& p, const KvState& kv, int head, uint32_t pos, const float* q, float* o, float* scores) const;
 };
 
+void softmax(float* x, int n);
+
 } // namespace eng
