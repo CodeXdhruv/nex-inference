@@ -576,7 +576,8 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
 
 int avx2_supported() {
 #if defined(__GNUC__) || defined(__clang__)
-    return __builtin_cpu_supports("avx2") ? 1 : 0;
+    // Everything this file is compiled with.
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c") ? 1 : 0;
 #elif defined(_MSC_VER)
     return 1;
 #else
