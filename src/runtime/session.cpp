@@ -67,14 +67,16 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
         return false;
     }
     params.n_ctx = exec.params().n_ctx;
-    exec.set_logit_cap(p.temperature > 0.0f);
-
     SamplerParams sp{};
     sp.temperature = p.temperature;
     sp.top_k = p.top_k;
     sp.top_p = p.top_p;
+    sp.min_p = p.min_p;
+    sp.repeat_penalty = p.repeat_penalty;
+    sp.repeat_last_n = p.repeat_last_n;
     sp.seed = p.seed;
     sampler = Sampler(sp);
+    exec.set_logit_cap(!sampler.greedy() || p.repeat_penalty != 1.0f);
 
     drafter.reset(p.draft_max);
     prefix_cache.clear();
@@ -144,6 +146,7 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
     }
 
     history = prompt_tokens;
+    sampler.restart();
     const bool use_draft = (!use_json && params.draft_max > 0 && params.temperature <= 0.0f);
     drafter.reset(use_draft ? params.draft_max : 0);
 
@@ -156,7 +159,7 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
     std::vector<uint32_t> json_indices;
 
     auto pick_next_token = [&](uint32_t candidate) -> uint32_t {
-        if (!use_json) {
+        if (!use_json || candidate == Sampler::kNone) {
             return candidate;
         }
         if (candidate != eos_id && json_grammar.can_append(model->tokenizer.decode_token(candidate))) {
@@ -210,7 +213,11 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
             return ENG_CANCELLED;
         }
 
-        const uint32_t next = pick_next_token(sampler.sample(logits, exec.n_vocab()));
+        const uint32_t next = pick_next_token(sampler.sample(logits, exec.n_vocab(), history));
+        if (next == Sampler::kNone) {
+            err = "the model computed no usable logits";
+            return ENG_BAD_MODEL;
+        }
         if (model->tokenizer.is_end(next)) {
             break;
         }
@@ -243,7 +250,7 @@ eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, st
             if (!draft_buf.empty()) {
                 size_t accepted = 0;
                 for (size_t d = 0; d < draft_buf.size() && step < params.max_tokens; ++d) {
-                    const uint32_t model_tok = sampler.sample(logits, exec.n_vocab());
+                    const uint32_t model_tok = sampler.sample(logits, exec.n_vocab(), history);
                     if (model_tok != draft_buf[d] || model_tok == eos_id) {
                         break;
                     }

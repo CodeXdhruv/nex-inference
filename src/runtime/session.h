@@ -22,7 +22,7 @@ struct Session {
     Executor exec;
     PrefixCache prefix_cache;
     NgramDrafter drafter{0, 3};
-    Sampler sampler{SamplerParams{}};
+    Sampler sampler;
     JsonGrammar json_grammar;
     bool use_json = false;
     std::atomic<bool> cancelled{false};

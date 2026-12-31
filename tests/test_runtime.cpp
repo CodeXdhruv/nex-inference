@@ -4,6 +4,7 @@
 #include "runtime/json_grammar.h"
 #include "runtime/kv_state.h"
 #include "runtime/prefix_cache.h"
+#include "runtime/sampler.h"
 #include "runtime/thread_pool.h"
 
 #include <algorithm>
@@ -15,7 +16,9 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -266,6 +269,105 @@ static void test_ngram_drafter() {
     CHECK(drafter.enabled());
 }
 
+static void test_sampler() {
+    using eng::Sampler;
+    using eng::SamplerParams;
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::vector<float> logits = {1.0f, 3.0f, -2.0f, 2.5f, 3.0f, -inf, 0.0f};
+    const auto n = static_cast<uint32_t>(logits.size());
+    CHECK(Sampler().sample(logits.data(), n) == 1); // the first of equal ones
+
+    // The penalty applies at temperature 0, once per token, only within its window, and turns negative logits down.
+    SamplerParams p;
+    p.repeat_penalty = 1.5f;
+    p.repeat_last_n = 3;
+    CHECK(Sampler(p).sample(logits.data(), n, {1}) == 4);
+    CHECK(Sampler(p).sample(logits.data(), n, {1, 4, 4}) == 3);
+    CHECK(Sampler(p).sample(logits.data(), n, {1, 6, 6, 6}) == 1);
+    const std::vector<float> negative = {-1.0f, -1.2f};
+    CHECK(Sampler(p).sample(negative.data(), 2, {0}) == 1);
+
+    struct Odd final : eng::TokenFilter {
+        bool allows(uint32_t id) const override { return id % 2 == 1; }
+    } odd;
+    struct Nothing final : eng::TokenFilter {
+        bool allows(uint32_t) const override { return false; }
+    } nothing;
+    const std::vector<float> nan(5, std::nanf(""));
+
+    // Frequencies must match what llama.cpp's chain defines: top-k, then top-p and min-p on the plain
+    // probabilities, then the temperature.
+    std::mt19937 rng(7);
+    std::normal_distribution<float> normal(0.0f, 2.0f);
+    std::vector<float> many(300);
+    for (float& x : many) x = normal(rng);
+    struct Case { int32_t top_k; float top_p, min_p, temperature; bool filter; };
+    for (const Case& c : {Case{0, 1.0f, 0.0f, 1.0f, false}, Case{5, 1.0f, 0.0f, 0.7f, false}, Case{0, 0.6f, 0.0f, 1.5f, false},
+                          Case{0, 1.0f, 0.2f, 2.0f, false}, Case{40, 0.8f, 0.1f, 0.8f, false}, Case{40, 0.8f, 0.1f, 0.8f, true},
+                          Case{300, 0.95f, 0.0f, 1.0f, true}, Case{0, 0.0f, 0.0f, 1.0f, false}}) {
+        std::vector<uint32_t> ids;
+        for (uint32_t i = 0; i < 300; ++i) {
+            if (!c.filter || odd.allows(i)) ids.push_back(i);
+        }
+        std::sort(ids.begin(), ids.end(), [&](uint32_t a, uint32_t b) { return many[a] > many[b]; });
+        if (c.top_k > 0) ids.resize(std::min(ids.size(), static_cast<size_t>(c.top_k)));
+        const auto weight = [&](uint32_t id, float t) { return std::exp((many[id] - many[ids[0]]) / t); };
+        double sum = 0.0;
+        for (uint32_t id : ids) sum += weight(id, 1.0f);
+        double seen = 0.0;
+        size_t keep = 0;
+        while (keep < ids.size() && (keep == 0 || seen < c.top_p * sum) && weight(ids[keep], 1.0f) >= c.min_p) {
+            seen += weight(ids[keep++], 1.0f);
+        }
+        ids.resize(keep);
+        sum = 0.0;
+        for (uint32_t id : ids) sum += weight(id, c.temperature);
+
+        SamplerParams q;
+        q.top_k = c.top_k;
+        q.top_p = c.top_p;
+        q.min_p = c.min_p;
+        q.temperature = c.temperature;
+        q.seed = 5;
+        Sampler s(q);
+        constexpr int kDraws = 20000;
+        std::vector<int> hits(300);
+        std::vector<uint32_t> first;
+        for (int i = 0; i < kDraws; ++i) {
+            const uint32_t id = s.sample(many.data(), 300, {}, c.filter ? &odd : nullptr);
+            ++hits[id];
+            if (first.size() < 50) first.push_back(id);
+        }
+        int total = 0;
+        for (uint32_t id : ids) {
+            const double want = weight(id, c.temperature) / sum;
+            CHECK(std::fabs(hits[id] / static_cast<double>(kDraws) - want) < 0.015);
+            total += hits[id];
+        }
+        CHECK(total == kDraws); // nothing else
+
+        // The same seed gives the same tokens, another one does not.
+        s.restart();
+        Sampler again(q);
+        q.seed = 6;
+        Sampler other(q);
+        bool differs = false;
+        for (uint32_t id : first) {
+            CHECK(s.sample(many.data(), 300, {}, c.filter ? &odd : nullptr) == id);
+            CHECK(again.sample(many.data(), 300, {}, c.filter ? &odd : nullptr) == id);
+            differs |= other.sample(many.data(), 300, {}, c.filter ? &odd : nullptr) != id;
+        }
+        CHECK(differs == (ids.size() > 1));
+    }
+    for (float t : {0.0f, 1.0f}) {
+        p.temperature = t;
+        Sampler s(p);
+        CHECK(odd.allows(s.sample(logits.data(), n, {}, &odd)));
+        CHECK(s.sample(logits.data(), n, {}, &nothing) == Sampler::kNone);
+        CHECK(s.sample(nan.data(), 5) == Sampler::kNone);
+    }
+}
+
 static void test_thread_pool() {
     const int total = 17;
     const int expected_sum = total * (total + 1) / 2;
@@ -379,6 +481,7 @@ int main() {
     test_kv_q8();
     test_json_grammar();
     test_ngram_drafter();
+    test_sampler();
     test_thread_pool();
     test_parallel_steps();
     test_c_api();
