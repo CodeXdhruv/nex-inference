@@ -35,6 +35,28 @@ void scalar_matmul(const Tensor* w, const void* x, float* out, int row0, int row
     }
 }
 
+// For the types without a kernel of their own in a backend that rounds activations to int8.
+void scalar_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int row1) {
+    float buf[256];
+    for (int r = row0; r < row1; ++r) {
+        const uint8_t* row = w->row(static_cast<uint64_t>(r));
+        float sum = 0.0f;
+        for (uint64_t c = 0; c < w->cols; c += 32) {
+            if (c % 256 == 0) {
+                const uint64_t n = std::min<uint64_t>(256, w->cols - c);
+                dequantize_row(w->type, row + tensor_row_bytes(w->type, c), n, buf);
+            }
+            const Q8Act& block = x[c / 32];
+            float dot = 0.0f;
+            for (uint64_t i = 0; i < 32; ++i) {
+                dot += buf[c % 256 + i] * static_cast<float>(block.qs[i]);
+            }
+            sum += dot * block.scale;
+        }
+        out[r] = sum;
+    }
+}
+
 void scalar_dot_f16(const float* q, const uint16_t* rows, int n, int dim, float scale, float* out) {
     for (int i = 0; i < n; ++i, rows += dim) {
         float sum = 0.0f;
@@ -148,8 +170,8 @@ const BackendOps* scalar_backend() {
         scalar_rms_norm,
         scalar_rope,
         scalar_silu_mul,
-        nullptr,
-        nullptr,
+        nullptr, // no rounding: matmul takes the floats
+        scalar_matmul_q8,
         scalar_dot_f16,
         scalar_sum_f16,
     };
