@@ -129,3 +129,8 @@ add_executable(test_model tests/test_model.cpp)
 target_link_libraries(test_model PRIVATE eng)
 target_include_directories(test_model PRIVATE src)
 add_test(NAME test_model COMMAND test_model)
+
+add_executable(test_moe tests/test_moe.cpp)
+target_link_libraries(test_moe PRIVATE eng)
+target_include_directories(test_moe PRIVATE src)
+add_test(NAME test_moe COMMAND test_moe)
