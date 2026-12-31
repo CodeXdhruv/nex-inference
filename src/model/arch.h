@@ -29,6 +29,7 @@ enum class Activation : uint8_t {
     Relu2,
     ClampedSwiglu, // g sigmoid(1.702 g) (u + 1) with g <= 7 and |u| <= 7
     LimitedSilu,   // silu(g) u with silu(g) <= limit and |u| <= limit; Silu becomes it in files that name a limit
+    LimitedGate,   // the same, but with g <= limit
     Xielu,         // a square for x > 0, an exponential below; each layer has its own shape
 };
 
@@ -130,6 +131,7 @@ struct Arch {
     Gating gating = Gating::Softmax;
     SharedExpert shared_expert = SharedExpert::None;
     uint32_t sigmoid_vocab = 0;       // files with a vocabulary of this size mean Sigmoid if they do not say
+    bool favour_logits = false;       // exp_probs_b is added to the logits of the router, not to the probabilities
     bool norm_expert_weights = false; // to a sum of 1, unless expert_weights_norm says otherwise
     bool weigh_input = false;         // the weight of an expert multiplies its input, not its output
     bool early_router = false;        // the router reads the input of the layer, before the mixer and any norm

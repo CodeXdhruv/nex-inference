@@ -97,6 +97,9 @@ constexpr Arch kArchs[] = {
     Arch{"hy_v3", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Head).experts(G::Sigmoid, S::Added, false),
     Arch{"internlm2", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
     Arch{"jais2", W::Pre, R::Halves, A::Relu2}.with(&Arch::plain_mlp),
+    Arch{"kolibri1", W::Sandwich, R::Halves, A::Silu}
+        .qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers)
+        .with(&Arch::untied).experts(G::FromFile, S::Added, false).with(&Arch::favour_logits),
     Arch{"laguna", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(4, 0, WindowRope::Plain).with(&Arch::window_full_first).with(&Arch::yarn_keys)
         .with(&Arch::gated).with(&Arch::softplus_gate).experts(G::Sigmoid, S::Added, false),
@@ -105,6 +108,9 @@ constexpr Arch kArchs[] = {
         .with(&Arch::window_chunks).no_positions(NoRope::FullLayers).with(&Arch::full_temperature)
         .experts(G::Sigmoid, S::Added, false).with(&Arch::weigh_input),
     Arch{"maincoder", W::Pre, R::Pairs, A::Silu}.qk(QkNorm::HeadPost),
+    Arch{"maple", W::Pre, R::Halves, A::LimitedGate}
+        .qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers)
+        .with(&Arch::untied).experts(G::Softmax, S::None, true),
     Arch{"mellum", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(4, 0, WindowRope::Plain).experts(G::Softmax, S::None, true),
     Arch{"mimo2", W::Pre, R::Halves, A::Silu}

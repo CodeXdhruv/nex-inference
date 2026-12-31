@@ -53,11 +53,10 @@ void Mlp::load_shape(Loader& f, uint32_t i, const char* limit_key) {
         shape[1] = beta + softplus(f.layer_f32("xielu.alpha_n", i));
         shape[2] = beta;
         shape[3] = f.layer_f32("xielu.eps", i);
-    } else if (activation == Activation::Silu && gate) {
+    } else if (gate && (activation == Activation::Silu || activation == Activation::LimitedGate)) {
         shape[0] = f.layer_f32(limit_key, i, 0.0f);
-        if (shape[0] > 1e-6f) {
-            activation = Activation::LimitedSilu;
-        }
+        const bool limited = shape[0] > 1e-6f;
+        activation = !limited ? Activation::Silu : activation == Activation::Silu ? Activation::LimitedSilu : activation;
     }
 }
 
@@ -89,6 +88,12 @@ void activate(const BackendOps& ops, Activation a, const float* gate, const floa
     case Activation::LimitedSilu: // always has a gate
         for (int i = 0; i < n; ++i) {
             out[i] = std::min(gate[i] / (1.0f + std::exp(-gate[i])), shape[0]) * std::clamp(up[i], -shape[0], shape[0]);
+        }
+        break;
+    case Activation::LimitedGate:
+        for (int i = 0; i < n; ++i) {
+            const float g = std::min(gate[i], shape[0]);
+            out[i] = g / (1.0f + std::exp(-g)) * std::clamp(up[i], -shape[0], shape[0]);
         }
         break;
     case Activation::Xielu:

@@ -35,7 +35,8 @@ struct Moe final : Ffn {
     };
 
     Weight router;                 // [n_embd -> experts]
-    const float* favour = nullptr; // [experts], added to the probabilities for the choice only
+    const float* favour = nullptr; // [experts], added to the probabilities (or logits) for the choice only
+    bool favour_logits = false;
     std::vector<Mlp> experts;
     const float* output_scale = nullptr; // [experts]
     Mlp shared; // if shared.up
@@ -78,7 +79,9 @@ void Moe::choose(const float* logits, float* probs, int* picks, float* weights) 
     }
     const float inv = sigmoid ? 1.0f : 1.0f / sum;
     // Without a bias the logits give the same order, also where probabilities round to the same number.
-    const auto score = [&](int e) { return favour != nullptr ? probs[e] * inv + favour[e] : logits[e]; };
+    const auto score = [&](int e) {
+        return favour == nullptr ? logits[e] : (favour_logits ? logits[e] : probs[e] * inv) + favour[e];
+    };
 
     int found = 0;
     for (int e = 0; e < n; ++e) {
@@ -363,6 +366,7 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
         f.fail(gating == 0 ? "missing metadata key: expert_gating_func" : "unsupported expert_gating_func");
     }
     m->sigmoid = gating == 2;
+    m->favour_logits = arch.favour_logits;
     m->early_router = arch.early_router;
     m->weigh_input = arch.weigh_input;
     m->norm_weights = f.flag("expert_weights_norm", arch.norm_expert_weights);
