@@ -5,8 +5,10 @@
 #include <immintrin.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 
 namespace eng {
@@ -250,16 +252,15 @@ inline void dot(const Q5x8& w, const int32_t (*x)[T], const int32_t* sum, __m256
     }
 }
 
-// As above with an offset of 8; all eight steps fit: 8 * 2 * 15 * 127 = 30480.
+// For weights from 0 to 15 all eight steps fit: 8 * 2 * 15 * 127 = 30480. The sums stay 16 bits wide.
 template <int T>
-inline void dot(const Q4x8& w, const int32_t (*x)[T], const int32_t* sum, __m256i* acc) {
-    __m256i pairs[T];
+inline void dot_nibbles(const uint8_t (*q)[32], const int32_t (*x)[T], __m256i* pairs) {
     for (int t = 0; t < T; ++t) {
         pairs[t] = _mm256_setzero_si256();
     }
 #pragma GCC unroll 4
     for (int s = 0; s < 4; ++s) {
-        const __m256i bytes = load(w.q[s]);
+        const __m256i bytes = load(q[s]);
         const __m256i mask = _mm256_set1_epi8(0x0F);
         const __m256i low = _mm256_and_si256(bytes, mask);
         const __m256i high = _mm256_and_si256(_mm256_srli_epi16(bytes, 4), mask);
@@ -269,9 +270,15 @@ inline void dot(const Q4x8& w, const int32_t (*x)[T], const int32_t* sum, __m256
             add16(pairs[t], _mm256_maddubs_epi16(high, _mm256_set1_epi32(x[s + 4][t])));
         }
     }
+}
+
+template <int T>
+inline void dot(const Q4x8& w, const int32_t (*x)[T], const int32_t* sum, __m256i* acc) {
+    __m256i pairs[T];
+    dot_nibbles<T>(w.q, x, pairs);
 #pragma GCC unroll 8
     for (int t = 0; t < T; ++t) {
-        acc[t] = _mm256_sub_epi32(widen(pairs[t]), _mm256_set1_epi32(8 * sum[t]));
+        acc[t] = _mm256_sub_epi32(widen(pairs[t]), _mm256_set1_epi32(8 * sum[t])); // stored with an offset of 8
     }
 }
 
@@ -295,6 +302,51 @@ struct Group {
     template <int T>
     void dot(int b, const int32_t (*x)[T], const int32_t* sum, __m256i* acc) const {
         eng::dot<T>(blocks[b], x, sum, acc);
+    }
+};
+
+// Q8_0 with Tensor::split. A weight plus 128 is 16 * high + low, each half from 0 to 15, and the halves are
+// stored apart, the upper ones like Q4_0. For each group: `left_out`, the upper blocks, the lower blocks.
+//
+// limits() reads only the upper halves and uses 7.5 for the lower ones. For a row this leaves out
+// sum over blocks of scale * dot(e, x), where e = low - 7.5 has elements of at most 7.5 in size and a squared
+// length of at most left_out[row] in every block. slack() bounds the dot product: with M = 7.5, every m > 0
+// and every e that is allowed,
+//     dot(e, x) <= m * |e|^2 + sum over i of max of (e_i * x_i - m * e_i^2) over e_i in [-M, M]
+//                = m * |e|^2 + sum over i of (|x_i| < 2 * m * M ? x_i^2 / (4 * m) : M * |x_i| - m * M^2),
+// so the choice of m decides how close the bound is, not whether it holds.
+struct Low {
+    uint8_t q[4][32];
+};
+
+constexpr float kMostLeftOut = 7.5f;
+
+template <>
+struct Group<Low> {
+    const float* left_out; // [kRows]
+    const Q4x8* high;
+    const Low* low;
+    int n_blocks;
+
+    static size_t bytes(size_t n) { return kRows * sizeof(float) + n * (sizeof(Q4x8) + sizeof(Low)); }
+    Group(const uint8_t* p, size_t n)
+        : left_out(reinterpret_cast<const float*>(p)), high(reinterpret_cast<const Q4x8*>(left_out + kRows)),
+          low(reinterpret_cast<const Low*>(high + n)), n_blocks(static_cast<int>(n)) {}
+
+    const uint16_t* scale(int b) const { return high[b].scale; }
+    void ahead(int b) const {
+        prefetch(high + b, sizeof(Q4x8));
+        prefetch(low + b, sizeof(Low));
+    }
+
+    template <int T>
+    void dot(int b, const int32_t (*x)[T], const int32_t* sum, __m256i* acc) const {
+        __m256i upper[T];
+        eng::dot<T>(high[b], x, sum, upper); // with an offset of 8, like the weights
+        dot_nibbles<T>(low[b].q, x, acc);
+        for (int t = 0; t < T; ++t) {
+            acc[t] = _mm256_add_epi32(widen(acc[t]), _mm256_slli_epi32(upper[t], 4));
+        }
     }
 };
 
@@ -389,12 +441,181 @@ void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride
 template <typename Block>
 constexpr PackedKernel kKernel = {groups_bytes<Block>, pack<Block>, matmul<Group<Block>>};
 
+void pack_split(const Tensor* w, void* dst) {
+    static constexpr Q8Block kZero = {};
+    const uint64_t n_blocks = w->cols / 32;
+    auto* p = static_cast<uint8_t*>(dst);
+    for (uint64_t r0 = 0; r0 < w->rows; r0 += kRows, p += Group<Low>::bytes(n_blocks)) {
+        auto* left_out = reinterpret_cast<float*>(p);
+        auto* high = reinterpret_cast<Q4x8*>(left_out + kRows);
+        auto* low = reinterpret_cast<Low*>(high + n_blocks);
+        std::fill_n(left_out, kRows, 0.0f);
+        for (uint64_t b = 0; b < n_blocks; ++b) {
+            Q4Block halves[2][kRows];
+            const Q4Block* rows[2][kRows];
+            for (uint64_t r = 0; r < kRows; ++r) {
+                const Q8Block& q = r0 + r < w->rows ? static_cast<const Q8Block*>(w->data)[(r0 + r) * n_blocks + b] : kZero;
+                int squares = 0; // of 2 * low - 15
+                for (int i = 0; i < 16; ++i) {
+                    const int x0 = q.qs[i] + 128;
+                    const int x1 = q.qs[i + 16] + 128;
+                    halves[0][r].qs[i] = static_cast<uint8_t>(x0 / 16 + x1 / 16 * 16);
+                    halves[1][r].qs[i] = static_cast<uint8_t>(x0 % 16 + x1 % 16 * 16);
+                    squares += (2 * (x0 % 16) - 15) * (2 * (x0 % 16) - 15) + (2 * (x1 % 16) - 15) * (2 * (x1 % 16) - 15);
+                }
+                rows[0][r] = &halves[0][r];
+                rows[1][r] = &halves[1][r];
+                high[b].scale[r] = q.scale;
+                const float scale = f16_to_f32(q.scale);
+                if (scale != 0.0f) {
+                    left_out[r] = std::max(left_out[r], static_cast<float>(squares) / 4.0f);
+                }
+                if (!(scale >= 0.0f && scale <= 65504.0f)) {
+                    left_out[r] = std::numeric_limits<float>::infinity(); // no limit for this row
+                }
+            }
+            interleave_nibbles(rows[0], high[b].q);
+            interleave_nibbles(rows[1], low[b].q);
+        }
+    }
+}
+
+// Adds blocks [first, first + n) of a group to the limits of its rows.
+template <int T>
+void limit_tile(const Group<Low>& w, int first, const Inputs<T>& in, const Slack (*slack)[T], int n, __m256* sums) {
+    const __m256 left_out = _mm256_loadu_ps(w.left_out);
+    __m256 acc[T];
+    for (int t = 0; t < T; ++t) {
+        acc[t] = sums[t];
+    }
+    for (int b = 0; b < n; ++b) {
+        if constexpr (T == 1) {
+            // Skips the lower halves.
+            const int at = first + b + kAhead / static_cast<int>(sizeof(Q4x8));
+            const size_t skip = at < w.n_blocks ? 0 : static_cast<size_t>(w.n_blocks) * sizeof(Low);
+            prefetch(reinterpret_cast<const uint8_t*>(w.high + first + b) + skip, sizeof(Q4x8));
+        }
+        __m256i d[T];
+        dot<T>(w.high[first + b], in.q[b], in.sum[b], d);
+        const __m256 scale = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w.scale(first + b))));
+#pragma GCC unroll 8
+        for (int t = 0; t < T; ++t) {
+            // Twice the product with 16 * (high - 8) + 7.5
+            const __m256i twice = _mm256_add_epi32(_mm256_slli_epi32(d[t], 5), _mm256_set1_epi32(15 * in.sum[b][t]));
+            __m256 v = _mm256_fmadd_ps(left_out, _mm256_set1_ps(slack[b][t].slope), _mm256_set1_ps(slack[b][t].fixed));
+            v = _mm256_fmadd_ps(_mm256_cvtepi32_ps(twice), _mm256_set1_ps(0.5f * in.scale[b][t]), v);
+            acc[t] = _mm256_fmadd_ps(v, scale, acc[t]);
+        }
+    }
+    for (int t = 0; t < T; ++t) {
+        sums[t] = acc[t];
+    }
+}
+
+template <int T>
+void limit_panel(const uint8_t* w, int n_blocks, const Q8Act* x, const Slack* slack, size_t x_stride, int tokens, float* out,
+                 size_t out_stride, int rows) {
+    const size_t group_bytes = Group<Low>::bytes(static_cast<size_t>(n_blocks));
+    Inputs<T> in;
+    Slack s[kChunk / T][T] = {};
+    __m256 sums[kPanel / kRows][T];
+    for (auto& group : sums) {
+        for (__m256& v : group) {
+            v = _mm256_setzero_ps();
+        }
+    }
+    for (int b = 0; b < n_blocks; b += kChunk / T) {
+        const int n = std::min(kChunk / T, n_blocks - b);
+        rearrange<T>(x + b, x_stride, tokens, n, in);
+        for (int i = 0; i < n; ++i) {
+            for (int t = 0; t < tokens; ++t) {
+                s[i][t] = slack[static_cast<size_t>(t) * x_stride + static_cast<size_t>(b + i)];
+            }
+        }
+        for (int r = 0; r < rows; r += kRows) {
+            limit_tile<T>(Group<Low>(w + static_cast<size_t>(r / kRows) * group_bytes, static_cast<size_t>(n_blocks)), b, in, s, n,
+                          sums[r / kRows]);
+        }
+    }
+    for (int r = 0; r < rows; r += kRows) {
+        for (int t = 0; t < tokens; ++t) {
+            const __m256 v = sums[r / kRows][t];
+            float each[kRows];
+            _mm256_storeu_ps(each, v);
+            const bool numbers = _mm256_movemask_ps(_mm256_cmp_ps(v, v, _CMP_UNORD_Q)) == 0;
+            out[static_cast<size_t>(t) * out_stride + static_cast<size_t>(r)] =
+                numbers ? *std::max_element(each, each + kRows) : std::numeric_limits<float>::infinity();
+        }
+    }
+}
+
+constexpr PackedKernel kSplit = {
+    [](const Tensor* w) { return static_cast<size_t>(w->rows + kRows - 1) / kRows * Group<Low>::bytes(w->cols / 32); },
+    pack_split, matmul<Group<Low>>};
+
 } // namespace
 
-const PackedKernel* packed_kernel_plain(TensorType type) {
-    switch (type) {
+void packed_slack(const Q8Act* x, uint64_t cols, Slack* out) {
+    constexpr float M = kMostLeftOut;
+    constexpr float kUsual = 900.0f; // squared length of e that the bound is made for
+    const uint64_t n_blocks = cols / 32;
+    // Both the limits and the products they are compared with are rounded: at most n_blocks + 4 operations on
+    // each term, and no term is larger than 144 * scale * sum of |x|.
+    const float rounding = 2.0f * 144.0f * static_cast<float>(n_blocks + 8) * std::numeric_limits<float>::epsilon();
+    for (uint64_t b = 0; b < n_blocks; ++b) {
+        float sum = 0.0f;
+        float squares = 0.0f;
+        for (int8_t q : x[b].qs) {
+            sum += std::fabs(static_cast<float>(q));
+            squares += static_cast<float>(q * q);
+        }
+        if (squares == 0.0f) {
+            out[b] = {0.0f, 0.0f};
+            continue;
+        }
+        // The worst e is g * x, cut off at M. Find g so that it has the usual length; 1 / (2 * g) is m.
+        float g = std::sqrt(kUsual / squares);
+        for (int i = 0; i < 4; ++i) {
+            float cut = 0.0f;
+            float rest = 0.0f;
+            for (int8_t q : x[b].qs) {
+                const bool over = std::fabs(static_cast<float>(q)) * g > M;
+                cut += over ? 1.0f : 0.0f;
+                rest += over ? 0.0f : static_cast<float>(q * q);
+            }
+            if (rest == 0.0f || kUsual <= M * M * cut) {
+                break;
+            }
+            g = std::sqrt((kUsual - M * M * cut) / rest);
+        }
+        const float m = 0.5f / g;
+        float fixed = 0.0f;
+        for (int8_t q : x[b].qs) {
+            const float v = std::fabs(static_cast<float>(q));
+            fixed += v * g < M ? 0.5f * g * v * v : M * v - m * M * M;
+        }
+        constexpr float kMargin = 1.0001f; // for the rounding in this function and of the sums of these terms
+        out[b] = {x[b].scale * (fixed * kMargin + rounding * sum), x[b].scale * m * kMargin};
+    }
+}
+
+void packed_limits(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride, int n, float* out,
+                   size_t out_stride, int row0, int row1) {
+    const size_t n_blocks = w->cols / 32;
+    for (int r = row0; r < row1; r += kPanel) {
+        const uint8_t* rows = static_cast<const uint8_t*>(packed) + static_cast<size_t>(r / kRows) * Group<Low>::bytes(n_blocks);
+        for_tokens(n, [&](int t, int tokens, auto tile) {
+            const size_t at = static_cast<size_t>(t);
+            limit_panel<tile>(rows, static_cast<int>(n_blocks), x + at * x_stride, slack + at * x_stride, x_stride, tokens,
+                              out + at * out_stride + (r - row0), out_stride, std::min(kPanel, row1 - r));
+        });
+    }
+}
+
+const PackedKernel* packed_kernel_plain(const Tensor* w) {
+    switch (w->type) {
     case TensorType::Q8_0:
-        return &kKernel<Q8x8>;
+        return w->split ? &kSplit : &kKernel<Q8x8>;
     case TensorType::Q5_0:
         return &kKernel<Q5x8>;
     case TensorType::Q4_0:
@@ -410,7 +631,7 @@ const PackedKernel* packed_kernel_plain(TensorType type) {
 
 namespace eng {
 
-const PackedKernel* packed_kernel_plain(TensorType) {
+const PackedKernel* packed_kernel_plain(const Tensor*) {
     return nullptr;
 }
 

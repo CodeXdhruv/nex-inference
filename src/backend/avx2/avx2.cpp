@@ -1265,23 +1265,23 @@ void avx2_softmax(float* x, int n) {
     }
 }
 
-const PackedKernel* packed_kernel(TensorType type) {
-    const PackedKernel* k = packed_kernel_k(type);
-    return k != nullptr ? k : packed_kernel_plain(type);
+const PackedKernel* packed_kernel(const Tensor* w) {
+    const PackedKernel* k = packed_kernel_k(w->type);
+    return k != nullptr ? k : packed_kernel_plain(w);
 }
 
 size_t avx2_pack_bytes(const Tensor* w) {
-    const PackedKernel* k = packed_kernel(w->type);
+    const PackedKernel* k = packed_kernel(w);
     return k != nullptr ? k->bytes(w) : 0;
 }
 
 void avx2_pack(const Tensor* w, void* dst) {
-    packed_kernel(w->type)->pack(w, dst);
+    packed_kernel(w)->pack(w, dst);
 }
 
 void avx2_matmul_packed(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out,
                         size_t out_stride, int row0, int row1) {
-    packed_kernel(w->type)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
+    packed_kernel(w)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
 }
 
 } // namespace
@@ -1305,6 +1305,8 @@ const BackendOps* avx2_backend() {
         avx2_kv_write,
         avx2_softmax,
         avx2_gelu_mul,
+        packed_slack,
+        packed_limits,
     };
     return &ops;
 }

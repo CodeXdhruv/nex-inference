@@ -15,6 +15,11 @@ struct PackedKernel {
 
 // nullptr for the types a file does not handle.
 const PackedKernel* packed_kernel_k(TensorType type);     // Q4_K, Q5_K, Q6_K
-const PackedKernel* packed_kernel_plain(TensorType type); // Q4_0, Q5_0, Q8_0
+const PackedKernel* packed_kernel_plain(const Tensor* w); // Q4_0, Q5_0, Q8_0
+
+// BackendOps::slack and limits.
+void packed_slack(const Q8Act* x, uint64_t cols, Slack* out);
+void packed_limits(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride, int n, float* out,
+                   size_t out_stride, int row0, int row1);
 
 } // namespace eng

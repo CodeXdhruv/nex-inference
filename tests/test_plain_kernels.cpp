@@ -132,6 +132,90 @@ void check_products(const BackendOps& ops, TensorType type, int cols, int rows, 
     }
 }
 
+// Tensor::split must not change any product, and limits() must never be below one.
+void check_limits(const BackendOps& ops, int cols, int rows, Fill w_fill, Fill x_fill, float odd_scale) {
+    constexpr int kTokens = 13;
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    const size_t n_rows = static_cast<size_t>(rows);
+    const size_t stride = n_rows + 9;
+    const size_t blocks = static_cast<size_t>(cols) / 32;
+    std::vector<uint8_t> data = weights(TensorType::Q8_0, static_cast<uint64_t>(cols), n_rows, w_fill);
+    for (size_t b = 0; b < blocks * n_rows; ++b) { // files have no negative scales
+        data[b * sizeof(Q8Block) + 1] &= 0x7F;
+    }
+    const size_t odd_row = n_rows / 2;
+    if (odd_scale != 0.0f) {
+        const uint16_t scale = f32_to_f16(odd_scale);
+        std::memcpy(&data[(odd_row * blocks + blocks / 2) * sizeof(Q8Block)], &scale, sizeof(scale));
+    }
+    std::vector<Q8Act> x = inputs(static_cast<uint64_t>(cols), kTokens, x_fill);
+    for (size_t b = 0; b < x.size(); b += 3) { // a few values that are much larger than the rest, or all zero
+        for (int i = 0; i < 32; ++i) {
+            x[b].qs[i] = static_cast<int8_t>(b % 2 == 0 && i % 11 == 0 ? 127 : b % 5 == 0 ? 0 : x[b].qs[i] / 32);
+        }
+    }
+    Tensor w{data.data(), TensorType::Q8_0, static_cast<uint64_t>(cols), n_rows};
+    const auto pack = [&](std::vector<uint8_t>& memory) {
+        memory.assign(ops.pack_bytes(&w) + 128, 0xAB);
+        uint8_t* p = memory.data() + (64 - reinterpret_cast<uintptr_t>(memory.data()) % 64);
+        ops.pack(&w, p);
+        CHECK(std::all_of(p + ops.pack_bytes(&w), memory.data() + memory.size(), [](uint8_t b) { return b == 0xAB; }));
+        return p;
+    };
+    std::vector<uint8_t> memory, memory_split;
+    std::vector<float> exact(stride * kTokens), split(stride * kTokens);
+    ops.matmul_packed(&w, pack(memory), x.data(), blocks, kTokens, exact.data(), stride, 0, rows);
+    w.split = true;
+    const uint8_t* packed = pack(memory_split);
+    ops.matmul_packed(&w, packed, x.data(), blocks, kTokens, split.data(), stride, 0, rows);
+    for (size_t t = 0; t < kTokens; ++t) {
+        CHECK(same_bits(&exact[t * stride], &split[t * stride], n_rows));
+    }
+    for (int r = 0; r < rows; r += 8) { // one group and one token
+        float some[8];
+        const int end = std::min(rows, r + 8);
+        ops.matmul_packed(&w, packed, x.data(), blocks, 1, some, 8, r, end);
+        CHECK(same_bits(some, &exact[static_cast<size_t>(r)], static_cast<size_t>(end - r)));
+    }
+
+    std::vector<Slack> slack(x.size());
+    for (size_t t = 0; t < kTokens; ++t) {
+        ops.slack(&x[t * blocks], static_cast<uint64_t>(cols), &slack[t * blocks]);
+    }
+    std::vector<float> one(stride * kTokens, -12345.0f);
+    for (size_t t = 0; t < kTokens; ++t) {
+        ops.limits(&w, packed, &x[t * blocks], &slack[t * blocks], blocks, 1, &one[t * stride], stride, 0, rows);
+    }
+    for (int n = 1; n <= kTokens; ++n) {
+        std::vector<float> many(stride * kTokens, -12345.0f);
+        for (int r = 0; r < rows; r += 32) {
+            ops.limits(&w, packed, x.data(), slack.data(), blocks, n, &many[static_cast<size_t>(r)], stride, r, std::min(rows, r + 32));
+        }
+        CHECK(same_bits(many.data(), one.data(), static_cast<size_t>(n) * stride));
+    }
+    double room = 0.0;
+    double size = 0.0;
+    for (size_t t = 0; t < kTokens; ++t) {
+        for (size_t r = 0; r < stride; ++r) {
+            const float limit = one[t * stride + r / 8 * 8];
+            if (r >= n_rows || r % 8 != 0) {
+                CHECK(one[t * stride + r] == -12345.0f);
+            }
+            if (r >= n_rows) {
+                continue;
+            }
+            if (odd_scale != 0.0f && r / 8 == odd_row / 8) {
+                CHECK(limit == inf);
+                continue;
+            }
+            CHECK(limit >= exact[t * stride + r]);
+            room += limit - exact[t * stride + r];
+            size += std::fabs(exact[t * stride + r]);
+        }
+    }
+    CHECK(room < 5.0 * size); // measured: 0.2 to 3.7. Limits that hold but are far too high would be useless.
+}
+
 // The products rely on inputs in [-127, 127], also when the activations are no numbers at all.
 void check_rounding(const BackendOps& ops) {
     constexpr float inf = std::numeric_limits<float>::infinity();
@@ -275,6 +359,15 @@ int main() {
         }
     }
     check_rounding(*avx2);
+    for (Fill w : {Fill::Random, Fill::Lowest, Fill::Highest, Fill::Mixed}) {
+        for (Fill x : {Fill::Random, Fill::Lowest, Fill::Highest, Fill::Mixed}) {
+            check_limits(*avx2, 288, 45, w, x, 0.0f);
+            check_limits(*avx2, 1056, 33, w, x, 0.0f);
+        }
+    }
+    for (float odd : {-0.001f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        check_limits(*avx2, 96, 71, Fill::Random, Fill::Random, odd);
+    }
     for (KvType type : {KvType::F16, KvType::Q8, KvType::F32}) {
         for (int dim : {1, 8, 20, 64, 96, 256, 519}) {
             check_attention(*avx2, type, dim);

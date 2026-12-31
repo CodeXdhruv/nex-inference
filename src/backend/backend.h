@@ -25,6 +25,7 @@ struct Tensor {
     TensorType type = TensorType::F32;
     uint64_t cols = 0; // dims[0], contiguous row length
     uint64_t rows = 1; // dims[1]
+    bool split = false; // Q8_0 only: pack the two halves of each weight apart, see BackendOps::limits
 
     const uint8_t* row(uint64_t r) const {
         return static_cast<const uint8_t*>(data) + static_cast<size_t>(r) * tensor_row_bytes(type, cols);
@@ -72,6 +73,12 @@ struct Q6KBlock {
 struct Q8Act {
     float scale;
     int8_t qs[32];
+};
+
+// For one block of 32 inputs: how much the part of the weights that limits() does not read can add to a sum.
+struct Slack {
+    float fixed;
+    float slope; // times the squared length of that part
 };
 
 struct AttnArgs {
@@ -144,6 +151,15 @@ struct BackendOps {
     void (*softmax)(float* x, int n) = nullptr;
     // out = x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x^3))) / 2 * up; up may be nullptr.
     void (*gelu_mul)(const float* x, const float* up, float* out, int n) = nullptr;
+
+    // Finding the largest product without reading all weights, for packed matrices with Tensor::split.
+    // Works like matmul_packed, but reads only the upper half of each weight. For every multiple i of 8,
+    // out[t * out_stride + i] receives a number that none of the products of rows row0 + i .. + 7 exceeds, or
+    // infinity. The rest of `out` is left alone. `slack` is what slack() makes of x. After this,
+    // matmul_packed takes any multiple of 8 for the first and last row of such a matrix.
+    void (*slack)(const Q8Act* x, uint64_t cols, Slack* out) = nullptr;
+    void (*limits)(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride,
+                   int n, float* out, size_t out_stride, int row0, int row1) = nullptr;
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.
