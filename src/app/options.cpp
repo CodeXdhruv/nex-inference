@@ -1,6 +1,7 @@
 #include "app/options.h"
 
 #include "platform/platform.h"
+#include "text/value.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -171,7 +172,7 @@ bool read_options(int argc, char** argv, int first, Command command, Options& ou
             return false;
         }
         if ((flag->commands & command) == 0) {
-            err = "option " + name + " does not belong to this command";
+            err = text::join({"option ", name, " does not belong to this command"});
             return false;
         }
         const char* value = equals != nullptr ? equals + 1 : nullptr;
@@ -179,11 +180,11 @@ bool read_options(int argc, char** argv, int first, Command command, Options& ou
             value = i + 1 < argc ? argv[++i] : nullptr;
         }
         if ((flag->value != nullptr) != (value != nullptr)) {
-            err = "option " + name + (value != nullptr ? " takes no value" : std::string(" needs a value: ") + flag->value);
+            err = text::join({"option ", name, value != nullptr ? " takes no value" : " needs a value: ", value != nullptr ? "" : flag->value});
             return false;
         }
         if (!set_param(flag->id, value, ignored) || !set_other(flag->id, value, out)) {
-            err = "bad value for " + name + ": " + value;
+            err = text::join({"bad value for ", name, ": ", value});
             return false;
         }
         out.given.emplace_back(flag->id, value);
@@ -198,9 +199,9 @@ std::string options_help(Command command) {
     std::string help;
     for (const Flag& f : kFlags) {
         if ((f.commands & command) != 0) {
-            std::string left = std::string("  --") + f.name + (f.value != nullptr ? std::string(" ") + f.value : "");
+            std::string left = text::join({"  --", f.name, f.value != nullptr ? " " : "", f.value != nullptr ? f.value : ""});
             left.resize(std::max<size_t>(left.size() + 1, 27), ' ');
-            help += left + f.help + "\n";
+            help += text::join({left, f.help, "\n"});
         }
     }
     return help;

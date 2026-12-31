@@ -8,12 +8,21 @@
 
 namespace eng::text {
 
-void fail(std::initializer_list<std::string_view> parts) {
-    std::string message;
+std::string join(std::initializer_list<std::string_view> parts) {
+    size_t size = 0;
     for (const std::string_view part : parts) {
-        message += part;
+        size += part.size();
     }
-    throw Error{std::move(message)};
+    std::string s;
+    s.reserve(size);
+    for (const std::string_view part : parts) {
+        s += part;
+    }
+    return s;
+}
+
+void fail(std::initializer_list<std::string_view> parts) {
+    throw Error{join(parts)};
 }
 
 void fail(const char* message) {

@@ -8,6 +8,7 @@
 
 namespace eng::app {
 
+using text::join;
 using text::Type;
 using text::Value;
 
@@ -137,7 +138,7 @@ struct Fields {
     }
     void wrong(const char* name, const char* what) {
         if (err.empty()) {
-            err = std::string("'") + name + "' must be " + what;
+            err = join({"'", name, "' must be ", what});
         }
     }
     void flag(const char* name, bool& out) {
@@ -234,7 +235,7 @@ bool read_api_request(std::string_view body, bool chat, const eng_params& defaul
     text::Arena arena(size_t{16} << 20);
     Value root;
     if (!text::parse_json(arena, body, root, err)) {
-        err = "the body is not valid JSON: " + err;
+        err = join({"the body is not valid JSON: ", err});
         return false;
     }
     if (!root.is(Type::Dict)) {
@@ -330,50 +331,43 @@ bool read_api_request(std::string_view body, bool chat, const eng_params& defaul
     return err.empty();
 }
 
+namespace {
+
+std::string quoted(std::string_view s) {
+    std::string out;
+    text::write_quoted(out, s);
+    return out;
+}
+
+} // namespace
+
 std::string ReplyWriter::head(const char* kind) const {
-    std::string s = "{\"id\": ";
-    text::write_quoted(s, id);
-    s += std::string(", \"object\": \"") + kind + "\", \"created\": " + std::to_string(created) + ", \"model\": ";
-    text::write_quoted(s, model);
-    return s;
+    return join({"{\"id\": ", quoted(id), ", \"object\": \"", kind, "\", \"created\": ", std::to_string(created), ", \"model\": ",
+                 quoted(model), ", \"choices\": ["});
 }
 
 namespace {
 
-void add_text(std::string& out, const char* name, std::string_view text) {
-    out += out.empty() || out.back() == '{' ? "\"" : ", \"";
-    out += std::string(name) + "\": ";
-    text::write_quoted(out, text);
-}
-
 std::string usage_json(const eng_stats& s) {
-    return "\"usage\": {\"prompt_tokens\": " + std::to_string(s.prompt_tokens) + ", \"completion_tokens\": " +
-           std::to_string(s.generated_tokens) + ", \"total_tokens\": " + std::to_string(uint64_t{s.prompt_tokens} + s.generated_tokens) +
-           ", \"prompt_tokens_details\": {\"cached_tokens\": " + std::to_string(s.cached_tokens) + "}}";
+    return join({"\"usage\": {\"prompt_tokens\": ", std::to_string(s.prompt_tokens), ", \"completion_tokens\": ",
+                 std::to_string(s.generated_tokens), ", \"total_tokens\": ", std::to_string(uint64_t{s.prompt_tokens} + s.generated_tokens),
+                 ", \"prompt_tokens_details\": {\"cached_tokens\": ", std::to_string(s.cached_tokens), "}}"});
 }
 
 } // namespace
 
 std::string ReplyWriter::whole(std::string_view reasoning, std::string_view answer, const char* finish, const eng_stats& s) const {
-    std::string out = head(chat ? "chat.completion" : "text_completion") + ", \"choices\": [{\"index\": 0, ";
-    if (chat) {
-        out += "\"message\": {\"role\": \"assistant\"";
-        if (!reasoning.empty()) {
-            add_text(out, "reasoning_content", reasoning);
-        }
-        add_text(out, "content", answer);
-        out += "}";
-    } else {
-        out += "\"text\": ";
-        text::write_quoted(out, answer);
-    }
-    return out + ", \"logprobs\": null, \"finish_reason\": \"" + finish + "\"}], " + usage_json(s) + "}";
+    const std::string start = head(chat ? "chat.completion" : "text_completion");
+    const std::string why = reasoning.empty() ? "" : join({"\"reasoning_content\": ", quoted(reasoning), ", "});
+    const std::string text = quoted(answer);
+    const std::string body = chat ? join({"\"message\": {\"role\": \"assistant\", ", why, "\"content\": ", text, "}"}) : join({"\"text\": ", text});
+    return join({start, "{\"index\": 0, ", body, ", \"logprobs\": null, \"finish_reason\": \"", finish, "\"}], ", usage_json(s), "}"});
 }
 
-std::string ReplyWriter::event(const std::string& delta, const char* finish) const {
-    const std::string reason = finish != nullptr ? std::string("\"") + finish + "\"" : "null";
-    return "data: " + head(chat ? "chat.completion.chunk" : "text_completion") + ", \"choices\": [{\"index\": 0, " +
-           (chat ? "\"delta\": {" + delta + "}" : delta) + ", \"logprobs\": null, \"finish_reason\": " + reason + "}]}\n\n";
+std::string ReplyWriter::event(std::string_view delta, const char* finish) const {
+    const std::string start = head(chat ? "chat.completion.chunk" : "text_completion");
+    return join({"data: ", start, "{\"index\": 0, ", chat ? "\"delta\": {" : "", delta, chat ? "}" : "", ", \"logprobs\": null, \"finish_reason\": ",
+                 finish != nullptr ? quoted(finish) : "null", "}]}\n\n"});
 }
 
 std::string ReplyWriter::first() const {
@@ -383,10 +377,10 @@ std::string ReplyWriter::first() const {
 std::string ReplyWriter::piece(std::string_view reasoning, std::string_view answer) const {
     std::string delta;
     if (!reasoning.empty()) {
-        add_text(delta, "reasoning_content", reasoning);
+        delta = join({"\"reasoning_content\": ", quoted(reasoning), answer.empty() ? "" : ", "});
     }
     if (!answer.empty()) {
-        add_text(delta, chat ? "content" : "text", answer);
+        delta += join({chat ? "\"content\": " : "\"text\": ", quoted(answer)});
     }
     return event(delta, nullptr);
 }
@@ -396,24 +390,21 @@ std::string ReplyWriter::last(const char* finish) const {
 }
 
 std::string ReplyWriter::usage(const eng_stats& s) const {
-    return "data: " + head(chat ? "chat.completion.chunk" : "text_completion") + ", \"choices\": [], " + usage_json(s) + "}\n\n";
+    return join({"data: ", head(chat ? "chat.completion.chunk" : "text_completion"), "], ", usage_json(s), "}\n\n"});
 }
 
 std::string models_json(std::string_view name) {
-    std::string s = "{\"object\": \"list\", \"data\": [{\"id\": ";
-    text::write_quoted(s, name);
-    return s + ", \"object\": \"model\", \"created\": 0, \"owned_by\": \"nex\"}]}";
+    return join({"{\"object\": \"list\", \"data\": [{\"id\": ", quoted(name), ", \"object\": \"model\", \"created\": 0, \"owned_by\": \"nex\"}]}"});
 }
 
 std::string error_json(int status, std::string_view message) {
-    std::string s = "{\"error\": {\"message\": ";
-    text::write_quoted(s, message);
-    return s + ", \"type\": \"" + (status < 500 ? "invalid_request_error" : "server_error") + "\", \"code\": " + std::to_string(status) + "}}";
+    return join({"{\"error\": {\"message\": ", quoted(message), ", \"type\": \"", status < 500 ? "invalid_request_error" : "server_error",
+                 "\", \"code\": ", std::to_string(status), "}}"});
 }
 
 std::string http_head(int status, const char* type, const size_t* length) {
-    return "HTTP/1.1 " + std::to_string(status) + " " + status_text(status) + "\r\nContent-Type: " + type +
-           (length != nullptr ? "\r\nContent-Length: " + std::to_string(*length) : "\r\nCache-Control: no-cache") + "\r\nConnection: close\r\n\r\n";
+    return join({"HTTP/1.1 ", std::to_string(status), " ", status_text(status), "\r\nContent-Type: ", type,
+                 length != nullptr ? "\r\nContent-Length: " + std::to_string(*length) : "\r\nCache-Control: no-cache", "\r\nConnection: close\r\n\r\n"});
 }
 
 } // namespace eng::app

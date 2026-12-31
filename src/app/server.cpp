@@ -2,6 +2,7 @@
 
 #include "app/http.h"
 #include "app/reply.h"
+#include "text/value.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -23,6 +24,8 @@
 #include <unistd.h>
 
 namespace eng::app {
+
+using text::join;
 
 namespace {
 
@@ -73,7 +76,7 @@ struct Socket {
 
     void reply(int status, const std::string& json) {
         const size_t size = json.size();
-        send(http_head(status, "application/json", &size) + json);
+        send(join({http_head(status, "application/json", &size), json}));
     }
 
     // Closing with unread input would make the system throw away what was just sent.
@@ -222,6 +225,10 @@ struct Server::Impl {
 
     // The connections.
 
+    static std::string stream_start(const ReplyWriter& writer) {
+        return join({http_head(200, "text/event-stream", nullptr), writer.first()});
+    }
+
     void answer(Socket& socket, const HttpRequest& http, bool chat) {
         ApiRequest request;
         std::string err;
@@ -250,15 +257,14 @@ struct Server::Impl {
         writer.created = static_cast<int64_t>(std::time(nullptr));
         {
             const std::lock_guard<std::mutex> guard(lock);
-            writer.id = (chat ? "chatcmpl-" : "cmpl-") + std::to_string(writer.created) + "-" + std::to_string(++requests);
+            writer.id = join({chat ? "chatcmpl-" : "cmpl-", std::to_string(writer.created), "-", std::to_string(++requests)});
         }
         ReplySplitter splitter(chat ? prompt : "");
         bool began = false; // the head of the answer is sent, errors can no longer be reported
         bool any = false;
         const auto pass_on = [&] {
             if (request.stream && socket.alive && !(splitter.reasoning.empty() && splitter.answer.empty())) {
-                socket.send((began ? "" : http_head(200, "text/event-stream", nullptr) + writer.first()) +
-                            writer.piece(splitter.reasoning, splitter.answer));
+                socket.send(join({began ? "" : stream_start(writer), writer.piece(splitter.reasoning, splitter.answer)}));
                 began = true;
                 splitter.reasoning.clear();
                 splitter.answer.clear();
@@ -286,12 +292,12 @@ struct Server::Impl {
             const int status = job.cancelled ? 503 : job.status == ENG_CONTEXT_FULL || job.status == ENG_BAD_ARG ? 400 : 500;
             const std::string body = error_json(status, job.cancelled ? "the server is shutting down" : job.error);
             log(http, "failed", job.stats);
-            return began ? socket.send("data: " + body + "\n\n") : socket.reply(status, body);
+            return began ? socket.send(join({"data: ", body, "\n\n"})) : socket.reply(status, body);
         }
         const char* finish = cut || job.stats.finish == ENG_FINISH_LENGTH || job.stats.finish == ENG_FINISH_CONTEXT ? "length" : "stop";
         if (request.stream) {
-            socket.send((began ? "" : http_head(200, "text/event-stream", nullptr) + writer.first()) + writer.last(finish) +
-                        (request.stream_usage ? writer.usage(job.stats) : "") + ReplyWriter::end());
+            socket.send(join({began ? "" : stream_start(writer), writer.last(finish), request.stream_usage ? writer.usage(job.stats) : "",
+                              "data: [DONE]\n\n"}));
         } else {
             socket.reply(200, writer.whole(splitter.reasoning, splitter.answer, finish, job.stats));
         }
@@ -402,7 +408,7 @@ struct Server::Impl {
         hints.ai_socktype = SOCK_STREAM;
         addrinfo* found = nullptr;
         if (const int e = ::getaddrinfo(options.host.c_str(), std::to_string(options.port).c_str(), &hints, &found); e != 0) {
-            err = options.host + ": " + ::gai_strerror(e);
+            err = join({options.host, ": ", ::gai_strerror(e)});
             return false;
         }
         const int on = 1;
@@ -413,7 +419,7 @@ struct Server::Impl {
             ::bind(listener, found->ai_addr, found->ai_addrlen) != 0 || ::listen(listener, 64) != 0 ||
             ::fcntl(listener, F_SETFL, O_NONBLOCK) != 0 || ::pipe(wake) != 0 ||
             ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) != 0) {
-            err = "cannot listen on " + options.host + ":" + std::to_string(options.port) + ": " + std::strerror(errno);
+            err = join({"cannot listen on ", options.host, ":", std::to_string(options.port), ": ", std::strerror(errno)});
         }
         ::freeaddrinfo(found);
         port = ntohs(address.ss_family == AF_INET6 ? reinterpret_cast<const sockaddr_in6*>(&address)->sin6_port

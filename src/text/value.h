@@ -10,6 +10,8 @@
 
 namespace eng::text {
 
+std::string join(std::initializer_list<std::string_view> parts);
+
 // Thrown inside src/text only; every function meant for other parts catches it.
 struct Error {
     std::string message;

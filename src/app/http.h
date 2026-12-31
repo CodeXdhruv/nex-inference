@@ -68,16 +68,16 @@ struct ReplyWriter {
     int64_t created = 0;
 
     std::string whole(std::string_view reasoning, std::string_view answer, const char* finish, const eng_stats& s) const;
-    // Events of a stream. The first one of a chat has only the role, the last one only the reason.
+    // Events of a stream, which ends with "data: [DONE]". The first one of a chat has only the role, the last one
+    // only the reason.
     std::string first() const;
     std::string piece(std::string_view reasoning, std::string_view answer) const;
     std::string last(const char* finish) const;
     std::string usage(const eng_stats& s) const;
-    static std::string end() { return "data: [DONE]\n\n"; }
 
 private:
     std::string head(const char* kind) const;
-    std::string event(const std::string& delta, const char* finish) const;
+    std::string event(std::string_view delta, const char* finish) const;
 };
 
 std::string models_json(std::string_view name);

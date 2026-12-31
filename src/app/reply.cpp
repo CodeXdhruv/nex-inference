@@ -1,5 +1,7 @@
 #include "app/reply.h"
 
+#include "text/value.h"
+
 #include <algorithm>
 
 namespace eng::app {
@@ -115,11 +117,7 @@ void ReplySplitter::finish() {
 }
 
 std::string with_reasoning(std::string_view reasoning, std::string_view answer) {
-    std::string s;
-    if (!reasoning.empty()) {
-        s.append("<think>\n").append(reasoning).append("\n</think>\n\n");
-    }
-    return s.append(answer);
+    return reasoning.empty() ? std::string(answer) : text::join({"<think>\n", reasoning, "\n</think>\n\n", answer});
 }
 
 } // namespace eng::app
