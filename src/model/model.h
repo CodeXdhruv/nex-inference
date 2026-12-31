@@ -5,6 +5,7 @@
 #include "model/hparams.h"
 #include "model/loader.h"
 #include "model/tokenizer.h"
+#include "ops/layer_inputs.h"
 #include "ops/op.h"
 #include "platform/platform.h"
 
@@ -36,6 +37,7 @@ struct Model {
     SamplingHints sampling;
 
     Tensor token_embd;
+    LayerInputs layer_inputs; // only some models
     Norm output_norm;
     Weight output; // may be token_embd
     std::vector<Layer> layers;

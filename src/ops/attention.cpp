@@ -41,15 +41,23 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
     a->n_kv_heads = static_cast<int>(hp.n_kv_heads[i]);
     a->head_dim = static_cast<int>(dim);
 
+    const bool own_kv = hp.kv_layer[i] == i;
     if (f.has_tensor("attn_qkv.weight")) {
         const uint64_t all = q_dim + 2 * kv_dim;
         a->q = f.weight("attn_qkv", embd, all, 0, q_dim);
-        a->k = f.weight("attn_qkv", embd, all, q_dim, kv_dim);
-        a->v = f.weight("attn_qkv", embd, all, q_dim + kv_dim, kv_dim);
+        if (own_kv) {
+            a->k = f.weight("attn_qkv", embd, all, q_dim, kv_dim);
+            a->v = f.weight("attn_qkv", embd, all, q_dim + kv_dim, kv_dim);
+        }
     } else {
         a->q = f.weight("attn_q", embd, q_dim);
-        a->k = f.weight("attn_k", embd, kv_dim);
-        a->v = f.weight("attn_v", embd, kv_dim);
+        if (own_kv) {
+            a->k = f.weight("attn_k", embd, kv_dim);
+            a->v = f.weight(arch.keys_as_values && !f.has_tensor("attn_v.weight") ? "attn_k" : "attn_v", embd, kv_dim);
+        } else { // may be there all the same
+            f.tensor("attn_k.weight", embd, kv_dim, Loader::Optional);
+            f.tensor("attn_v.weight", embd, kv_dim, Loader::Optional);
+        }
     }
     a->out = f.weight("attn_output", q_dim, embd);
     if (arch.ignores_out_bias) {
@@ -61,10 +69,13 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
         const auto need = arch.qk_norm == QkNorm::HeadOptional ? Loader::Optional : Loader::Required;
         a->norm_per_head = !full && f.rows_in_file("attn_q_norm.weight") > 1;
         a->q_norm = f.norm("attn_q_norm", full ? q_dim : dim, need, a->norm_per_head ? hp.n_heads[i] : 1);
-        a->k_norm = f.norm("attn_k_norm", full ? kv_dim : dim, a->q_norm ? Loader::Required : need,
+        a->k_norm = f.norm("attn_k_norm", full ? kv_dim : dim, a->q_norm && own_kv ? Loader::Required : Loader::Optional,
                            a->norm_per_head ? hp.n_kv_heads[i] : 1);
         a->norm_place = full ? Attention::FullNorm
                              : arch.qk_norm == QkNorm::HeadPost ? Attention::HeadNormAfterRope : Attention::HeadNorm;
+    }
+    if (arch.norm_values) {
+        a->v_norm = f.scaled_norm(nullptr, dim, 1.0f);
     }
     if (arch.gated) {
         const bool per_head = f.rows_in_file("attn_gate.weight") == hp.n_heads[i];
@@ -95,41 +106,45 @@ Scratch Attention::scratch(const Limits& limits) const {
     return s;
 }
 
-void Attention::norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads) const {
+void Attention::norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads, bool per_head) const {
     if (!norm) {
         return;
     }
     Norm one = norm;
     for (int h = 0; h < heads; ++h, x += head_dim) {
         apply_norm(ops, one, x, x);
-        if (norm_per_head) {
+        if (per_head) {
             one.w += head_dim;
         }
     }
 }
 
-// Q/K norm and position of one token.
-void Attention::place(Pass& p, uint32_t t, float* qt, float* kt) const {
+// Norms and position of one token.
+void Attention::place(Pass& p, uint32_t t, float* qt, float* kt, float* vt) const {
+    const int kv_heads = k ? n_kv_heads : 0;
+    const auto norm_qk = [&] {
+        norm_heads(p.ops(), q_norm, qt, n_heads, norm_per_head);
+        norm_heads(p.ops(), k_norm, kt, kv_heads, norm_per_head);
+    };
+    norm_heads(p.ops(), v_norm, vt, kv_heads, false);
     if (norm_place == FullNorm) {
         if (q_norm) {
             apply_norm(p.ops(), q_norm, qt, qt);
             apply_norm(p.ops(), k_norm, kt, kt);
         }
     } else if (norm_place == HeadNorm) {
-        norm_heads(p.ops(), q_norm, qt, n_heads);
-        norm_heads(p.ops(), k_norm, kt, n_kv_heads);
+        norm_qk();
     }
     if (rope >= 0) {
         const RopeAngles& a = p.rope(rope);
         const size_t first = static_cast<size_t>(t) * static_cast<size_t>(a.half);
-        for (int h = 0; h < n_heads + n_kv_heads; ++h) {
+        for (int h = 0; h < n_heads + kv_heads; ++h) {
             float* x = h < n_heads ? qt + h * head_dim : kt + (h - n_heads) * head_dim;
             rotate(x, a.cos + first, a.sin + first, a.half, a.pairs);
         }
     }
     if (norm_place == HeadNormAfterRope) {
-        norm_heads(p.ops(), q_norm, qt, n_heads);
-        norm_heads(p.ops(), k_norm, kt, n_kv_heads);
+        norm_qk();
     }
     if (temperature != 0.0f) {
         const float s = 1.0f + temperature * std::log(1.0f + static_cast<float>((p.pos() + t) / temperature_ctx));
@@ -196,17 +211,14 @@ void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
     float* os = p.shared<float>(batch * qd);
     float* gs = gate ? p.shared<float>(batch * qd) : nullptr;
 
-    if (gate) {
-        p.project({{&q, qs, qd}, {&k, ks, kd}, {&v, vs, kd}, {&gate, gs, gate.t.rows}}, in);
-    } else {
-        p.project({{&q, qs, qd}, {&k, ks, kd}, {&v, vs, kd}}, in);
-    }
-
+    p.project({{&q, qs, qd}, {&k, ks, kd}, {&v, vs, kd}, {&gate, gs, gate.t.rows}}, in);
     p.each(n, p.grain(8 * (q_dim + static_cast<int>(kd))), [&](int t0, int t1) {
         for (int t = t0; t < t1; ++t) {
             const size_t i = static_cast<size_t>(t);
-            place(p, static_cast<uint32_t>(t), qs + i * qd, ks + i * kd);
-            kv.store(p.pos() + static_cast<uint32_t>(t), ks + i * kd, vs + i * kd);
+            place(p, static_cast<uint32_t>(t), qs + i * qd, ks + i * kd, vs + i * kd);
+            if (k) {
+                kv.store(p.pos() + static_cast<uint32_t>(t), ks + i * kd, vs + i * kd);
+            }
         }
     });
 

@@ -35,12 +35,15 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
     const Limits limits{params_.n_batch, params_.n_ctx, params_.kv};
     std::vector<std::unique_ptr<LayerState>> states;
     for (const Layer& l : model.layers) {
-        states.push_back(l.mixer->make_state(limits));
-        for (const Scratch& s : {l.mixer->scratch(limits), l.ffn->scratch(limits)}) {
+        if (l.state == states.size()) { // layers that share come last
+            states.push_back(l.mixer->make_state(limits));
+        }
+        for (const Scratch& s : {l.mixer->scratch(limits), l.ffn->scratch(limits), l.extra ? l.extra->scratch(limits) : Scratch{}}) {
             ctx_.shared_size = std::max(ctx_.shared_size, s.shared);
             ctx_.local_size = std::max(ctx_.local_size, s.local);
         }
     }
+    ctx_.local_size = std::max(ctx_.local_size, model.layer_inputs.scratch().local);
     state_.init(std::move(states), params_.n_ctx);
     pool_ = std::make_unique<ThreadPool>(params_.n_threads);
 
@@ -52,7 +55,8 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
 
     // One block of memory, handed out from the front.
     const size_t row = scratch_bytes<float>(batch * n_embd);
-    size_t total = 3 * row + scratch_bytes<Q8Act>(batch * (n_embd / 32)) + ctx_.shared_size + pool_->size() * ctx_.local_size + 64;
+    const size_t layer_inputs = scratch_bytes<float>(batch * model.layer_inputs.values());
+    size_t total = 3 * row + layer_inputs + scratch_bytes<Q8Act>(batch * (n_embd / 32)) + ctx_.shared_size + pool_->size() * ctx_.local_size + 64;
     for (const Rope& r : ropes_) {
         total += 2 * scratch_bytes<float>(batch * r.freqs.size());
     }
@@ -67,6 +71,7 @@ bool Executor::init(const Model& model, const ExecParams& params, std::string& e
     ctx_.h = reinterpret_cast<float*>(take(row));
     ctx_.branch = reinterpret_cast<float*>(take(row));
     ctx_.hq = reinterpret_cast<Q8Act*>(take(scratch_bytes<Q8Act>(batch * (n_embd / 32))));
+    ctx_.layer_inputs = reinterpret_cast<float*>(take(layer_inputs));
     ctx_.shared = take(ctx_.shared_size);
     ctx_.local = take(pool_->size() * ctx_.local_size);
     angles_.clear();
@@ -136,16 +141,27 @@ void Executor::run(Worker& w, const Batch& b) {
         }
     });
 
+    const Norm none;
+    if (model_->layer_inputs) {
+        const Input x = p.normalised(none);
+        p.begin_block(none);
+        model_->layer_inputs.run(p, b.tokens, x, ctx_.layer_inputs);
+    }
     for (size_t i = 0; i < model_->layers.size(); ++i) {
         const Layer& l = model_->layers[i];
         Input in = p.normalised(l.mix_norm);
         p.begin_block(l.mix_post);
-        l.mixer->forward(p, in, state_.layer(i));
+        l.mixer->forward(p, in, state_.layer(l.state));
         if (!l.parallel) {
             in = p.normalised(l.ffn_norm);
         }
-        p.begin_block(l.ffn_post);
+        p.begin_block(l.ffn_post, l.extra ? 1.0f : l.out_scale);
         l.ffn->forward(p, in);
+        if (l.extra) {
+            in = p.normalised(none);
+            p.begin_block(l.extra_post, l.out_scale);
+            l.extra->forward(p, in);
+        }
     }
 
     if (b.first_logit == p.n()) {

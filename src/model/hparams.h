@@ -17,6 +17,7 @@ struct Hparams {
     uint32_t n_extra_layers = 0; // prediction heads stored after the layers; not used
     uint32_t n_embd = 0;
     uint32_t n_vocab = 0;
+    uint32_t n_embd_per_layer = 0; // size of the extra input of each layer
     uint32_t max_ctx = 0; // context the model was trained for
 
     std::vector<uint32_t> n_heads;
@@ -25,6 +26,9 @@ struct Hparams {
     std::vector<uint32_t> sliding;   // 1: attention looks back `window` tokens only
     std::vector<uint32_t> has_rope;  // 0: no positions
     std::vector<uint32_t> recurrent; // 1: a gated delta net instead of attention
+
+    // Layer whose keys and values a layer reads: itself, or an earlier one for the last layers of some models.
+    std::vector<uint32_t> kv_layer;
 
     uint32_t window = 0;
     // Index 0: layers with full attention, 1: sliding layers.

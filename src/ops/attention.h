@@ -8,7 +8,7 @@ namespace eng {
 
 // Self-attention with optional RoPE, grouped or multi-query keys, Q/K norms, a sliding window and a gate.
 struct Attention final : Mixer {
-    Weight q, k, v, out;
+    Weight q, k, v, out; // without k and v: reads what an earlier layer stored
     Weight gate; // sigmoid(gate x input) scales each head (n_heads rows) or each value (n_heads * head_dim rows)
     int n_heads = 0;
     int n_kv_heads = 0;
@@ -18,6 +18,7 @@ struct Attention final : Mixer {
     int rope = -1;       // index into the model's RoPE specs, -1: no positions
 
     Norm q_norm, k_norm;
+    Norm v_norm; // each head
     enum : uint8_t { HeadNorm, FullNorm, HeadNormAfterRope } norm_place = HeadNorm;
     bool norm_per_head = false; // each head has its own norm weights
 
@@ -32,8 +33,8 @@ struct Attention final : Mixer {
     void forward(Pass& p, const Input& in, LayerState& state) const override;
 
 private:
-    void norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads) const;
-    void place(Pass& p, uint32_t t, float* q, float* k) const;
+    void norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads, bool per_head) const;
+    void place(Pass& p, uint32_t t, float* q, float* k, float* v) const;
     void apply_gate(const float* g, int head, float* o) const;
     void attend(Pass& p, const KvState& kv, int head, uint32_t pos, const float* q, float* o, float* scores) const;
 };

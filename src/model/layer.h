@@ -21,5 +21,6 @@ std::unique_ptr<Mixer> load_short_conv(Loader& f, const Arch& arch, const Hparam
 std::unique_ptr<Mixer> load_gated_delta(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i); // ops/gated_delta.cpp
 std::unique_ptr<Ffn> load_mlp(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i);           // ops/mlp.cpp
 std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i);           // ops/moe.cpp
+std::unique_ptr<Ffn> load_layer_input(Loader& f, const Hparams& hp, uint32_t i);                     // ops/layer_inputs.cpp
 
 } // namespace eng

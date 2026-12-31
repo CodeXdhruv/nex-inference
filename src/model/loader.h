@@ -68,6 +68,8 @@ public:
 
     // name.weight and, if present, name.bias of n values. `copies` > 1: that many weights one after the other.
     Norm norm(const char* name, uint64_t n, Need need = Required, uint64_t copies = 1);
+    // An RMS norm whose weight is factor * values[i], or just factor without values.
+    Norm scaled_norm(const float* values, uint64_t n, float factor);
     void set_norm(bool layer_norm, float eps);
 
     // Fails if the file has a tensor that nobody asked for: the model would silently compute something else.

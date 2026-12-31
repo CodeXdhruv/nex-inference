@@ -55,9 +55,10 @@ enum class Gating : uint8_t {
 // An MLP next to the experts that sees every token.
 enum class SharedExpert : uint8_t {
     None,
-    Optional,
+    Optional, // Added, if the file has the tensors
     Added,
-    Gated, // scaled by the sigmoid of a gate
+    Gated,  // scaled by the sigmoid of a gate
+    Beside, // the ordinary ffn tensors; it and the experts have norms of their own
 };
 
 // What some layers have instead of attention.
@@ -97,9 +98,11 @@ struct Arch {
     uint32_t window_default = 0;     // size if the file has no attention.sliding_window; 0: then no window
     static constexpr uint32_t kFromFile = UINT32_MAX; // as window_default: the file must have it
     WindowRope window_rope = WindowRope::Same;
+    bool factors_full_only = false; // rope_freqs does not apply to sliding layers
 
     // Attention scores are divided by sqrt(head size), except:
     uint8_t scale_by_embd_layers = 0; // the model with this many layers uses sqrt(n_embd / n_heads)
+    bool unscaled = false;            // they are not divided at all
     bool scale_from_key = false;      // attention.scale replaces the factor if present
 
     float score_cap = 0.0f;   // default of attn_logit_softcapping; 0: not capped
@@ -115,6 +118,9 @@ struct Arch {
     bool norm_expert_weights = false; // to a sum of 1, unless expert_weights_norm says otherwise
 
     bool gated = false;            // attn_gate scales the output of attention by its sigmoid
+    bool norm_values = false;      // RMS norm without a weight on each head of V
+    bool keys_as_values = false;   // attn_v may be missing: attn_k takes its place
+    bool shares_kv = false;        // the last attention.shared_kv_layers layers have no keys and values of their own
     bool sinks = false;            // attn_sinks is required, not just used if present
     bool may_share_norm = false;   // Pre, but Parallel if the file has no ffn_norm
     bool plain_mlp = false;        // no gate

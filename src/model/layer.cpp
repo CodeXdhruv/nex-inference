@@ -52,8 +52,16 @@ Layer load_layer(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
         break;
     }
 
+    l.state = hp.kv_layer[i];
     l.mixer = load_mixer(f, arch, hp, i);
     l.ffn = f.has_tensor("ffn_gate_inp.weight") ? load_moe(f, arch, hp, i) : load_mlp(f, arch, hp, i);
+    if (hp.n_embd_per_layer != 0) {
+        l.extra = load_layer_input(f, hp, i);
+        l.extra_post = f.norm("post_norm", hp.n_embd);
+    }
+    if (const float* scale = f.floats("layer_output_scale.weight", 1, Loader::Optional)) {
+        l.out_scale = *scale;
+    }
     return l;
 }
 

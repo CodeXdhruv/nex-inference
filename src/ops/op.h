@@ -87,8 +87,14 @@ struct Layer {
     Norm ffn_norm;
     Norm ffn_post;
     bool parallel = false; // the ffn reads the input of the mixer
+    uint32_t state = 0;    // the layer whose LayerState the mixer uses, usually this one
     std::unique_ptr<Mixer> mixer;
     std::unique_ptr<Ffn> ffn;
+
+    // Optional third block. It reads the residual stream itself, without a norm.
+    std::unique_ptr<Ffn> extra;
+    Norm extra_post;
+    float out_scale = 1.0f; // the residual stream is multiplied by it at the end
 };
 
 } // namespace eng

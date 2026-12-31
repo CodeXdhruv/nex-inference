@@ -76,19 +76,20 @@ void Pass::mul(const Weight& w, const Input& in, int tokens, int row0, int row1,
 }
 
 void Pass::project(std::initializer_list<Product> products, const Input& in) {
+    const auto padded = [](const Product& p) { return *p.w ? (p.w->rows() + kRowAlign - 1) / kRowAlign * kRowAlign : 0; };
     int total = 0;
     for (const Product& p : products) {
-        total += (p.w->rows() + kRowAlign - 1) / kRowAlign * kRowAlign;
+        total += padded(p);
     }
     each(total, row_grain(in.cols), [&](int begin, int end) {
         int first = 0; // row number of the first row of p in the joint numbering
         for (const Product& p : products) {
             const int row0 = std::max(begin - first, 0);
-            const int row1 = std::min(end - first, p.w->rows());
+            const int row1 = std::min(end - first, *p.w ? p.w->rows() : 0);
             if (row0 < row1) {
                 mul(*p.w, in, row0, row1, p.out + row0, p.stride);
             }
-            first += (p.w->rows() + kRowAlign - 1) / kRowAlign * kRowAlign;
+            first += padded(p);
         }
     });
 }
@@ -102,7 +103,7 @@ void Pass::add_rows(int row0, int row1) {
     const size_t n_embd = static_cast<size_t>(c_.n_embd);
     for (size_t t = 0; t < static_cast<size_t>(c_.n); ++t) {
         for (size_t i = t * n_embd + static_cast<size_t>(row0); i < t * n_embd + static_cast<size_t>(row1); ++i) {
-            c_.x[i] += c_.residual_scale * c_.branch[i];
+            c_.x[i] = (c_.x[i] + c_.residual_scale * c_.branch[i]) * scale_;
         }
     }
 }
@@ -116,7 +117,7 @@ void Pass::emit(float* out) {
                 apply_norm(*c_.ops, *post_, o, o);
             }
             for (size_t i = 0; i < n_embd; ++i) {
-                c_.x[t * n_embd + i] += c_.residual_scale * o[i];
+                c_.x[t * n_embd + i] = (c_.x[t * n_embd + i] + c_.residual_scale * o[i]) * scale_;
             }
         }
     });

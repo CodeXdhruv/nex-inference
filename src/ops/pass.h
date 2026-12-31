@@ -33,6 +33,7 @@ struct PassContext {
     Q8Act* hq = nullptr;     // the same rounded to int8
     float* branch = nullptr; // output of a block before its post norm [n][n_embd]
     const RopeAngles* ropes = nullptr;
+    float* layer_inputs = nullptr; // see LayerInputs [n][values per token]
 
     uint8_t* shared = nullptr;
     size_t shared_size = 0;
@@ -49,6 +50,9 @@ public:
     uint32_t pos() const { return c_.pos; }
     const BackendOps& ops() const { return *c_.ops; }
     const RopeAngles& rope(int id) const { return c_.ropes[id]; }
+    const float* layer_inputs() const { return c_.layer_inputs; }
+    // [n][n_embd], as it is before the current block.
+    const float* residual() const { return c_.x; }
 
     // Runs fn(begin, end) over [0, total); a step starts when the one before it is complete.
     template <typename F>
@@ -88,7 +92,7 @@ public:
     // The same for an input of n tokens, at most the size of the batch.
     void mul(const Weight& w, const Input& in, int n, int row0, int row1, float* out, size_t stride) const;
 
-    // Step: whole products that share an input. out is [n][stride].
+    // Step: whole products that share an input. out is [n][stride]. Empty weights are skipped.
     struct Product {
         const Weight* w;
         float* out;
@@ -118,10 +122,12 @@ public:
         });
     }
 
-    // For the executor: normalises the residual stream, and starts a block.
+    // For the executor: normalises the residual stream, and starts a block. `scale` multiplies the residual
+    // stream after the output of the block was added.
     Input normalised(const Norm& norm);
-    void begin_block(const Norm& post) {
+    void begin_block(const Norm& post, float scale = 1.0f) {
         post_ = &post;
+        scale_ = scale;
         shared_used_ = 0;
         local_used_ = 0;
     }
@@ -133,6 +139,7 @@ private:
     const PassContext& c_;
     Worker& w_;
     const Norm* post_ = nullptr;
+    float scale_ = 1.0f;
     size_t shared_used_ = 0;
     size_t local_used_ = 0;
 };

@@ -214,6 +214,21 @@ Norm Loader::norm(const char* name, uint64_t n, Need need, uint64_t copies) {
     return norm;
 }
 
+Norm Loader::scaled_norm(const float* values, uint64_t n, float factor) {
+    Norm norm;
+    if (!ok()) {
+        return norm;
+    }
+    float* w = static_cast<float*>(store_.add(static_cast<size_t>(n) * sizeof(float)));
+    for (uint64_t i = 0; i < n; ++i) {
+        w[i] = factor * (values != nullptr ? values[i] : 1.0f);
+    }
+    norm.w = w;
+    norm.n = static_cast<int>(n);
+    norm.eps = norm_eps_;
+    return norm;
+}
+
 void Loader::set_norm(bool layer_norm, float eps) {
     layer_norm_ = layer_norm;
     norm_eps_ = eps;

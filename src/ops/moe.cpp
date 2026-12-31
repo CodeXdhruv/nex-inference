@@ -37,8 +37,15 @@ struct Moe final : Ffn {
     Weight router;                 // [n_embd -> experts]
     const float* favour = nullptr; // [experts], added to the probabilities for the choice only
     std::vector<Mlp> experts;
+    const float* output_scale = nullptr; // [experts]
     Mlp shared; // if shared.up
     Weight shared_gate;
+
+    // If the experts have norms of their own, they and the router read the residual stream through them, and
+    // `in` is for the shared expert alone.
+    Norm router_norm, expert_norm;
+    Norm expert_post, shared_post;
+
     int n_used = 0;
     bool sigmoid = false;
     bool norm_weights = false;
@@ -52,6 +59,8 @@ struct Moe final : Ffn {
 
 private:
     void choose(const float* logits, float* probs, int* picks, float* weights) const;
+    void add_down(const Pass& p, const Group& g, const Share* shares, int row0, int row1, const float* f, const Q8Act* q,
+                  float* work, float* out) const;
     int group(const int* picks, const float* weights, int n, Share* shares, Group* groups, int* counts) const;
 };
 
@@ -89,7 +98,7 @@ void Moe::choose(const float* logits, float* probs, int* picks, float* weights) 
     constexpr float kSmallest = 6.103515625e-5f; // as in llama.cpp: the smallest normal half float
     const float scale = weight_scale / (norm_weights ? std::max(total, kSmallest) : 1.0f);
     for (int i = 0; i < n_used; ++i) {
-        weights[i] *= scale;
+        weights[i] *= scale * (output_scale != nullptr ? output_scale[picks[i]] : 1.0f);
     }
 }
 
@@ -136,6 +145,26 @@ Input gather(const Input& in, const Moe::Share* s, int count, float* f, Q8Act* q
     return {f, q, in.cols};
 }
 
+// Rows [row0, row1) of the output of one expert, weighed, are added to out [n][n_embd] for its tokens. f and q:
+// the hidden layers of all experts.
+void Moe::add_down(const Pass& p, const Group& g, const Share* shares, int row0, int row1, const float* f, const Q8Act* q,
+                   float* work, float* out) const {
+    const Weight& down = g.expert->down;
+    const Input x{f + g.hidden, q + g.hidden / 32, down.cols()};
+    for (int row = row0; row < row1; row += kRowAlign) {
+        const int m = std::min(kRowAlign, row1 - row);
+        p.mul(down, x, g.count, row, row + m, work, kRowAlign);
+        for (int i = 0; i < g.count; ++i) {
+            const Share& s = shares[g.first + i];
+            const float* y = work + i * kRowAlign;
+            float* o = out + static_cast<size_t>(s.token) * down.t.rows + row;
+            for (int r = 0; r < m; ++r) {
+                o[r] += s.weight * y[r];
+            }
+        }
+    }
+}
+
 Scratch Moe::scratch(const Limits& limits) const {
     const size_t n = limits.batch;
     const size_t picked = n * static_cast<size_t>(n_used);
@@ -146,6 +175,10 @@ Scratch Moe::scratch(const Limits& limits) const {
                scratch_bytes<int>(1) + scratch_bytes<float>(hidden_size(n)) + scratch_bytes<Q8Act>(hidden_size(n) / 32);
     s.local = 2 * scratch_bytes<float>(experts.size()) + scratch_bytes<float>(n * cols) + scratch_bytes<Q8Act>(n * (cols / 32)) +
               scratch_bytes<float>(Mlp::work_size(n));
+    if (expert_norm) {
+        s.shared += 3 * scratch_bytes<float>(n * cols) + scratch_bytes<Q8Act>(n * (cols / 32));
+        s.local += scratch_bytes<float>(cols) + scratch_bytes<Q8Act>(cols / 32);
+    }
     return s;
 }
 
@@ -164,11 +197,35 @@ void Moe::forward(Pass& p, const Input& in) const {
     float* hf = p.shared<float>(hidden_size(batch));
     Q8Act* hq = p.shared<Q8Act>(hidden_size(batch) / 32);
 
+    // What the experts read, and the router for one token.
+    Input expert_in = in;
+    float* ef = nullptr;
+    Q8Act* eq = nullptr;
+    float* rf = nullptr;
+    Q8Act* rq = nullptr;
+    if (expert_norm) {
+        ef = p.shared<float>(batch * cols);
+        eq = in.q != nullptr ? p.shared<Q8Act>(batch * (cols / 32)) : nullptr;
+        rf = p.local<float>(cols);
+        rq = in.q != nullptr ? p.local<Q8Act>(cols / 32) : nullptr;
+        expert_in = {ef, eq, in.cols};
+    }
+
     float* logits = p.local<float>(experts.size());
     float* probs = p.local<float>(experts.size());
     const auto route = [&](int t0, int t1) {
         for (size_t t = static_cast<size_t>(t0); t < static_cast<size_t>(t1); ++t) {
-            const Input one{in.f + t * cols, in.q != nullptr ? in.q + t * (cols / 32) : nullptr, in.cols};
+            Input one{in.f + t * cols, in.q != nullptr ? in.q + t * (cols / 32) : nullptr, in.cols};
+            if (expert_norm) {
+                const float* x = p.residual() + t * cols;
+                apply_norm(p.ops(), expert_norm, x, ef + t * cols);
+                apply_norm(p.ops(), router_norm, x, rf);
+                if (in.q != nullptr) {
+                    p.ops().quantize_q8(ef + t * cols, eq + t * (cols / 32), cols);
+                    p.ops().quantize_q8(rf, rq, cols);
+                }
+                one = {rf, rq, in.cols};
+            }
             p.mul(router, one, 1, 0, router.rows(), logits, 0);
             choose(logits, probs, picks + t * used, weights + t * used);
             if (shared.up) {
@@ -222,38 +279,52 @@ void Moe::forward(Pass& p, const Input& in) const {
             if (row0 < row1) {
                 const bool int8 = p.takes_int8(e.up) && (!e.gate || p.takes_int8(e.gate));
                 const bool floats = !p.takes_int8(e.up) || (e.gate && !p.takes_int8(e.gate));
-                const Input x = gather(in, shares + g->first, g->count, floats ? gf : nullptr, int8 ? gq : nullptr);
+                const Input x = gather(g->expert == &shared ? in : expert_in, shares + g->first, g->count, floats ? gf : nullptr, int8 ? gq : nullptr);
                 e.hidden(p, x, g->count, row0, row1, work, hf + g->hidden, hq + g->hidden / 32);
             }
         }
     });
 
-    p.emit_rows(p.grain(down_work * kRowAlign) * kRowAlign, [&](int row0, int row1, float* out) {
+    const int down_grain = p.grain(down_work * kRowAlign) * kRowAlign;
+    const auto clear = [&](float* out, int row0, int row1) {
         for (size_t t = 0; t < batch; ++t) {
             std::fill(out + t * cols + row0, out + t * cols + row1, 0.0f);
         }
+    };
+    if (!expert_post) {
+        p.emit_rows(down_grain, [&](int row0, int row1, float* out) {
+            clear(out, row0, row1);
+            for (const Group* g = groups; g != end; ++g) {
+                add_down(p, *g, shares, row0, row1, hf, hq, work, out);
+            }
+        });
+        return;
+    }
+    // The two sums are normalised before they are added.
+    float* sum = p.shared<float>(batch * cols);
+    float* beside = p.shared<float>(batch * cols);
+    p.each(router.cols(), down_grain, [&](int row0, int row1) {
+        clear(sum, row0, row1);
+        clear(beside, row0, row1);
         for (const Group* g = groups; g != end; ++g) {
-            const Weight& down = g->expert->down;
-            const Input x{hf + g->hidden, hq + g->hidden / 32, down.cols()};
-            for (int row = row0; row < row1; row += kRowAlign) {
-                const int m = std::min(kRowAlign, row1 - row);
-                p.mul(down, x, g->count, row, row + m, work, kRowAlign);
-                for (int i = 0; i < g->count; ++i) {
-                    const Share& s = shares[g->first + i];
-                    const float* y = work + i * kRowAlign;
-                    float* o = out + static_cast<size_t>(s.token) * cols + row;
-                    for (int r = 0; r < m; ++r) {
-                        o[r] += s.weight * y[r];
-                    }
-                }
+            add_down(p, *g, shares, row0, row1, hf, hq, work, g->expert == &shared ? beside : sum);
+        }
+    });
+    p.each(n, p.grain(2 * in.cols), [&](int t0, int t1) {
+        for (size_t t = static_cast<size_t>(t0) * cols; t < static_cast<size_t>(t1) * cols; t += cols) {
+            apply_norm(p.ops(), expert_post, sum + t, sum + t);
+            apply_norm(p.ops(), shared_post, beside + t, beside + t);
+            for (size_t i = t; i < t + cols; ++i) {
+                sum[i] += beside[i];
             }
         }
     });
+    p.emit(sum);
 }
 
 } // namespace
 
-std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, uint32_t) {
+std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
     auto m = std::make_unique<Moe>();
     const uint64_t embd = hp.n_embd;
     const uint32_t count = f.u32("expert_count");
@@ -302,6 +373,10 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
         }
         x.down = f.weight("ffn_down_exps", ff, embd * count, e * embd, embd);
     }
+    m->output_scale = f.floats("ffn_down_exps.scale", count, Loader::Optional);
+    if (m->output_scale != nullptr && m->experts[0].down.bias != nullptr) {
+        f.fail("ffn_down_exps has a scale and a bias, which is not supported");
+    }
 
     const bool given = f.has_tensor("ffn_down_shexp.weight");
     if (arch.shared_expert == SharedExpert::None || (arch.shared_expert == SharedExpert::Optional && !given)) {
@@ -309,7 +384,15 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
     }
     Mlp& s = m->shared;
     s.activation = arch.activation;
-    if (f.has_tensor("ffn_gate_shexp.weight")) {
+    if (arch.shared_expert == SharedExpert::Beside) {
+        s.gate = f.weight("ffn_gate", embd, hp.n_ff[i]);
+        s.up = f.weight("ffn_up", embd, hp.n_ff[i]);
+        s.down = f.weight("ffn_down", hp.n_ff[i], embd);
+        m->router_norm = f.scaled_norm(f.floats("ffn_gate_inp.scale", embd), embd, 1.0f / std::sqrt(static_cast<float>(embd)));
+        m->expert_norm = f.norm("pre_ffw_norm_2", embd);
+        m->expert_post = f.norm("post_ffw_norm_2", embd);
+        m->shared_post = f.norm("post_ffw_norm_1", embd);
+    } else if (f.has_tensor("ffn_gate_shexp.weight")) {
         const uint64_t width = f.rows_in_file("ffn_up_shexp.weight");
         s.gate = f.weight("ffn_gate_shexp", embd, width);
         s.up = f.weight("ffn_up_shexp", embd, width);

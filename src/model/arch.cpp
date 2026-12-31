@@ -64,6 +64,10 @@ constexpr Arch kArchs[] = {
     Arch{"flint", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::Pattern).with(&Arch::sinks)
         .experts(G::FromFile, S::Added, false),
+    Arch{"gemma4", W::Sandwich, R::Halves, A::Gelu}
+        .with(&Arch::embed, kSqrtEmbd).qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Base10k).caps(0.0f, 30.0f)
+        .with(&Arch::unscaled).with(&Arch::norm_values).with(&Arch::keys_as_values).with(&Arch::shares_kv)
+        .with(&Arch::factors_full_only).experts(G::Softmax, S::Beside, true),
     Arch{"glm4", W::Sandwich, R::Pairs, A::Silu}.with(&Arch::fused_glu),
     Arch{"glm4moe", W::PreAlias, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).experts(G::Sigmoid, S::Added, false),
     Arch{"gpt-oss", W::PreAlias, R::Halves, A::ClampedSwiglu}

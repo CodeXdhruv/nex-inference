@@ -113,6 +113,9 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
         sliding.yarn = false;
         sliding.magnitude = 1.0f;
     }
+    if (arch.factors_full_only) {
+        sliding.factors = sliding.long_factors = nullptr;
+    }
     if (sliding.n_rot == 0 || sliding.n_rot % 2 != 0 || sliding.n_rot > hp.head_dim[1] || !(sliding.base > 0.0f)) {
         f.fail("invalid RoPE metadata for sliding window layers");
     }
@@ -131,6 +134,27 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
     }
 }
 
+void read_shared_kv(Loader& f, const Arch& arch, Hparams& hp) {
+    const uint32_t shared = arch.shares_kv ? f.u32("attention.shared_kv_layers", 0) : 0;
+    hp.kv_layer.resize(hp.n_layers);
+    for (uint32_t i = 0; i < hp.n_layers; ++i) {
+        hp.kv_layer[i] = i;
+        if (shared >= hp.n_layers || i < hp.n_layers - shared) {
+            continue;
+        }
+        // The last two layers with their own keys are a sliding and a full one, in this order.
+        const uint32_t own = hp.n_layers - shared;
+        const uint32_t from = hp.sliding[i] != 0 && own >= 2 ? own - 2 : own - 1;
+        if (hp.sliding[from] != hp.sliding[i] || hp.n_kv_heads[from] != hp.n_kv_heads[i]) {
+            f.fail("attention.shared_kv_layers: no layer of the same kind to share with");
+        }
+        hp.kv_layer[i] = from;
+    }
+    if (shared >= hp.n_layers) {
+        f.fail("invalid attention.shared_kv_layers");
+    }
+}
+
 } // namespace
 
 Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_tensors) {
@@ -145,6 +169,11 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
     }
     if (!f.ok()) {
         return hp; // the count of layers sizes everything below
+    }
+    // Bounded like the sizes of heads: it is multiplied by the number of layers.
+    hp.n_embd_per_layer = f.u32("embedding_length_per_layer_input", 0);
+    if (hp.n_embd_per_layer > kMaxHeadDim) {
+        f.fail("invalid embedding_length_per_layer_input");
     }
     hp.n_layers = blocks - extra;
     hp.n_extra_layers = extra;
@@ -187,9 +216,12 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
     }
     read_window(f, arch, hp);
     read_rope(f, arch, hp);
+    read_shared_kv(f, arch, hp);
 
     if (arch.scale_by_embd_layers != 0 && arch.scale_by_embd_layers == hp.n_layers) {
         hp.score_scale = 1.0f / std::sqrt(static_cast<float>(per_head));
+    } else if (arch.unscaled) {
+        hp.score_scale = 1.0f;
     } else if (arch.scale_from_key) {
         hp.score_scale = f.f32("attention.scale", 0.0f);
     }

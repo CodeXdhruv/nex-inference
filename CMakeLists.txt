@@ -50,6 +50,7 @@ add_library(eng STATIC
     src/backend/avx2/packed_plain.cpp
     src/ops/attention.cpp
     src/ops/gated_delta.cpp
+    src/ops/layer_inputs.cpp
     src/ops/mlp.cpp
     src/ops/moe.cpp
     src/ops/pass.cpp
