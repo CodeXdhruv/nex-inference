@@ -43,7 +43,7 @@ public:
 
     // Promises that only the largest logit of each token matters. The others may then be -infinity, which
     // saves reading almost half of the output matrix. The largest one is the same to the bit, and so are all
-    // that equal it.
+    // that equal it. While the cap above applies, every logit is computed.
     void set_best_only(bool on) { best_only_ = on; }
 
     State& state() { return state_; }

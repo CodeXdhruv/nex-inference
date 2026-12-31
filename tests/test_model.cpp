@@ -296,6 +296,16 @@ void test_best_only() {
             }
         }
         CHECK(left < want.size() / (m.backend->limits != nullptr ? 2 : 1) + 1);
+
+        // A low cap makes many logits equal, and then the first of them counts.
+        f.f32(std::string(arch) + ".final_logit_softcapping", 0.01f);
+        Model capped;
+        load(capped, f);
+        Executor exec;
+        init(exec, capped, {});
+        want = all_logits(exec, ids, 40);
+        exec.set_best_only(true);
+        CHECK(all_logits(exec, ids, 40) == want);
     }
 }
 

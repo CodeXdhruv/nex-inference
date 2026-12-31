@@ -170,7 +170,8 @@ void Executor::run(Worker& w, const Batch& b) {
     rest.hq += first * (n_embd / 32);
     Pass out(rest, w);
     const Input in = out.normalised(model_->output_norm);
-    if (best_only_ && slack_ != nullptr) {
+    const bool capped = logit_cap_ && hp.logit_cap != 0.0f; // can make different logits equal
+    if (best_only_ && slack_ != nullptr && !capped) {
         best_logits(out, in, b.logits);
         return;
     }
