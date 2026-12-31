@@ -125,6 +125,11 @@ struct BackendOps {
     void (*pack)(const Tensor* w, void* dst) = nullptr;
     void (*matmul_packed)(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n,
                           float* out, size_t out_stride, int row0, int row1) = nullptr;
+
+    // Rows [row0, row1) of an F16 matrix times n inputs that are x_stride floats apart, with the results of
+    // matmul to the bit. out[t * out_stride] receives row0 of input t.
+    void (*matmul_f16)(const Tensor* w, const float* x, size_t x_stride, int n, float* out, size_t out_stride,
+                       int row0, int row1) = nullptr;
 };
 
 // IEEE 754 binary16 <-> float32 conversion helpers.

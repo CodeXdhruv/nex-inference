@@ -1,4 +1,4 @@
-// Repacked K-quants against plain sums in double precision.
+// Repacked K-quants and batched F16 products against plain sums in double precision.
 #include "backend/backend.h"
 
 #include <algorithm>
@@ -159,6 +159,28 @@ void test_q5_k_values() {
     CHECK(f[5 * 32 + 31] == 0.5f * 31 - 4.0f);
 }
 
+void test_f16(const BackendOps& ops) {
+    constexpr int rows = 70;
+    for (int cols : {5, 48, 61}) {
+        const size_t stride = static_cast<size_t>(cols) + 2;
+        constexpr int n = 7;
+        std::normal_distribution<float> normal;
+        std::vector<uint16_t> w(static_cast<size_t>(cols * rows));
+        std::vector<float> x(stride * n);
+        for (uint16_t& v : w) v = f32_to_f16(normal(rng));
+        for (float& v : x) v = normal(rng);
+        const Tensor t{w.data(), TensorType::F16, static_cast<uint64_t>(cols), rows};
+        std::vector<float> out(n * rows);
+        ops.matmul_f16(&t, x.data(), stride, n, out.data(), rows, 0, 32);
+        ops.matmul_f16(&t, x.data(), stride, n, out.data() + 32, rows, 32, rows);
+        for (int i = 0; i < n; ++i) {
+            float one[rows];
+            ops.matmul(&t, &x[static_cast<size_t>(i) * stride], one, 0, rows);
+            CHECK(std::memcmp(one, &out[static_cast<size_t>(i * rows)], sizeof(one)) == 0);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -177,6 +199,7 @@ int main() {
         const Tensor uneven{nullptr, type, 300, 8};
         CHECK(ops->pack_bytes(&uneven) == 0);
     }
+    test_f16(*ops);
     std::puts("test_packed: PASS");
     return 0;
 }

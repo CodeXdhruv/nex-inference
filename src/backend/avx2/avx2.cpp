@@ -521,6 +521,56 @@ inline float dot_q6k_block(const Q6KBlock& blk, const float* xb,
     return d * hsum_f32(acc);
 }
 
+// Rows [row0, row1) times T inputs. Each weight is converted once for all of them. Every input is summed in
+// the same way whatever T is, so the results are the same too.
+template <int T>
+void f16_rows(const Tensor* w, const float* x, size_t x_stride, float* out, size_t out_stride, int row0, int row1) {
+    const size_t cols = static_cast<size_t>(w->cols);
+    for (int r = row0; r < row1; ++r) {
+        const auto* row = reinterpret_cast<const uint16_t*>(w->row(static_cast<uint64_t>(r)));
+        __m256 acc0[T];
+        __m256 acc1[T];
+        for (int t = 0; t < T; ++t) {
+            acc0[t] = acc1[t] = _mm256_setzero_ps();
+        }
+        size_t c = 0;
+        for (; c + 16 <= cols; c += 16) {
+            const __m256 w0 = load_f16x8(row + c);
+            const __m256 w1 = load_f16x8(row + c + 8);
+            for (int t = 0; t < T; ++t) {
+                const float* xt = x + static_cast<size_t>(t) * x_stride + c;
+                acc0[t] = fmadd_f32(w0, _mm256_loadu_ps(xt), acc0[t]);
+                acc1[t] = fmadd_f32(w1, _mm256_loadu_ps(xt + 8), acc1[t]);
+            }
+        }
+        for (int t = 0; t < T; ++t) {
+            float sum = hsum_f32(_mm256_add_ps(acc0[t], acc1[t]));
+            for (size_t i = c; i < cols; ++i) {
+                sum += load_f16(row[i]) * x[static_cast<size_t>(t) * x_stride + i];
+            }
+            out[static_cast<size_t>(t) * out_stride + static_cast<size_t>(r)] = sum;
+        }
+    }
+}
+
+void avx2_matmul_f16(const Tensor* w, const float* x, size_t x_stride, int n, float* out, size_t out_stride, int row0,
+                     int row1) {
+    constexpr int kTokens = 4;
+    constexpr int kBlock = 32; // rows that stay in the L2 cache while they meet all inputs
+    for (int r = row0; r < row1; r += kBlock) {
+        const int end = std::min(r + kBlock, row1);
+        int t = 0;
+        for (; t + kTokens <= n; t += kTokens) {
+            const size_t ts = static_cast<size_t>(t);
+            f16_rows<kTokens>(w, x + ts * x_stride, x_stride, out + ts * out_stride - row0, out_stride, r, end);
+        }
+        for (; t < n; ++t) {
+            const size_t ts = static_cast<size_t>(t);
+            f16_rows<1>(w, x + ts * x_stride, x_stride, out + ts * out_stride - row0, out_stride, r, end);
+        }
+    }
+}
+
 void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1) {
     const float* xf = static_cast<const float*>(x);
     const uint8_t* base = static_cast<const uint8_t*>(w->data);
@@ -547,21 +597,7 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
         break;
 
     case TensorType::F16:
-        for (int r = row0; r < row1; ++r) {
-            const uint16_t* row = reinterpret_cast<const uint16_t*>(base + static_cast<size_t>(r) * row_bytes);
-            __m256 acc0 = _mm256_setzero_ps();
-            __m256 acc1 = _mm256_setzero_ps();
-            uint64_t c = 0;
-            for (; c + 16 <= cols; c += 16) {
-                acc0 = fmadd_f32(load_f16x8(row + c), _mm256_loadu_ps(xf + c), acc0);
-                acc1 = fmadd_f32(load_f16x8(row + c + 8), _mm256_loadu_ps(xf + c + 8), acc1);
-            }
-            float sum = hsum_f32(_mm256_add_ps(acc0, acc1));
-            for (; c < cols; ++c) {
-                sum += load_f16(row[c]) * xf[c];
-            }
-            out[r] = sum;
-        }
+        f16_rows<1>(w, xf, 0, out, 0, row0, row1);
         break;
 
     case TensorType::Q8_0: {
@@ -794,6 +830,7 @@ const BackendOps* avx2_backend() {
         avx2_pack_bytes,
         avx2_pack,
         avx2_matmul_packed,
+        avx2_matmul_f16,
     };
     return &ops;
 }

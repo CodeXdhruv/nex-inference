@@ -51,6 +51,8 @@ void Pass::mul(const Weight& w, const Input& in, int row0, int row1, float* out,
     const bool int8 = takes_int8(w);
     if (int8 && w.packed != nullptr && c_.packed) {
         ops.matmul_packed(&w.t, w.packed, in.q, cols / 32, c_.n, out, stride, row0, row1);
+    } else if (w.t.type == TensorType::F16 && ops.matmul_f16 != nullptr) {
+        ops.matmul_f16(&w.t, in.f, cols, c_.n, out, stride, row0, row1);
     } else {
         const int block = c_.n == 1 ? row1 - row0 : kRowBlock;
         for (int r = row0; r < row1; r += block) {
