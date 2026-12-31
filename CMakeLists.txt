@@ -15,6 +15,18 @@ endif()
 
 add_compile_options(-Wall -Wextra -Wpedantic)
 
+# Leave out what a program does not use.
+if(NOT MSVC)
+    add_compile_options(-ffunction-sections -fdata-sections)
+    if(APPLE)
+        add_link_options(-Wl,-dead_strip)
+    else()
+        add_link_options(-Wl,--gc-sections)
+    endif()
+endif()
+
+find_package(Threads REQUIRED)
+
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
     add_compile_options(-mcpu=native)
 endif()
@@ -31,6 +43,7 @@ endif()
 # These run once, while loading or between answers.
 if(NOT MSVC)
     set_source_files_properties(
+        src/api/engine.cpp
         src/model/arch.cpp
         src/model/gguf.cpp
         src/model/hparams.cpp
@@ -48,6 +61,8 @@ if(NOT MSVC)
         src/text/jinja_parser.cpp
         src/text/json.cpp
         src/text/value.cpp
+        tools/nex.cpp
+        tools/nex_server.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
 endif()
 
@@ -90,6 +105,7 @@ add_library(eng STATIC
     src/api/engine.cpp
 )
 target_include_directories(eng PUBLIC include PRIVATE src)
+target_link_libraries(eng PUBLIC Threads::Threads)
 
 if(ENG_ENABLE_METAL AND APPLE)
     enable_language(OBJCXX)
