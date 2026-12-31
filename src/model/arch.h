@@ -28,6 +28,7 @@ enum class Activation : uint8_t {
     Relu,
     Relu2,
     ClampedSwiglu, // g sigmoid(1.702 g) (u + 1) with g <= 7 and |u| <= 7
+    Xielu,         // a square for x > 0, an exponential below; each layer has its own shape
 };
 
 enum class QkNorm : uint8_t {

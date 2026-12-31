@@ -114,6 +114,37 @@ std::vector<uint32_t> Loader::list(const char* key, uint32_t n, uint32_t fallbac
     return out;
 }
 
+float Loader::layer_f32(const char* key, uint32_t i) {
+    if (!has_key(key) && gguf_.get_kv(key) == nullptr) {
+        fail({"missing metadata key: ", key});
+    }
+    return layer_f32(key, i, 0.0f);
+}
+
+float Loader::layer_f32(const char* key, uint32_t i, float fallback) {
+    const GgufValue* v = has_key(key) ? find(key) : gguf_.get_kv(key);
+    float out = fallback;
+    if (v == nullptr) {
+        return out;
+    }
+    if (v->type != GgufType::Array) {
+        if (!v->as_f32(out)) {
+            fail({key, " is not a float"});
+        }
+    } else {
+        const GgufArray& a = std::get<GgufArray>(v->data);
+        if (a.elem_type != GgufType::F32 || a.count <= i) {
+            fail({key, " must have a float for every layer"});
+            return fallback;
+        }
+        std::memcpy(&out, a.raw.data() + 4 * static_cast<size_t>(i), 4);
+    }
+    if (!std::isfinite(out)) {
+        fail({key, " is not finite"});
+    }
+    return out;
+}
+
 Tensor Loader::take(const char* base, const char* suffix, uint64_t cols, uint64_t rows, Need need) {
     if (!ok()) {
         return {};

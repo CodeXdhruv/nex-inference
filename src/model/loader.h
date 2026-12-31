@@ -47,6 +47,10 @@ public:
     // n numbers or bools, usually one per layer. The file may hold a single one for all or an array with at least n.
     std::vector<uint32_t> list(const char* key, uint32_t n, uint32_t fallback);
 
+    // The entry for layer i, or the single value for all. Tried without the prefix too, which a few keys lack.
+    float layer_f32(const char* key, uint32_t i);
+    float layer_f32(const char* key, uint32_t i, float fallback);
+
     // Tensors. Names are relative to a layer after enter_layer(i): "attn_q" is then "blk.<i>.attn_q".
     enum Need { Required, Optional };
     void enter_layer(uint32_t i) { scope_ = "blk." + std::to_string(i) + "."; }

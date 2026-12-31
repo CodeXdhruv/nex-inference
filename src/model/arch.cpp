@@ -41,6 +41,7 @@ constexpr Arch kArchs[] = {
     Arch{"afmoe", W::Sandwich, R::Halves, A::Silu}
         .with(&Arch::embed, kSqrtEmbd).qk(QkNorm::Head).window(4, Arch::kFromFile, WindowRope::Same)
         .no_positions(NoRope::EveryFourth).with(&Arch::gated).experts(G::Sigmoid, S::Added, false),
+    Arch{"apertus", W::Pre, R::Halves, A::Xielu}.qk(QkNorm::Head).with(&Arch::plain_mlp).with(&Arch::untied),
     Arch{"arcee", W::Pre, R::Pairs, A::Relu2}.with(&Arch::plain_mlp),
     Arch{"bailingmoe", W::Pre, R::Pairs, A::Silu}.experts(G::Softmax, S::Added, false),
     Arch{"bailingmoe2", W::Pre, R::Halves, A::Silu}

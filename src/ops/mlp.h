@@ -9,6 +9,7 @@ namespace eng {
 struct Mlp final : Ffn {
     Weight gate, up, down;
     Activation activation = Activation::Silu;
+    float shape[4] = {}; // of the activation, if it has parameters
 
     Scratch scratch(const Limits& limits) const override;
     void forward(Pass& p, const Input& in) const override;
@@ -22,6 +23,7 @@ struct Mlp final : Ffn {
 };
 
 // out[i] = act(gate[i]) * up[i]; without `up`, act(gate[i]).
-void activate(const BackendOps& ops, Activation a, const float* gate, const float* up, float* out, int n);
+void activate(const BackendOps& ops, Activation a, const float* gate, const float* up, float* out, int n,
+              const float* shape = nullptr);
 
 } // namespace eng

@@ -25,6 +25,20 @@ void apply(const float* gate, const float* up, float* out, int n, F act) {
     }
 }
 
+float softplus(float x) {
+    return x > 0.0f ? x + std::log1p(std::exp(-x)) : std::log1p(std::exp(x));
+}
+
+void load_shape(Loader& f, uint32_t i, Mlp& m) {
+    if (m.activation == Activation::Xielu) {
+        const float beta = f.layer_f32("xielu.beta", i);
+        m.shape[0] = softplus(f.layer_f32("xielu.alpha_p", i));
+        m.shape[1] = beta + softplus(f.layer_f32("xielu.alpha_n", i));
+        m.shape[2] = beta;
+        m.shape[3] = f.layer_f32("xielu.eps", i);
+    }
+}
+
 } // namespace
 
 std::unique_ptr<Ffn> load_mlp(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
@@ -42,10 +56,12 @@ std::unique_ptr<Ffn> load_mlp(Loader& f, const Arch& arch, const Hparams& hp, ui
         m->up = f.weight("ffn_up", embd, ff);
     }
     m->down = f.weight("ffn_down", ff, embd);
+    load_shape(f, i, *m);
     return m;
 }
 
-void activate(const BackendOps& ops, Activation a, const float* gate, const float* up, float* out, int n) {
+void activate(const BackendOps& ops, Activation a, const float* gate, const float* up, float* out, int n,
+              const float* shape) {
     switch (a) {
     case Activation::Silu:
         if (up != nullptr) {
@@ -68,6 +84,11 @@ void activate(const BackendOps& ops, Activation a, const float* gate, const floa
             const float g = std::min(gate[i], 7.0f);
             out[i] = g / (1.0f + std::exp(-1.702f * g)) * (std::clamp(up[i], -7.0f, 7.0f) + 1.0f);
         }
+        break;
+    case Activation::Xielu:
+        apply(gate, up, out, n, [&](float x) {
+            return x > 0.0f ? shape[0] * x * x + shape[2] * x : (std::expm1(std::min(x, shape[3])) - x) * shape[1] + shape[2] * x;
+        });
         break;
     }
 }
@@ -94,9 +115,9 @@ void Mlp::hidden(const Pass& p, const Input& in, int tokens, int row0, int row1,
         for (size_t t = 0; t < n; ++t) {
             float* o = u + t * stride;
             if (gate) {
-                activate(p.ops(), activation, g + t * stride, o, o, m);
+                activate(p.ops(), activation, g + t * stride, o, o, m, shape);
             } else {
-                activate(p.ops(), activation, o, nullptr, o, m);
+                activate(p.ops(), activation, o, nullptr, o, m, shape);
             }
             if (int8) {
                 p.ops().quantize_q8(o, q + (t * width + static_cast<size_t>(row)) / 32, static_cast<uint64_t>(m));
