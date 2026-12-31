@@ -260,6 +260,15 @@ union Sum {
 constexpr size_t kBlocks = 64; // blocks of 32 columns that are multiplied before going to the next rows
 constexpr size_t kTokens = 32; // tokens that see the same rows in turn
 
+// The weights of a single token come from memory, and are asked for this many bytes before they are needed:
+// measured 10 to 40 % faster than leaving it to the processor, and equal from 2 to 4 KB.
+constexpr size_t kAhead = 3072;
+inline void prefetch(const uint8_t* p, size_t size) {
+    for (size_t i = 0; i < size; i += 64) {
+        _mm_prefetch(reinterpret_cast<const char*>(p + i), _MM_HINT_T0);
+    }
+}
+
 // For 4 blocks b and both halves h, 32-bit lane 4 h + b has two sums of 16 bits, each over the 8 columns of
 // that half which share a lane in the kernel, times k.
 inline __m256i lane_sums(const Q8Act* x, int k) {
@@ -312,6 +321,9 @@ void multiply(const typename F::Group* g, size_t n_super, const Q8Act* x, size_t
             acc[t] = _mm256_setzero_ps();
         }
         for (int b = 0; b < 8; ++b) {
+            if constexpr (T == 1) {
+                prefetch(reinterpret_cast<const uint8_t*>(g) + kAhead + sizeof(*g) / 8 * static_cast<size_t>(b), sizeof(*g) / 8);
+            }
             __m256i dot16[T];
             __m256i dot32[T];
             repeat<kSteps>([&](auto s) {
