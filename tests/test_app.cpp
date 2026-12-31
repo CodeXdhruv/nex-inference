@@ -52,6 +52,10 @@ struct Tree {
         std::fwrite(content.data(), 1, content.size(), f);
         std::fclose(f);
     }
+    void link(const std::string& name, const char* target) {
+        made.push_back(root + "/" + name);
+        CHECK(::symlink(target, made.back().c_str()) == 0);
+    }
 };
 
 void put(std::string& out, uint64_t v, size_t bytes) {
@@ -111,7 +115,8 @@ void test_models() {
     t.file("blobs/sha256-14", "GGUF");
     t.file("a/b/File-Q4.GGUF", gguf("qwen2", 999));
     t.file("a/b/readme.txt", "x");
-    CHECK(::symlink("b", (t.root + "/a/again").c_str()) == 0 && ::symlink("b/File-Q4.GGUF", (t.root + "/a/link.gguf").c_str()) == 0);
+    t.link("a/again", "b");
+    t.link("a/link.gguf", "b/File-Q4.GGUF");
     CHECK(::setenv("NEX_MODELS_DIR", t.root.c_str(), 1) == 0 && ::setenv("HOME", (t.root + "/home").c_str(), 1) == 0);
 
     std::string list;
