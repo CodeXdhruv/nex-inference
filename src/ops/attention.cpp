@@ -40,16 +40,15 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
     a->n_heads = static_cast<int>(hp.n_heads[i]);
     a->n_kv_heads = static_cast<int>(hp.n_kv_heads[i]);
     a->head_dim = static_cast<int>(dim);
-    a->q_step = arch.gate_in_q ? 2 * a->head_dim : a->head_dim;
 
-    const uint64_t q_rows = arch.gate_in_q ? 2 * q_dim : q_dim;
-    if (f.has_tensor("attn_qkv.weight")) {
-        const uint64_t all = q_rows + 2 * kv_dim;
-        a->q = f.weight("attn_qkv", embd, all, 0, q_rows);
-        a->k = f.weight("attn_qkv", embd, all, q_rows, kv_dim);
-        a->v = f.weight("attn_qkv", embd, all, q_rows + kv_dim, kv_dim);
+    a->gate_in_q = arch.gate_in_q;
+    if (f.has_tensor("attn_qkv.weight") && !a->gate_in_q) {
+        const uint64_t all = q_dim + 2 * kv_dim;
+        a->q = f.weight("attn_qkv", embd, all, 0, q_dim);
+        a->k = f.weight("attn_qkv", embd, all, q_dim, kv_dim);
+        a->v = f.weight("attn_qkv", embd, all, q_dim + kv_dim, kv_dim);
     } else {
-        a->q = f.weight("attn_q", embd, q_rows);
+        a->q = f.weight("attn_q", embd, a->gate_in_q ? 2 * q_dim : q_dim);
         a->k = f.weight("attn_k", embd, kv_dim);
         a->v = f.weight("attn_v", embd, kv_dim);
     }
@@ -91,17 +90,20 @@ Scratch Attention::scratch(const Limits& limits) const {
     const size_t q_dim = static_cast<size_t>(n_heads) * static_cast<size_t>(head_dim);
     const size_t kv_dim = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
     Scratch s;
-    s.shared = scratch_bytes<float>(n * q.t.rows) + 2 * scratch_bytes<float>(n * q_dim) + 2 * scratch_bytes<float>(n * kv_dim) + scratch_bytes<Q8Act>(n * (q_dim / 32));
+    s.shared = 3 * scratch_bytes<float>(n * q_dim) + 2 * scratch_bytes<float>(n * kv_dim) + scratch_bytes<Q8Act>(n * (q_dim / 32));
+    if (gate_in_q) {
+        s.shared += scratch_bytes<float>(n * 2 * q_dim);
+    }
     s.local = scratch_bytes<float>(limits.ctx);
     return s;
 }
 
-void Attention::norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads, int step) const {
+void Attention::norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads) const {
     if (!norm) {
         return;
     }
     Norm one = norm;
-    for (int h = 0; h < heads; ++h, x += step) {
+    for (int h = 0; h < heads; ++h, x += head_dim) {
         apply_norm(ops, one, x, x);
         if (norm_per_head) {
             one.w += head_dim;
@@ -117,20 +119,20 @@ void Attention::place(Pass& p, uint32_t t, float* qt, float* kt) const {
             apply_norm(p.ops(), k_norm, kt, kt);
         }
     } else if (norm_place == HeadNorm) {
-        norm_heads(p.ops(), q_norm, qt, n_heads, q_step);
-        norm_heads(p.ops(), k_norm, kt, n_kv_heads, head_dim);
+        norm_heads(p.ops(), q_norm, qt, n_heads);
+        norm_heads(p.ops(), k_norm, kt, n_kv_heads);
     }
     if (rope >= 0) {
         const RopeAngles& a = p.rope(rope);
         const size_t first = static_cast<size_t>(t) * static_cast<size_t>(a.half);
         for (int h = 0; h < n_heads + n_kv_heads; ++h) {
-            float* x = h < n_heads ? qt + h * q_step : kt + (h - n_heads) * head_dim;
+            float* x = h < n_heads ? qt + h * head_dim : kt + (h - n_heads) * head_dim;
             rotate(x, a.cos + first, a.sin + first, a.half, a.pairs);
         }
     }
     if (norm_place == HeadNormAfterRope) {
-        norm_heads(p.ops(), q_norm, qt, n_heads, q_step);
-        norm_heads(p.ops(), k_norm, kt, n_kv_heads, head_dim);
+        norm_heads(p.ops(), q_norm, qt, n_heads);
+        norm_heads(p.ops(), k_norm, kt, n_kv_heads);
     }
     if (temperature != 0.0f) {
         const float s = 1.0f + temperature * std::log(1.0f + static_cast<float>((p.pos() + t) / temperature_ctx));
@@ -140,12 +142,11 @@ void Attention::place(Pass& p, uint32_t t, float* qt, float* kt) const {
     }
 }
 
-// Scales the output of head h by its gate. `g` holds the gate inputs of one token: a row of `gate` or of `q`.
+// Scales the output of head h by its gate. `g` holds the gate inputs of one token.
 void Attention::apply_gate(const float* g, int h, float* o) const {
-    const bool one_per_head = gate && gate.rows() == n_heads;
-    g += gate ? (one_per_head ? h : h * head_dim) : h * q_step + head_dim;
+    const bool one_per_head = gate.rows() == n_heads;
     for (int d = 0; d < head_dim; ++d) {
-        o[d] *= 1.0f / (1.0f + std::exp(-g[one_per_head ? 0 : d]));
+        o[d] *= 1.0f / (1.0f + std::exp(-g[one_per_head ? h : h * head_dim + d]));
     }
 }
 
@@ -189,23 +190,29 @@ void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
     const size_t qd = static_cast<size_t>(q_dim);
     const size_t kd = static_cast<size_t>(n_kv_heads) * static_cast<size_t>(head_dim);
     const size_t batch = static_cast<size_t>(n);
-    const size_t qw = q.t.rows; // qd, or more if q holds gates
-    float* qs = p.shared<float>(batch * qw);
+    float* qs = p.shared<float>(batch * qd);
     float* ks = p.shared<float>(batch * kd);
     float* vs = p.shared<float>(batch * kd);
     float* os = p.shared<float>(batch * qd);
-    float* gs = gate ? p.shared<float>(batch * qd) : nullptr;
+    float* gs = gate || gate_in_q ? p.shared<float>(batch * qd) : nullptr;
+    float* both = gate_in_q ? p.shared<float>(batch * 2 * qd) : nullptr;
 
-    if (gate) {
-        p.project({{&q, qs, qw}, {&k, ks, kd}, {&v, vs, kd}, {&gate, gs, gate.t.rows}}, in);
+    if (gate_in_q) {
+        p.project({{&q, both, 2 * qd}, {&k, ks, kd}, {&v, vs, kd}}, in);
+    } else if (gate) {
+        p.project({{&q, qs, qd}, {&k, ks, kd}, {&v, vs, kd}, {&gate, gs, gate.t.rows}}, in);
     } else {
-        p.project({{&q, qs, qw}, {&k, ks, kd}, {&v, vs, kd}}, in);
+        p.project({{&q, qs, qd}, {&k, ks, kd}, {&v, vs, kd}}, in);
     }
 
     p.each(n, p.grain(8 * (q_dim + static_cast<int>(kd))), [&](int t0, int t1) {
         for (int t = t0; t < t1; ++t) {
             const size_t i = static_cast<size_t>(t);
-            place(p, static_cast<uint32_t>(t), qs + i * qw, ks + i * kd);
+            for (size_t d = 0; gate_in_q && d < qd; d += static_cast<size_t>(head_dim)) {
+                std::copy_n(both + 2 * (i * qd + d), head_dim, qs + i * qd + d);
+                std::copy_n(both + 2 * (i * qd + d) + head_dim, head_dim, gs + i * qd + d);
+            }
+            place(p, static_cast<uint32_t>(t), qs + i * qd, ks + i * kd);
             kv.store(p.pos() + static_cast<uint32_t>(t), ks + i * kd, vs + i * kd);
         }
     });
@@ -223,10 +230,9 @@ void Attention::forward(Pass& p, const Input& in, LayerState& state) const {
             const int t1 = (i % runs + 1) * n / runs;
             for (int t = i % runs * n / runs; t < t1; ++t) {
                 const size_t at = static_cast<size_t>(t) * qd + static_cast<size_t>(h) * static_cast<size_t>(head_dim);
-                const float* qh = qs + static_cast<size_t>(t) * qw + static_cast<size_t>(h) * static_cast<size_t>(q_step);
-                attend(p, kv, h, p.pos() + static_cast<uint32_t>(t), qh, os + at, scores);
-                if (gate || q_step != head_dim) {
-                    apply_gate(gate ? gs + static_cast<size_t>(t) * gate.t.rows : qs + static_cast<size_t>(t) * qw, h, os + at);
+                attend(p, kv, h, p.pos() + static_cast<uint32_t>(t), qs + at, os + at, scores);
+                if (gs != nullptr) {
+                    apply_gate(gs + static_cast<size_t>(t) * (gate ? gate.t.rows : qd), h, os + at);
                 }
                 if (hq != nullptr && whole_blocks) {
                     p.ops().quantize_q8(os + at, hq + at / 32, static_cast<uint64_t>(head_dim));

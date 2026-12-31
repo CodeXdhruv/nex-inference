@@ -10,7 +10,7 @@ namespace eng {
 struct Attention final : Mixer {
     Weight q, k, v, out;
     Weight gate; // sigmoid(gate x input) scales each head (n_heads rows) or each value (n_heads * head_dim rows)
-    int q_step = 0; // rows of q per head: head_dim, or twice that if a gate for each value follows the query
+    bool gate_in_q = false; // instead, q has twice the rows: for each head a query and then a gate for each value
     int n_heads = 0;
     int n_kv_heads = 0;
     int head_dim = 0;
@@ -32,7 +32,7 @@ struct Attention final : Mixer {
     void forward(Pass& p, const Input& in, LayerState& state) const override;
 
 private:
-    void norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads, int step) const;
+    void norm_heads(const BackendOps& ops, const Norm& norm, float* x, int heads) const;
     void place(Pass& p, uint32_t t, float* q, float* k) const;
     void apply_gate(const float* g, int head, float* o) const;
     void attend(Pass& p, const KvState& kv, int head, uint32_t pos, const float* q, float* o, float* scores) const;
