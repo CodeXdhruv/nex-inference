@@ -301,7 +301,7 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
     case TensorType::Q4_K:
     case TensorType::Q5_K:
     case TensorType::Q6_K:
-        scalar_backend()->matmul_q8(w, x, out, row0, row1); // slow: the loader repacks these, see packed_k.cpp
+        packed_kernel_k(w->type)->matmul(w, nullptr, x, 0, 1, out + row0, 0, row0, row1);
         break;
 
     case TensorType::F32:
@@ -809,7 +809,16 @@ void avx2_pack(const Tensor* w, void* dst) {
 
 void avx2_matmul_packed(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out,
                         size_t out_stride, int row0, int row1) {
-    packed_kernel(w->type)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
+    if (packed != nullptr || packed_kernel_k(w->type) != nullptr) {
+        packed_kernel(w->type)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
+        return;
+    }
+    constexpr int kBlock = 16; // rows that stay in the L1 cache while they meet all inputs
+    for (int r = row0; r < row1; r += kBlock) {
+        for (size_t t = 0; t < static_cast<size_t>(n); ++t) {
+            avx2_matmul_q8(w, x + t * x_stride, out + t * out_stride - row0, r, std::min(r + kBlock, row1));
+        }
+    }
 }
 
 } // namespace

@@ -216,8 +216,8 @@ void fake_matmul_packed(const Tensor* w, const void* packed, const Q8Act* x, siz
     CHECK(row0 % 32 == 0 && (row1 % 32 == 0 || static_cast<uint64_t>(row1) == w->rows));
     CHECK(reinterpret_cast<uintptr_t>(packed) % 64 == 0);
     std::vector<uint8_t> plain(fake_pack_bytes(w));
-    for (size_t i = 0; i < plain.size(); ++i) plain[i] = static_cast<uint8_t>(~static_cast<const uint8_t*>(packed)[i]);
-    const Tensor t{plain.data(), w->type, w->cols, w->rows};
+    for (size_t i = 0; i < plain.size() && packed != nullptr; ++i) plain[i] = static_cast<uint8_t>(~static_cast<const uint8_t*>(packed)[i]);
+    const Tensor t{packed != nullptr ? plain.data() : w->data, w->type, w->cols, w->rows};
     std::vector<float> row(w->rows);
     for (int i = 0; i < n; ++i) {
         fake_matmul_q8(&t, x + static_cast<size_t>(i) * x_stride, row.data(), row0, row1);

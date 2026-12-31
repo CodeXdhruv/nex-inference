@@ -49,8 +49,8 @@ void Pass::mul(const Weight& w, const Input& in, int tokens, int row0, int row1,
     const size_t cols = static_cast<size_t>(in.cols);
     const size_t n = static_cast<size_t>(tokens);
     const bool int8 = takes_int8(w);
-    if (int8 && w.packed != nullptr && c_.packed) {
-        ops.matmul_packed(&w.t, w.packed, in.q, cols / 32, tokens, out, stride, row0, row1);
+    if (int8 && ops.pack_bytes != nullptr && ops.pack_bytes(&w.t) != 0) {
+        ops.matmul_packed(&w.t, c_.packed ? w.packed : nullptr, in.q, cols / 32, tokens, out, stride, row0, row1);
     } else if (w.t.type == TensorType::F16 && ops.matmul_f16 != nullptr) {
         ops.matmul_f16(&w.t, in.f, cols, tokens, out, stride, row0, row1);
     } else {

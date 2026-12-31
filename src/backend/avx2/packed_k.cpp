@@ -30,9 +30,20 @@ inline __m256i mask8(__m256i v, int mask) {
 inline __m256i or8(__m256i a, __m256i b) {
     return _mm256_or_si256(a, b);
 }
+// Shifts bytes, if the bits that leave one are masked off before (shl) or after (shr).
 template <int N>
 inline __m256i shr(__m256i v) {
     return _mm256_srli_epi16(v, N);
+}
+template <int N>
+inline __m256i shl(__m256i v) {
+    return _mm256_slli_epi16(v, N);
+}
+inline __m256i shr(__m256i v, int n) {
+    return _mm256_srl_epi16(v, _mm_cvtsi32_si128(n));
+}
+inline void save(void* p, __m256i v) {
+    _mm256_store_si256(static_cast<__m256i*>(p), v);
 }
 inline __m256i broadcast4(const void* p) {
     int32_t v = 0;
@@ -62,24 +73,34 @@ inline void repeat(Fn&& fn) {
     repeat(fn, std::make_integer_sequence<int, N>{});
 }
 
-// Adds (w & mask) << shift to the 4 bytes of row r in a vector; a negative shift goes to the right.
-inline void put(uint8_t* p, int r, uint32_t w, uint32_t mask, int shift) {
-    uint32_t v = 0;
-    std::memcpy(&v, p + 4 * r, sizeof(v));
-    w &= mask * 0x01010101u;
-    v |= shift < 0 ? w >> -shift : w << shift;
-    std::memcpy(p + 4 * r, &v, sizeof(v));
+// out[i] receives columns 4 i .. 4 i + 3 of the 16 bytes at `offset` in each of 8 rows.
+inline void columns(const uint8_t* const* rows, size_t offset, __m256i* out) {
+    __m256i v[4];
+    for (int i = 0; i < 4; ++i) {
+        const auto at = [&](int r) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(rows[r] + offset)); };
+        v[i] = _mm256_inserti128_si256(_mm256_castsi128_si256(at(i)), at(i + 4), 1);
+    }
+    const __m256i lo01 = _mm256_unpacklo_epi32(v[0], v[1]);
+    const __m256i hi01 = _mm256_unpackhi_epi32(v[0], v[1]);
+    const __m256i lo23 = _mm256_unpacklo_epi32(v[2], v[3]);
+    const __m256i hi23 = _mm256_unpackhi_epi32(v[2], v[3]);
+    out[0] = _mm256_unpacklo_epi64(lo01, lo23);
+    out[1] = _mm256_unpackhi_epi64(lo01, lo23);
+    out[2] = _mm256_unpacklo_epi64(hi01, hi23);
+    out[3] = _mm256_unpackhi_epi64(hi01, hi23);
 }
-inline uint32_t get4(const uint8_t* p, int shift, uint32_t mask) {
-    uint32_t v = 0;
-    std::memcpy(&v, p, sizeof(v));
-    return (v >> shift) & (mask * 0x01010101u);
+
+// The same byte of 4 rows side by side, for the 4 bytes that each row has in a vector of columns().
+inline __m256i by_byte(__m256i v) {
+    return _mm256_shuffle_epi8(v, _mm256_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
+                                                   0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15));
 }
 
 // A format has
 //   Group     8 rows x 256 columns
 //   weights   unpacks step s: columns 4 s .. 4 s + 3 of a block of 32 for all rows, as unsigned bytes
-//   store     packs those of row r, one per byte of w
+//   store     packs those of all 8 steps
+//   read      gets them from the file: q holds the columns() of 32-byte pieces of the blocks, from kFirst on
 //   kFlush    steps whose products fit into 16 bits when added up. A step adds two products of a weight and
 //             an activation (-128 .. 127) to every 16-bit lane.
 //   scales    the factor of the lanes after a flush
@@ -105,13 +126,20 @@ struct MinFormat {
         return _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(s), spread);
     }
 
-    template <typename Block>
-    static void store_scales(const Block& b, int r, Group& g) {
-        g.d[r] = b.d;
-        g.dmin[r] = b.dmin;
-        for (int j = 0; j < 8; ++j) {
-            get_scale_min_k4(j, b.scales, g.scales[j][r], g.mins[j][r]);
-        }
+    // See get_scale_min_k4.
+    static void store_scales(const uint8_t* const* rows, Group& g) {
+        static_assert(offsetof(Q4KBlock, scales) == 4 && offsetof(Q5KBlock, scales) == 4 && offsetof(Group, dmin) == 16);
+        __m256i v[4];
+        columns(rows, 0, v);
+        const __m256i d = _mm256_packus_epi32(_mm256_and_si256(v[0], _mm256_set1_epi32(0xFFFF)), _mm256_srli_epi32(v[0], 16));
+        save(g.d, _mm256_permute4x64_epi64(d, 0xD8));
+        const auto put = [](uint8_t(*to)[kRows], __m256i four) {
+            save(to, _mm256_permutevar8x32_epi32(by_byte(four), _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7)));
+        };
+        put(g.scales, mask8(v[1], 0x3F));
+        put(g.mins, mask8(v[2], 0x3F));
+        put(g.scales + 4, or8(mask8(v[3], 0x0F), mask8(shr<2>(v[1]), 0x30)));
+        put(g.mins + 4, or8(mask8(shr<4>(v[3]), 0x0F), mask8(shr<2>(v[2]), 0x30)));
     }
 };
 
@@ -123,8 +151,14 @@ struct Q4K : MinFormat<4> {
         const __m256i v = load(q + s / 2 * 32);
         return mask8(s % 2 == 0 ? v : shr<4>(v), 0x0F);
     }
-    static void store(uint8_t* q, int s, int r, uint32_t w) { put(q + s / 2 * 32, r, w, 0x0F, s % 2 * 4); }
-    static uint32_t read(const Block& b, int j, int s) { return get4(b.qs + j / 2 * 32 + 4 * s, j % 2 * 4, 0x0F); }
+    static void store(uint8_t* q, const __m256i* w) {
+        for (int i = 0; i < 4; ++i) {
+            save(q + i * 32, or8(w[2 * i], shl<4>(w[2 * i + 1])));
+        }
+    }
+    static constexpr size_t kFirst = offsetof(Block, qs);
+    static constexpr int kPieces = 4;
+    static __m256i read(const __m256i (*q)[kSteps], int b, int s) { return mask8(shr(q[b / 2][s], b % 2 * 4), 0x0F); }
 };
 
 // Five vectors hold steps 0 to 4 in their low 5 bits; their high bits hold steps 5, 6 and 7:
@@ -146,21 +180,17 @@ struct Q5K : MinFormat<5> {
         const __m256i low = shr<2>(mask8(load(q + 96), 0x20));
         return shr<3>(or8(mask8(load(q + 128), 0xE0), or8(mid, low)));
     }
-    static void store(uint8_t* q, int s, int r, uint32_t w) {
-        if (s < 5) {
-            put(q + s * 32, r, w, 0x1F, 0);
-        } else if (s < 7) {
-            q += (s - 5) * 64;
-            put(q, r, w, 0x1C, 3);
-            put(q + 32, r, w, 0x03, 6);
-        } else {
-            put(q + 128, r, w, 0x1C, 3);
-            put(q + 32, r, w, 0x02, 4);
-            put(q + 96, r, w, 0x01, 5);
-        }
+    static void store(uint8_t* q, const __m256i* w) {
+        save(q, or8(w[0], shl<3>(mask8(w[5], 0x1C))));
+        save(q + 32, or8(w[1], or8(shl<6>(mask8(w[5], 0x03)), shl<4>(mask8(w[7], 0x02)))));
+        save(q + 64, or8(w[2], shl<3>(mask8(w[6], 0x1C))));
+        save(q + 96, or8(w[3], or8(shl<6>(mask8(w[6], 0x03)), shl<5>(mask8(w[7], 0x01)))));
+        save(q + 128, or8(w[4], shl<3>(mask8(w[7], 0x1C))));
     }
-    static uint32_t read(const Block& b, int j, int s) {
-        return get4(b.qs + j / 2 * 32 + 4 * s, j % 2 * 4, 0x0F) | get4(b.qh + 4 * s, j, 0x01) << 4;
+    static constexpr size_t kFirst = offsetof(Block, qh);
+    static constexpr int kPieces = 5;
+    static __m256i read(const __m256i (*q)[kSteps], int b, int s) {
+        return or8(mask8(shr(q[1 + b / 2][s], b % 2 * 4), 0x0F), shl<4>(mask8(shr(q[0][s], b), 0x01)));
     }
 };
 
@@ -188,32 +218,37 @@ struct Q6K {
         const __m256i low = or8(shr<2>(mask8(load(q + 64), 0xC0)), mask8(load(q + 32), 0xC0));
         return shr<2>(or8(shr<2>(low), mask8(load(q), 0xC0)));
     }
-    static void store(uint8_t* q, int s, int r, uint32_t w) {
-        q += s / 4 * 96;
-        w ^= 0x3F3F3F3Fu;
-        if (s % 4 < 3) {
-            put(q + s % 4 * 32, r, w, 0x3F, 0);
-        } else {
-            put(q, r, w, 0x30, 2);
-            put(q + 32, r, w, 0x0C, 4);
-            put(q + 64, r, w, 0x03, 6);
+    static void store(uint8_t* q, const __m256i* w) {
+        for (int i = 0; i < 2; ++i, q += 96, w += 4) {
+            save(q, or8(w[0], shl<2>(mask8(w[3], 0x30))));
+            save(q + 32, or8(w[1], shl<4>(mask8(w[3], 0x0C))));
+            save(q + 64, or8(w[2], shl<6>(mask8(w[3], 0x03))));
         }
     }
-    static uint32_t read(const Block& b, int j, int s) {
-        const int part = j % 4; // see dequantize
-        return get4(b.ql + j / 4 * 64 + part % 2 * 32 + 4 * s, part / 2 * 4, 0x0F) |
-               get4(b.qh + j / 4 * 32 + 4 * s, part * 2, 0x03) << 4;
+    static constexpr size_t kFirst = offsetof(Block, ql);
+    static constexpr int kPieces = 6;
+    static __m256i read(const __m256i (*q)[kSteps], int b, int s) {
+        const int part = b % 4; // see dequantize_row
+        const __m256i low = mask8(shr(q[b / 4 * 2 + part % 2][s], part / 2 * 4), 0x0F);
+        const __m256i high = mask8(shr(q[4 + b / 4][s], part * 2), 0x03);
+        return _mm256_xor_si256(or8(low, shl<4>(high)), _mm256_set1_epi8(0x3F));
     }
 
     static __m256i scales(const Group& g, int b, int half) {
         const __m256i v = _mm256_cvtepi8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(g.scales[b])));
         return half == 0 ? _mm256_unpacklo_epi16(v, v) : _mm256_unpackhi_epi16(v, v);
     }
-    static void store_scales(const Block& b, int r, Group& g) {
-        g.d[r] = -f16_to_f32(b.d);
-        for (int j = 0; j < 16; ++j) {
-            g.scales[j / 2][r / 4 * 8 + j % 2 * 4 + r % 4] = b.scales[j];
+    static void store_scales(const uint8_t* const* rows, Group& g) {
+        __m256i v[4];
+        columns(rows, offsetof(Block, scales), v);
+        for (int i = 0; i < 4; ++i) {
+            save(g.scales[2 * i], _mm256_permute4x64_epi64(by_byte(v[i]), 0xD8));
         }
+        alignas(16) uint16_t d[kRows];
+        for (int r = 0; r < kRows; ++r) {
+            std::memcpy(&d[r], rows[r] + offsetof(Block, d), sizeof(d[r]));
+        }
+        _mm256_store_ps(g.d, _mm256_xor_ps(load_f16x8(d), _mm256_set1_ps(-0.0f)));
     }
 };
 
@@ -328,35 +363,78 @@ void multiply(const typename F::Group* g, size_t n_super, const Q8Act* x, size_t
     }
 }
 
-// A single token goes along whole rows, because the weights come from memory. In a batch, each piece of a
-// group of rows stays in the L1 cache until kTokens tokens have used it.
+// Repacks blocks [first, first + n) of 8 rows from r on and returns dst. Missing rows repeat the last one.
+template <typename F>
+const typename F::Group* pack_rows(const Tensor* w, uint64_t r, size_t first, size_t n, void* dst) {
+    using Block = typename F::Block;
+    const uint8_t* rows[kRows];
+    for (uint64_t i = 0; i < kRows; ++i) {
+        rows[i] = w->row(std::min(r + i, w->rows - 1)) + first * sizeof(Block);
+    }
+    auto* groups = static_cast<typename F::Group*>(dst);
+    for (auto* g = groups; g != groups + n; ++g) {
+        F::store_scales(rows, *g);
+        __m256i q[F::kPieces][kSteps];
+        for (int i = 0; i < 2 * F::kPieces; ++i) {
+            columns(rows, F::kFirst + static_cast<size_t>(i) * 16, q[i / 2] + i % 2 * 4);
+        }
+        for (int b = 0; b < 8; ++b) {
+            __m256i v[kSteps];
+            for (int s = 0; s < kSteps; ++s) {
+                v[s] = F::read(q, b, s);
+            }
+            F::store(g->qs[b], v);
+        }
+        for (const uint8_t*& row : rows) {
+            row += sizeof(Block);
+        }
+    }
+    return groups;
+}
+
+// In a batch, each piece of a group of rows stays in the L1 cache until kTokens tokens have used it. A single
+// token goes along whole rows, because the weights come from memory. Without a repacked copy the pieces are
+// repacked here, one at a time; that costs a batch little and changes no result.
 template <typename F>
 void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out, size_t out_stride,
             int row0, int row1) {
+    using Group = typename F::Group;
+    constexpr size_t kPiece = kBlocks / 8; // in blocks of 256 columns
     const size_t n_super = static_cast<size_t>(w->cols / 256);
     const size_t n_tokens = static_cast<size_t>(n);
-    const size_t step = (n_tokens == 1 ? kBlocks * kTokens : kBlocks) / 8;
-    const auto* groups = static_cast<const typename F::Group*>(packed);
+    const size_t step = n_tokens == 1 ? kPiece * kTokens : kPiece;
+    const size_t piece = packed != nullptr ? step : kPiece;
     Sum sums[kTokens * kBlocks];
+    alignas(32) uint8_t repacked[kPiece * sizeof(Group)];
 
     for (size_t t0 = 0; t0 < n_tokens; t0 += kTokens) {
         const size_t count = std::min(kTokens, n_tokens - t0);
-        for (size_t c = 0; c < n_super; c += step) {
-            const size_t len = std::min(step, n_super - c);
-            const Q8Act* xc = x + t0 * x_stride + c * 8;
+        for (size_t c0 = 0; c0 < n_super; c0 += step) {
+            const size_t c1 = std::min(c0 + step, n_super);
             for (size_t t = 0; t < count; ++t) {
-                sum_activations<F>(xc + t * x_stride, len * 8, sums + t * kBlocks);
+                sum_activations<F>(x + (t0 + t) * x_stride + c0 * 8, (c1 - c0) * 8, sums + t * kBlocks);
             }
             for (int r = row0; r < row1; r += kRows) {
-                const auto* g = groups + static_cast<size_t>(r / kRows) * n_super + c;
                 const __m256i mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(row1 - r), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
-                float* o = out + t0 * out_stride + (r - row0);
-                size_t t = 0;
-                for (; t + kTile <= count; t += kTile) {
-                    multiply<F, kTile>(g, len, xc + t * x_stride, x_stride, sums + t * kBlocks, o + t * out_stride, out_stride, mask, c == 0);
-                }
-                for (; t < count; ++t) {
-                    multiply<F, 1>(g, len, xc + t * x_stride, x_stride, sums + t * kBlocks, o + t * out_stride, out_stride, mask, c == 0);
+                for (size_t c = c0; c < c1; c += piece) {
+                    const size_t len = std::min(piece, c1 - c);
+                    const Group* g;
+                    if (packed != nullptr) {
+                        g = static_cast<const Group*>(packed) + static_cast<size_t>(r / kRows) * n_super + c;
+                    } else {
+                        g = pack_rows<F>(w, static_cast<uint64_t>(r), c, len, repacked);
+                    }
+                    const auto run = [&](auto tile, size_t t) {
+                        multiply<F, tile>(g, len, x + (t0 + t) * x_stride + c * 8, x_stride, sums + t * kBlocks + (c - c0) * 8,
+                                          out + (t0 + t) * out_stride + (r - row0), out_stride, mask, c == 0);
+                    };
+                    size_t t = 0;
+                    for (; t + kTile <= count; t += kTile) {
+                        run(std::integral_constant<int, kTile>{}, t);
+                    }
+                    for (; t < count; ++t) {
+                        run(std::integral_constant<int, 1>{}, t);
+                    }
                 }
             }
         }
@@ -369,24 +447,12 @@ size_t bytes(const Tensor* w) {
     return w->cols % 256 != 0 ? 0 : static_cast<size_t>((w->rows + kRows - 1) / kRows * (w->cols / 256)) * sizeof(typename F::Group);
 }
 
-// Rows that are missing in the last group stay zero.
 template <typename F>
 void pack(const Tensor* w, void* dst) {
-    std::memset(dst, 0, bytes<F>(w));
+    auto* g = static_cast<typename F::Group*>(dst);
     const size_t n_super = static_cast<size_t>(w->cols / 256);
-    auto* groups = static_cast<typename F::Group*>(dst);
-    for (uint64_t row = 0; row < w->rows; ++row) {
-        const auto* blocks = reinterpret_cast<const typename F::Block*>(w->row(row));
-        const int r = static_cast<int>(row % kRows);
-        for (size_t i = 0; i < n_super; ++i) {
-            typename F::Group& g = groups[static_cast<size_t>(row / kRows) * n_super + i];
-            F::store_scales(blocks[i], r, g);
-            for (int b = 0; b < 8; ++b) {
-                for (int s = 0; s < kSteps; ++s) {
-                    F::store(g.qs[b], s, r, F::read(blocks[i], b, s));
-                }
-            }
-        }
+    for (uint64_t r = 0; r < w->rows; r += kRows, g += n_super) {
+        pack_rows<F>(w, r, 0, n_super, g);
     }
 }
 

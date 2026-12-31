@@ -99,6 +99,15 @@ void test_random(const BackendOps& ops, TensorType type, uint64_t cols, int rows
         }
         CHECK(std::memcmp(again.data(), out.data(), out.size() * sizeof(float)) == 0);
     }
+
+    // And without a repacked copy, for any rows.
+    std::vector<float> again(out.size(), 77.0f);
+    ops.matmul_packed(&m.t, nullptr, x.data(), stride, n, again.data(), out_stride, 0, rows);
+    CHECK(std::memcmp(again.data(), out.data(), out.size() * sizeof(float)) == 0);
+    const int half = rows / 2;
+    ops.matmul_q8(&m.t, x.data(), again.data(), 0, half);
+    ops.matmul_q8(&m.t, x.data(), again.data(), half, rows);
+    CHECK(std::memcmp(again.data(), out.data(), out.size() * sizeof(float)) == 0);
 }
 
 // The largest sums that can occur. All of them are integers below 2^24 if only one block of 32 activations is

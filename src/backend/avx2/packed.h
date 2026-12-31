@@ -14,7 +14,7 @@ struct PackedKernel {
 };
 
 // nullptr for the types a file does not handle.
-const PackedKernel* packed_kernel_k(TensorType type);     // Q4_K, Q5_K, Q6_K
+const PackedKernel* packed_kernel_k(TensorType type);     // Q4_K, Q5_K, Q6_K; `packed` may be nullptr, for the same result
 const PackedKernel* packed_kernel_plain(TensorType type); // Q4_0, Q5_0, Q8_0
 
 } // namespace eng

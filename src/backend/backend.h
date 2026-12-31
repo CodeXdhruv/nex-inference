@@ -122,7 +122,7 @@ struct BackendOps {
     // pack writes for rows [r, ...), given as a tensor of their own with r a multiple of 32, must belong at
     // offset pack_bytes(rows [0, r)). matmul_packed multiplies rows [row0, row1) with n inputs that are x_stride
     // blocks apart; out[t * out_stride] receives row0 of input t. row0 is a multiple of 32, and so is row1
-    // unless it is the last row.
+    // unless it is the last row. `packed` is nullptr if there is no copy, for want of memory.
     size_t (*pack_bytes)(const Tensor* w) = nullptr;
     void (*pack)(const Tensor* w, void* dst) = nullptr;
     void (*matmul_packed)(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n,
