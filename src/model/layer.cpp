@@ -32,8 +32,14 @@ Layer load_layer(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
     if (arch.wiring != Wiring::Post) {
         l.mix_norm = f.norm("attn_norm", hp.n_embd);
     }
-    const bool shared = arch.may_share_norm && !f.has_tensor("ffn_norm.weight");
-    switch (shared ? Wiring::Parallel : arch.wiring) {
+    Wiring wiring = arch.wiring;
+    if (arch.may_share_norm && !f.has_tensor("ffn_norm.weight")) {
+        wiring = Wiring::Parallel;
+    }
+    if (arch.may_lack_post_norms && !f.has_tensor("post_attention_norm.weight")) {
+        wiring = Wiring::Pre;
+    }
+    switch (wiring) {
     case Wiring::Pre:
         l.ffn_norm = f.norm("ffn_norm", hp.n_embd);
         break;

@@ -63,7 +63,7 @@ bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
     Loader f(gguf, file.data, backend, packed, name + ".");
     hp = read_hparams(f, *arch, tokenizer.vocab_size(), gguf.tensors.size());
     token_embd = f.tensor("token_embd.weight", hp.n_embd, hp.n_vocab);
-    output_norm = f.norm("output_norm", hp.n_embd);
+    output_norm = f.norm(arch->last_norm, hp.n_embd);
     const bool tied = !arch->untied && !f.has_tensor("output.weight");
     output = f.weight(tied ? "token_embd" : "output", hp.n_embd, hp.n_vocab);
     layers.reserve(hp.n_layers);

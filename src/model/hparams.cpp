@@ -42,6 +42,10 @@ void read_window(Loader& f, const Arch& arch, Hparams& hp) {
     if (hp.window == 0) {
         return;
     }
+    if (arch.window_period == Arch::kEveryLayer) {
+        hp.sliding.assign(hp.n_layers, 1);
+        return;
+    }
     hp.sliding = f.list(key, hp.n_layers, arch.window_period);
     if (!f.is_array(key)) {
         for (uint32_t i = 0; i < hp.n_layers; ++i) {
@@ -96,7 +100,7 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
             f.fail("invalid rope.dimension_sections");
         }
     }
-    full.factors = f.floats("rope_freqs.weight", full.n_rot / 2, Loader::Optional);
+    full.factors = f.floats("rope_freqs.weight", full.n_rot / 2, arch.freqs_full_only ? Loader::Required : Loader::Optional);
     if (full.factors == nullptr) {
         full.factors = f.floats("rope_factors_short.weight", full.n_rot / 2, Loader::Optional);
         full.long_factors = f.floats("rope_factors_long.weight", full.n_rot / 2, Loader::Optional);
@@ -109,11 +113,15 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
     if (arch.window_rope != WindowRope::Same) {
         sliding.scale = 1.0f;
     }
+    if (arch.freqs_full_only) {
+        sliding.factors = nullptr;
+    }
     if (arch.window_rope == WindowRope::Plain) {
         sliding.yarn = false;
         sliding.magnitude = 1.0f;
     }
-    if (sliding.n_rot == 0 || sliding.n_rot % 2 != 0 || sliding.n_rot > hp.head_dim[1] || !(sliding.base > 0.0f)) {
+    if (sliding.n_rot == 0 || sliding.n_rot % 2 != 0 || sliding.n_rot > hp.head_dim[1] || !(sliding.base > 0.0f) ||
+        (sliding.factors != nullptr && sliding.n_rot > full.n_rot)) {
         f.fail("invalid RoPE metadata for sliding window layers");
     }
 
@@ -140,6 +148,9 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
     const uint32_t extra = f.u32("nextn_predict_layers", 0);
     if (f.ok() && (hp.max_ctx == 0 || hp.n_embd == 0 || blocks <= extra || blocks > n_tensors)) {
         f.fail("invalid context_length, embedding_length or block_count");
+    }
+    if (!f.flag("attention.causal", true)) {
+        f.fail("models that see later tokens are not supported");
     }
     if (!f.ok()) {
         return hp; // the count of layers sizes everything below
