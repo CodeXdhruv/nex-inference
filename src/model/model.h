@@ -13,6 +13,16 @@
 
 namespace eng {
 
+// Sampling settings that a file suggests (general.sampling.*).
+struct SamplingHints {
+    float temperature = 0.0f;
+    int32_t top_k = 0;
+    float top_p = 1.0f;
+    float min_p = 0.0f;
+    float repeat_penalty = 1.0f;
+    uint32_t repeat_last_n = 64;
+};
+
 // A loaded model. Read-only after load(), so sessions can share it.
 struct Model {
     platform::MappedFile file;
@@ -22,6 +32,8 @@ struct Model {
     const Arch* arch = nullptr;
     Hparams hp;
     Tokenizer tokenizer;
+    std::string chat_template; // Jinja source, may be empty
+    SamplingHints sampling;
 
     Tensor token_embd;
     Norm output_norm;

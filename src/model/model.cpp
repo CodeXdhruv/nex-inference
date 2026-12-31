@@ -16,6 +16,23 @@ const BackendOps* best_backend() {
     return scalar_backend();
 }
 
+// Nonsense in a file is ignored: these are only suggestions.
+SamplingHints read_sampling(const GgufFile& gguf) {
+    SamplingHints h;
+    const auto number = [&](const char* key, float low, float high, float fallback) {
+        const GgufValue* v = gguf.get_kv(std::string("general.sampling.") + key);
+        float x = 0.0f;
+        return v != nullptr && v->as_f32(x) && x >= low && x <= high ? x : fallback;
+    };
+    h.temperature = number("temp", 0.0f, 100.0f, h.temperature);
+    h.top_k = static_cast<int32_t>(number("top_k", 0.0f, 1e6f, 0.0f));
+    h.top_p = number("top_p", 0.0f, 1.0f, h.top_p);
+    h.min_p = number("min_p", 0.0f, 1.0f, h.min_p);
+    h.repeat_penalty = number("penalty_repeat", 0.01f, 100.0f, h.repeat_penalty);
+    h.repeat_last_n = static_cast<uint32_t>(number("penalty_last_n", 0.0f, 1e6f, 64.0f));
+    return h;
+}
+
 } // namespace
 
 bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
@@ -37,6 +54,10 @@ bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
     if (!tokenizer.load_from_gguf(gguf, err)) {
         return false;
     }
+    if (const GgufValue* t = gguf.get_kv("tokenizer.chat_template"); t != nullptr) {
+        t->as_str(chat_template);
+    }
+    sampling = read_sampling(gguf);
 
     backend = ops != nullptr ? ops : best_backend();
     Loader f(gguf, file.data, backend, packed, name + ".");

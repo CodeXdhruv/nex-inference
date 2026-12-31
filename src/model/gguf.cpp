@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <limits>
+#include <type_traits>
 
 namespace eng {
 
@@ -299,11 +300,14 @@ bool GgufValue::as_u64(uint64_t& out) const {
 }
 
 bool GgufValue::as_f32(float& out) const {
-    if (const auto* v = std::get_if<float>(&data)) {
-        out = *v;
-        return true;
-    }
-    return false;
+    return std::visit([&](const auto& v) {
+        using T = std::decay_t<decltype(v)>;
+        if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            out = static_cast<float>(v);
+            return true;
+        }
+        return false;
+    }, data);
 }
 
 bool GgufValue::as_str(std::string& out) const {

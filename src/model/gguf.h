@@ -45,7 +45,7 @@ struct GgufValue {
 
     bool as_u32(uint32_t& out) const;
     bool as_u64(uint64_t& out) const;
-    bool as_f32(float& out) const;
+    bool as_f32(float& out) const; // any number
     bool as_str(std::string& out) const;
 };
 
