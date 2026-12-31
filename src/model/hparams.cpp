@@ -85,9 +85,12 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
         f.fail("invalid RoPE metadata");
         return;
     }
-    if (arch.rope == RopeLayout::HalvesSections) {
-        const std::vector<uint32_t> s = f.list("rope.dimension_sections", 4, 0);
-        full.sections.assign(s.begin(), s.end());
+    // Files of vision models whose text part is an ordinary architecture may have sections too. They mean Halves.
+    const std::vector<uint32_t> s = f.list("rope.dimension_sections", 4, 0);
+    if (arch.rope == RopeLayout::HalvesSections || (s[0] != 0 && s[1] != 0)) {
+        full.sections = s;
+        full.section_blocks = arch.rope != RopeLayout::HalvesSections;
+        full.pairs = false;
         uint64_t sum = 0;
         for (uint32_t v : s) {
             sum += v;
@@ -96,7 +99,7 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
             f.fail("invalid rope.dimension_sections");
         }
     }
-    full.factors = f.floats("rope_freqs.weight", full.n_rot / 2, Loader::Optional);
+    full.factors = f.floats("rope_freqs.weight", full.n_rot / 2, arch.freqs_full_only ? Loader::Required : Loader::Optional);
     if (full.factors == nullptr) {
         full.factors = f.floats("rope_factors_short.weight", full.n_rot / 2, Loader::Optional);
         full.long_factors = f.floats("rope_factors_long.weight", full.n_rot / 2, Loader::Optional);
@@ -109,14 +112,15 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
     if (arch.window_rope != WindowRope::Same) {
         sliding.scale = 1.0f;
     }
+    if (arch.freqs_full_only) {
+        sliding.factors = nullptr;
+    }
     if (arch.window_rope == WindowRope::Plain) {
         sliding.yarn = false;
         sliding.magnitude = 1.0f;
     }
-    if (arch.factors_full_only) {
-        sliding.factors = sliding.long_factors = nullptr;
-    }
-    if (sliding.n_rot == 0 || sliding.n_rot % 2 != 0 || sliding.n_rot > hp.head_dim[1] || !(sliding.base > 0.0f)) {
+    if (sliding.n_rot == 0 || sliding.n_rot % 2 != 0 || sliding.n_rot > hp.head_dim[1] || !(sliding.base > 0.0f) ||
+        (sliding.factors != nullptr && sliding.n_rot > full.n_rot)) {
         f.fail("invalid RoPE metadata for sliding window layers");
     }
 

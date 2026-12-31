@@ -34,7 +34,7 @@ std::vector<float> rope_frequencies(const RopeSpec& spec, uint32_t n_ctx) {
         }
         if (sections != 0) {
             const uint32_t turn = static_cast<uint32_t>(i) % sections;
-            if (turn >= 3 * spec.sections[turn % 3]) {
+            if (spec.section_blocks ? turn >= sections - spec.sections[3] : turn >= 3 * spec.sections[turn % 3]) {
                 f = 0.0f;
             }
         }

@@ -46,6 +46,7 @@ constexpr Arch kArchs[] = {
     Arch{"bailingmoe2", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).with(&Arch::untied).experts(G::FromFile, S::Added, false),
     Arch{"chatglm", W::Pre, R::Pairs, A::Silu}.with(&Arch::fused_glu),
+    Arch{"codeshell", W::Pre, R::Halves, A::Gelu}.with(&Arch::plain_mlp).with(&Arch::untied),
     Arch{"cohere2", W::Parallel, R::Pairs, A::Silu}
         .window(4, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers).with(&Arch::logits, kKey),
     Arch{"command-r", W::Parallel, R::Pairs, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::logits, kKey),
@@ -67,7 +68,7 @@ constexpr Arch kArchs[] = {
     Arch{"gemma4", W::Sandwich, R::Halves, A::Gelu}
         .with(&Arch::embed, kSqrtEmbd).qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Base10k).caps(0.0f, 30.0f)
         .with(&Arch::unscaled).with(&Arch::norm_values).with(&Arch::keys_as_values).with(&Arch::shares_kv)
-        .with(&Arch::factors_full_only).experts(G::Softmax, S::Beside, true),
+        .with(&Arch::freqs_full_only).experts(G::Softmax, S::Beside, true),
     Arch{"glm4", W::Sandwich, R::Pairs, A::Silu}.with(&Arch::fused_glu),
     Arch{"glm4moe", W::PreAlias, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).experts(G::Sigmoid, S::Added, false),
     Arch{"gpt-oss", W::PreAlias, R::Halves, A::ClampedSwiglu}
@@ -83,6 +84,7 @@ constexpr Arch kArchs[] = {
     Arch{"hunyuan-moe", W::Pre, R::Halves, A::Silu}.qk(QkNorm::HeadPost).experts(G::Softmax, S::Added, true),
     Arch{"hy_v3", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Head).experts(G::Sigmoid, S::Added, false),
     Arch{"internlm2", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
+    Arch{"jais2", W::Pre, R::Halves, A::Relu2}.with(&Arch::plain_mlp),
     Arch{"maincoder", W::Pre, R::Pairs, A::Silu}.qk(QkNorm::HeadPost),
     Arch{"mellum", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(4, 0, WindowRope::Plain).experts(G::Softmax, S::None, true),
@@ -93,13 +95,18 @@ constexpr Arch kArchs[] = {
         .qk(QkNorm::Full).with(&Arch::untied).experts(G::FromFile, S::None, true),
     Arch{"nemotron", W::Pre, R::Halves, A::Relu2}.with(&Arch::plain_mlp).with(&Arch::untied),
     Arch{"olmoe", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Full).with(&Arch::untied).experts(G::Softmax, S::None, false),
+    Arch{"orion", W::Pre, R::Halves, A::Silu}.with(&Arch::untied),
+    Arch{"pangu-embedded", W::Pre, R::Halves, A::Silu},
     Arch{"phi2", W::Parallel, R::Halves, A::Gelu}.with(&Arch::plain_mlp).with(&Arch::untied),
     Arch{"phimoe", W::Pre, R::Halves, A::Silu}.with(&Arch::untied).experts(G::Softmax, S::None, true),
+    Arch{"qwen2vl", W::Pre, R::Halves, A::Silu},
     Arch{"qwen3vl", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head),
+    Arch{"qwen3vlmoe", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head).experts(G::Softmax, S::None, true),
     Arch{"seed_oss", W::PreAlias, R::Halves, A::Silu},
     Arch{"spark2_5", W::Pre, R::Halves, A::Gelu}.window(1, Arch::kFromFile, WindowRope::Same).with(&Arch::gated),
     Arch{"stablelm", W::Pre, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::may_share_norm).with(&Arch::untied),
     Arch{"starcoder2", W::Pre, R::Halves, A::Gelu}.with(&Arch::plain_mlp),
+    Arch{"xverse", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
 };
 
 } // namespace

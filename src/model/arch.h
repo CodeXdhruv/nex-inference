@@ -98,7 +98,7 @@ struct Arch {
     uint32_t window_default = 0;     // size if the file has no attention.sliding_window; 0: then no window
     static constexpr uint32_t kFromFile = UINT32_MAX; // as window_default: the file must have it
     WindowRope window_rope = WindowRope::Same;
-    bool factors_full_only = false; // rope_freqs does not apply to sliding layers
+    bool freqs_full_only = false; // rope_freqs is required and does not apply to sliding layers
 
     // Attention scores are divided by sqrt(head size), except:
     uint8_t scale_by_embd_layers = 0; // the model with this many layers uses sqrt(n_embd / n_heads)
