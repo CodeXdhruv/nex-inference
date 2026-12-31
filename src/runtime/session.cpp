@@ -120,6 +120,10 @@ bool Session::set_params(const eng_params& p, std::string& err) {
         err = "temperature, top_p, min_p or repeat_penalty is out of range";
         return false;
     }
+    if (p.json_mode > 2) {
+        err = "json_mode must be 0, 1 or 2";
+        return false;
+    }
     if (p.n_stop != 0 && (p.stop == nullptr || std::find(p.stop, p.stop + p.n_stop, nullptr) != p.stop + p.n_stop)) {
         err = "a stop string is null";
         return false;
@@ -388,7 +392,7 @@ eng_status Session::run(const char* prompt, eng_token_cb cb, void* user, std::st
         if (json_ == nullptr) {
             json_ = std::make_unique<JsonFilter>(model_->tokenizer);
         }
-        json_->restart();
+        json_->restart(params_.json_mode == 2);
     }
     if (params_.draft_max != 0) {
         drafter_.restart(exec_.params().n_ctx);

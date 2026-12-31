@@ -63,7 +63,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user"
 
 - It understands `messages` (text only), `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `min_p`,
   `repeat_penalty`, `seed`, `stop`, `stream`, `stream_options.include_usage`, `response_format` (`text`, or `json_object` for an
-  answer that is one valid JSON value, not always an object), `reasoning_effort` (only `none` or not) and
+  answer that is one JSON object, also when it is cut short), `reasoning_effort` (only `none` or not) and
   `chat_template_kwargs.enable_thinking`. Tools, `logprobs` and `n` above 1 are refused. Other fields are ignored.
 - The reasoning of a model comes as `reasoning_content`, apart from `content`.
 - One answer is generated at a time; others wait in the order in which they came. Hanging up cancels an answer.

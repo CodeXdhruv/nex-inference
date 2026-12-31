@@ -90,7 +90,7 @@ void test_requests() {
     CHECK(r.messages[1].role == "user" && r.messages[1].content == "abc");
     CHECK(r.messages[2].content == "<think>\nwhy\n</think>\n\nx" && r.messages[3].content.empty());
     CHECK(r.params.max_tokens == 6 && r.params.temperature == 0.0f && r.params.top_p == 0.25f && r.params.top_k == 3);
-    CHECK(r.params.min_p == 0.125f && r.params.seed == 11 && r.params.json_mode == 1);
+    CHECK(r.params.min_p == 0.125f && r.params.seed == 11 && r.params.json_mode == 2);
     CHECK(r.stops.size() == 2 && r.stops[1] == "b" && r.stream && r.stream_usage);
     CHECK(r.chat_flags == (ENG_CHAT_ADD_ASSISTANT | ENG_CHAT_NO_THINK));
 

@@ -281,7 +281,7 @@ bool read_api_request(std::string_view body, bool chat, const eng_params& defaul
         const Value* type = v->find("type");
         const std::string_view name = type != nullptr ? type->str() : std::string_view();
         if (name == "json_object") {
-            p.json_mode = 1;
+            p.json_mode = 2; // as the API promises, an object
             out.chat_flags |= ENG_CHAT_NO_THINK;
         } else if (name != "text") {
             f.wrong("response_format", "of type 'text' or 'json_object'");

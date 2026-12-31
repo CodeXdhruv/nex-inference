@@ -599,6 +599,15 @@ static void test_json_grammar() {
     for (const char* scalar : {"", "t", "fals", "-", "0.", "1e", "1e-", "12", "\"abc"}) {
         CHECK(after(std::string(scalar) + after(scalar).closing()).is_complete());
     }
+
+    // The whole text must be an object; what is inside may be anything.
+    const eng::JsonGrammar object(true);
+    for (const char* other : {"[", "1", "-", "\"", "t", "f", "n", " \n[", "{} {"}) CHECK(!object.can_append(other));
+    for (const char* good : {"{}", " \n{\"a\": [1, \"b\", {\"c\": null}]} "}) CHECK(object.can_append(good));
+    CHECK(object.closing() == "{}" && !object.can_close() && !object.is_complete());
+    g = object;
+    for (char c : std::string("{\"a\":[")) CHECK(g.advance(c));
+    CHECK(g.closing() == "]}" && g.can_append("1]}") && !g.can_append("1]}1"));
 }
 
 static void test_json_filter() {

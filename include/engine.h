@@ -46,8 +46,8 @@ typedef struct eng_params {
                            The text is the same in any case */
     uint32_t use_gpu;   /* 0 = CPU (NEON/AVX2/scalar), 1 = GPU if built with Metal */
     uint32_t kv_type;   /* 0 = F16, 1 = Q8 */
-    uint32_t json_mode; /* 0 = off, 1 = the answer is one valid JSON value, also when it is cut short by
-                           max_tokens or the context; stop strings are ignored */
+    uint32_t json_mode; /* 0 = off, 1 = the answer is one valid JSON value, 2 = it is a JSON object. This holds
+                           also when it is cut short by max_tokens or the context; stop strings are ignored */
 
     /* Added later. A caller with a smaller struct_size gets the defaults. */
     float min_p;              /* 0 = off */

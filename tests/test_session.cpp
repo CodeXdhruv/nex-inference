@@ -366,7 +366,7 @@ void test_json_mode() {
         for (uint32_t seed = 0; seed < 60; ++seed) {
             eng_params p = params(seed % 7 == 0 ? 0 : 1 + seed % 40);
             p.n_ctx = 60;
-            p.json_mode = 1;
+            p.json_mode = 1 + seed / 5 % 2;
             p.seed = seed;
             p.temperature = seed % 3 == 0 ? 0.0f : static_cast<float>(1 + 3 * (seed % 5));
             p.top_k = seed % 2 == 0 ? 0 : 20;
@@ -374,7 +374,8 @@ void test_json_mode() {
             p.stop = &stop;
             p.n_stop = 1;
             const Answer a = run(*session(*m, p), "Give,me,JSON" + std::string(seed % 5, '!'));
-            if (a.status != ENG_OK || !valid_json(a.text)) {
+            const bool object = a.text.compare(std::min(a.text.find_first_not_of(" \n\t\r"), a.text.size()), 1, "{") == 0;
+            if (a.status != ENG_OK || !valid_json(a.text) || (p.json_mode == 2 && !object)) {
                 std::fprintf(stderr, "seed %u: %s\n", seed, a.text.c_str());
                 CHECK(false);
             }
@@ -403,6 +404,15 @@ void test_json_mode() {
     CHECK(n.text == "1234567" && n.stats.finish == ENG_FINISH_STOP);
     p.max_tokens = 3;
     CHECK(run(*session(numbers, p), "a").text == "123");
+
+    p.json_mode = 2;
+    const Answer o = run(*session(numbers, p), "a"); // this model would rather count
+    CHECK(o.text[0] == '{' && valid_json(o.text));
+    p.json_mode = 3;
+    Session refused;
+    std::string why;
+    CHECK(!refused.init(&numbers, p, why) && why.find("json_mode") != std::string::npos);
+    p.json_mode = 1;
 
     // A cut array keeps the numbers that are known to be whole, and gives them out as soon as that is known.
     Model array;

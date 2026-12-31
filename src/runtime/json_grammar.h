@@ -15,6 +15,9 @@ namespace eng {
 // Small and without heap memory, so that trying out a token on a copy is cheap.
 class JsonGrammar {
 public:
+    // With object_only, the whole text must be an object.
+    explicit JsonGrammar(bool object_only = false) : object_only_(object_only) {}
+
     // Returns false if c cannot come here; the text is lost then.
     bool advance(char c);
 
@@ -90,6 +93,7 @@ private:
     bool hex_digit(char c);
 
     State state_ = State::Value;
+    bool object_only_;
     bool in_key_ = false;
     uint8_t depth_ = 0;
     uint64_t objects_ = 0;          // one bit per open level: object or array
@@ -106,7 +110,7 @@ class JsonFilter final : public TokenFilter {
 public:
     explicit JsonFilter(const Tokenizer& tokenizer);
 
-    void restart() { set(JsonGrammar{}); }
+    void restart(bool object_only) { set(JsonGrammar(object_only)); }
     const JsonGrammar& grammar() const { return grammar_; }
     void set(const JsonGrammar& g) {
         grammar_ = g;

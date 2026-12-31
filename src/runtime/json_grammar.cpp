@@ -42,6 +42,9 @@ bool JsonGrammar::space(char c) {
 }
 
 bool JsonGrammar::start_value(char c) {
+    if (object_only_ && depth_ == 0 && c != '{') {
+        return to(State::Error);
+    }
     switch (c) {
     case '{': return open(true);
     case '[': return open(false);
@@ -224,7 +227,7 @@ std::string JsonGrammar::closing() const {
     std::string out;
     switch (state_) {
     case State::String: out = "\""; break;
-    case State::Value: out = "null"; break;
+    case State::Value: out = object_only_ && depth_ == 0 ? "{}" : "null"; break;
     case State::Literal: out = literal_; break;
     case State::Minus:
     case State::Point:
