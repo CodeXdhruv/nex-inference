@@ -27,6 +27,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     endif()
 endif()
 
+# These run once, while loading.
+if(NOT MSVC)
+    set_source_files_properties(
+        src/model/arch.cpp
+        src/model/gguf.cpp
+        src/model/hparams.cpp
+        src/model/layer.cpp
+        src/model/loader.cpp
+        src/model/model.cpp
+        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
+endif()
+
 add_library(eng STATIC
     src/platform/posix/platform_posix.cpp
     src/backend/quant.cpp
@@ -34,9 +46,12 @@ add_library(eng STATIC
     src/backend/neon/neon.cpp
     src/backend/avx2/avx2.cpp
     src/ops/attention.cpp
+    src/ops/gated_delta.cpp
     src/ops/mlp.cpp
+    src/ops/moe.cpp
     src/ops/pass.cpp
     src/ops/rope.cpp
+    src/ops/short_conv.cpp
     src/model/arch.cpp
     src/model/gguf.cpp
     src/model/hparams.cpp

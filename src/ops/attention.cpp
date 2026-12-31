@@ -1,5 +1,7 @@
 #include "ops/attention.h"
 
+#include "model/layer.h"
+#include "model/loader.h"
 #include "ops/pass.h"
 
 #include <algorithm>
@@ -23,6 +25,59 @@ void softmax(float* x, int n) {
 }
 
 } // namespace
+
+std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
+    auto a = std::make_unique<Attention>();
+    if (hp.n_kv_heads[i] == 0 || hp.n_heads[i] % hp.n_kv_heads[i] != 0) {
+        f.fail("attention.head_count is not a multiple of attention.head_count_kv");
+        return a;
+    }
+    const uint32_t kind = hp.sliding[i] != 0 ? 1 : 0;
+    const uint64_t embd = hp.n_embd;
+    const uint64_t dim = hp.head_dim[kind];
+    const uint64_t q_dim = hp.n_heads[i] * dim;
+    const uint64_t kv_dim = hp.n_kv_heads[i] * dim;
+    a->n_heads = static_cast<int>(hp.n_heads[i]);
+    a->n_kv_heads = static_cast<int>(hp.n_kv_heads[i]);
+    a->head_dim = static_cast<int>(dim);
+
+    if (f.has_tensor("attn_qkv.weight")) {
+        const uint64_t all = q_dim + 2 * kv_dim;
+        a->q = f.weight("attn_qkv", embd, all, 0, q_dim);
+        a->k = f.weight("attn_qkv", embd, all, q_dim, kv_dim);
+        a->v = f.weight("attn_qkv", embd, all, q_dim + kv_dim, kv_dim);
+    } else {
+        a->q = f.weight("attn_q", embd, q_dim);
+        a->k = f.weight("attn_k", embd, kv_dim);
+        a->v = f.weight("attn_v", embd, kv_dim);
+    }
+    a->out = f.weight("attn_output", q_dim, embd);
+    if (arch.ignores_out_bias) {
+        a->out.bias = nullptr;
+    }
+
+    if (arch.qk_norm != QkNorm::None) {
+        const bool full = arch.qk_norm == QkNorm::Full;
+        const auto need = arch.qk_norm == QkNorm::HeadOptional ? Loader::Optional : Loader::Required;
+        a->norm_per_head = !full && f.rows_in_file("attn_q_norm.weight") > 1;
+        a->q_norm = f.norm("attn_q_norm", full ? q_dim : dim, need, a->norm_per_head ? hp.n_heads[i] : 1);
+        a->k_norm = f.norm("attn_k_norm", full ? kv_dim : dim, a->q_norm ? Loader::Required : need,
+                           a->norm_per_head ? hp.n_kv_heads[i] : 1);
+        a->norm_place = full ? Attention::FullNorm
+                             : arch.qk_norm == QkNorm::HeadPost ? Attention::HeadNormAfterRope : Attention::HeadNorm;
+    }
+    if (arch.gated) {
+        const bool per_head = f.rows_in_file("attn_gate.weight") == hp.n_heads[i];
+        a->gate = f.weight("attn_gate", embd, per_head ? hp.n_heads[i] : q_dim);
+    }
+    a->window = kind == 1 ? hp.window : 0;
+    a->rope = hp.has_rope[i] != 0 ? static_cast<int>(kind) : -1;
+    a->scale = hp.score_scale != 0.0f ? hp.score_scale : 1.0f / std::sqrt(static_cast<float>(dim));
+    a->score_cap = hp.score_cap;
+    a->temperature = hp.temperature;
+    a->temperature_ctx = hp.rope[0].original_ctx;
+    return a;
+}
 
 std::unique_ptr<LayerState> Attention::make_state(const Limits& limits) const {
     return std::make_unique<KvState>(limits.ctx, static_cast<uint32_t>(n_kv_heads), static_cast<uint32_t>(head_dim),

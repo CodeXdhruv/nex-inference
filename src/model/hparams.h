@@ -22,8 +22,9 @@ struct Hparams {
     std::vector<uint32_t> n_heads;
     std::vector<uint32_t> n_kv_heads;
     std::vector<uint32_t> n_ff;
-    std::vector<uint32_t> sliding;  // 1: attention looks back `window` tokens only
-    std::vector<uint32_t> has_rope; // 0: no positions
+    std::vector<uint32_t> sliding;   // 1: attention looks back `window` tokens only
+    std::vector<uint32_t> has_rope;  // 0: no positions
+    std::vector<uint32_t> recurrent; // 1: a gated delta net instead of attention
 
     uint32_t window = 0;
     // Index 0: layers with full attention, 1: sliding layers.

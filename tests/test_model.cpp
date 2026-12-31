@@ -279,7 +279,7 @@ void test_bad_files() {
     refused("RoPE", number("llama.rope.dimension_count", 48));
     refused("RoPE", number("llama.rope.dimension_count", 5));
     refused("rope_freqs.weight", shape("rope_freqs.weight", {11}));
-    refused("feed_forward_length", number("llama.feed_forward_length", 0));
+    refused("blk.0.ffn_gate.weight", number("llama.feed_forward_length", 0));
     refused("blk.0.ffn_gate.weight", number("llama.feed_forward_length", 0xFFFFFFFFu));
     refused("for every layer", [](tiny::File& f) { f.i32s("llama.feed_forward_length", {96}); });
     refused("negative", [](tiny::File& f) { f.i32s("llama.feed_forward_length", {96, -96}); });

@@ -39,6 +39,13 @@ enum class NoRope : uint8_t {
     Finetuned,   // no layer has them if rope.scaling.finetuned is false
 };
 
+// What some layers have instead of attention.
+enum class OtherMixer : uint8_t {
+    None,
+    ShortConv,  // layers whose attention.head_count_kv is 0
+    GatedDelta, // layers listed in attention.recurrent_layers, or all but every full_attention_interval-th
+};
+
 // RoPE of the sliding window layers.
 enum class WindowRope : uint8_t {
     Same,    // that of the full layers, with rope.freq_base_swa if present
@@ -61,6 +68,7 @@ struct Arch {
     Activation activation;
     QkNorm qk_norm = QkNorm::None;
     NoRope no_rope = NoRope::Never;
+    OtherMixer other_mixer = OtherMixer::None;
 
     // Sliding window: layer i slides if i % period < period - 1; period 0 means there is none.
     uint8_t window_period = 0;       // 1: the file must say which layers slide

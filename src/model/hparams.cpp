@@ -9,7 +9,7 @@ namespace eng {
 namespace {
 
 // Far above any real model; they keep products of sizes from overflowing before tensors are compared with them.
-constexpr uint32_t kMaxHeads = 1u << 16;
+constexpr uint32_t kMaxHeads = 1u << 16; // k and v heads divide these
 constexpr uint32_t kMaxHeadDim = 1u << 16;
 
 float multiplier(Loader& f, const Multiplier& m, const char* key, const Hparams& hp) {
@@ -153,12 +153,18 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
         hp.n_kv_heads = hp.n_heads;
     }
     hp.n_ff = f.list("feed_forward_length", hp.n_layers, 0);
-    for (uint32_t i = 0; i < hp.n_layers; ++i) {
-        const uint32_t h = hp.n_heads[i];
-        const uint32_t k = hp.n_kv_heads[i];
-        if (h == 0 || h > kMaxHeads || k == 0 || h % k != 0 || hp.n_ff[i] == 0) {
-            f.fail("invalid attention.head_count, attention.head_count_kv or feed_forward_length");
+    for (uint32_t h : hp.n_heads) {
+        if (h == 0 || h > kMaxHeads) {
+            f.fail("invalid attention.head_count");
             return hp;
+        }
+    }
+    if (arch.other_mixer == OtherMixer::GatedDelta) {
+        const char* key = "attention.recurrent_layers";
+        const uint32_t interval = f.u32("full_attention_interval", 4);
+        hp.recurrent = f.list(key, hp.n_layers, 0);
+        for (uint32_t i = 0; i < hp.n_layers && !f.has_key(key); ++i) {
+            hp.recurrent[i] = interval == 0 || (i + 1) % interval != 0;
         }
     }
     const bool rms = f.has_key("attention.layer_norm_rms_epsilon");

@@ -1,5 +1,7 @@
 #include "ops/mlp.h"
 
+#include "model/layer.h"
+#include "model/loader.h"
 #include "ops/pass.h"
 
 #include <algorithm>
@@ -24,6 +26,24 @@ void apply(const float* gate, const float* up, float* out, int n, F act) {
 }
 
 } // namespace
+
+std::unique_ptr<Ffn> load_mlp(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
+    auto m = std::make_unique<Mlp>();
+    const uint64_t embd = hp.n_embd;
+    const uint64_t ff = hp.n_ff[i];
+    m->activation = arch.activation;
+    if (arch.fused_glu) {
+        m->gate = f.weight("ffn_up", embd, 2 * ff, 0, ff);
+        m->up = f.weight("ffn_up", embd, 2 * ff, ff, ff);
+    } else {
+        if (!arch.plain_mlp) {
+            m->gate = f.weight("ffn_gate", embd, ff);
+        }
+        m->up = f.weight("ffn_up", embd, ff);
+    }
+    m->down = f.weight("ffn_down", ff, embd);
+    return m;
+}
 
 void activate(const BackendOps& ops, Activation a, const float* gate, const float* up, float* out, int n) {
     switch (a) {
