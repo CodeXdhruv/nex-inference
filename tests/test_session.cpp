@@ -637,6 +637,29 @@ void test_c_api() {
     CHECK(refused([](eng_params& q) { q.struct_size = offsetof(eng_params, stop) + 3; })); // half a pointer
     CHECK(eng_session_set_params(nullptr, &p) == ENG_BAD_ARG && eng_session_set_params(s, nullptr) == ENG_BAD_ARG);
 
+    // What a callback does to its own session.
+    struct Meddler {
+        eng_session* s;
+        std::string text;
+        int refused;
+    } meddler{s, {}, 0};
+    p.n_stop = 0;
+    CHECK(eng_session_set_params(s, &p) == ENG_OK);
+    text.clear();
+    CHECK(eng_generate(s, "wxyz", append, &text) == ENG_OK && text.size() == 10);
+    const auto meddle = [](const char* piece, size_t size, void* user) {
+        Meddler& me = *static_cast<Meddler*>(user);
+        me.text.append(piece, size);
+        eng_params q = params(3);
+        q.json_mode = 1;
+        eng_stats st{};
+        st.struct_size = sizeof(st);
+        CHECK(eng_session_stats(me.s, &st) == ENG_OK && st.generated_tokens == me.text.size());
+        me.refused += eng_session_set_params(me.s, &q) == ENG_BAD_ARG && eng_generate(me.s, "b", nullptr, nullptr) == ENG_BAD_ARG;
+        return 0;
+    };
+    CHECK(eng_generate(s, "wxyz", meddle, &meddler) == ENG_OK && meddler.text == text && meddler.refused == 10);
+
     eng_cancel(s);
     CHECK(eng_generate(s, "wxy", append, &text) == ENG_CANCELLED);
     CHECK(eng_session_stats(s, &st) == ENG_OK && st.finish == ENG_FINISH_CANCELLED);

@@ -100,7 +100,8 @@ void       eng_string_free(char *s);
 
 eng_status eng_session_new(eng_model *m, const eng_params *p, eng_session **out);
 /* A prompt that starts like an earlier one is continued from there. ENG_OK also if the context got full, see
-   eng_session_stats; ENG_CONTEXT_FULL if the prompt alone is too long. */
+   eng_session_stats; ENG_CONTEXT_FULL if the prompt alone is too long. The callback may call eng_cancel and
+   eng_session_stats; while it runs, the session refuses other calls with ENG_BAD_ARG and must not be freed. */
 eng_status eng_generate(eng_session *s, const char *prompt,
                         eng_token_cb cb, void *user);
 /* Changes everything except n_ctx, n_threads, use_gpu and kv_type, which must stay the same, and cache_file,

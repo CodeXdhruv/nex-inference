@@ -110,6 +110,10 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
 }
 
 bool Session::set_params(const eng_params& p, std::string& err) {
+    if (running_) {
+        err = "the session is generating";
+        return false;
+    }
     if ((p.n_ctx != params_.n_ctx && p.n_ctx != exec_.params().n_ctx) || p.n_threads != params_.n_threads ||
         p.use_gpu != params_.use_gpu || p.kv_type != params_.kv_type) {
         err = "n_ctx, n_threads, use_gpu and kv_type of a session cannot change";
@@ -419,6 +423,14 @@ eng_status Session::run(const char* prompt, eng_token_cb cb, void* user, std::st
 }
 
 eng_status Session::generate(const char* prompt, eng_token_cb cb, void* user, std::string& err) {
+    if (running_.exchange(true)) {
+        err = "the session is generating";
+        return ENG_BAD_ARG;
+    }
+    struct Done {
+        std::atomic<bool>& running;
+        ~Done() { running = false; }
+    } const done{running_};
     stats_ = eng_stats{};
     passes_ = 0;
     const eng_status st = run(prompt, cb, user, err);

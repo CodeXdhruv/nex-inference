@@ -55,6 +55,7 @@ private:
     std::string cache_path_;
     std::unique_ptr<JsonFilter> json_; // made when first needed
     std::atomic<bool> cancelled_{false};
+    std::atomic<bool> running_{false}; // generate(); callbacks cannot change what it is working with
 
     std::vector<uint32_t> text_; // prompt and answer
     std::vector<uint32_t> live_; // the tokens that the state holds; may end with a wrong guess
