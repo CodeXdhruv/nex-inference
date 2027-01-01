@@ -328,8 +328,8 @@ int load_command(Options& o) {
             chat.clear();
         } else if (line == "/help" || line == "/?") {
             std::fputs(help, stdout);
-        } else if (line[0] == '/' && line.find_first_of(" /", 1) == line.npos) {
-            fail("no such command: " + line + ", see /help");
+        } else if (line[0] == '/' && line.find('/', 1) >= line.find(' ')) { // not a path
+            fail("no such command: " + line.substr(0, line.find(' ')) + ", see /help; a space in front makes it a question");
         } else if (!line.empty()) {
             chat.ask(line);
         }
