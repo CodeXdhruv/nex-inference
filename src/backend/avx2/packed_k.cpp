@@ -282,10 +282,10 @@ inline __m256i lane_sums(const Q8Act* x, int k) {
     return _mm256_add_epi16(_mm256_unpacklo_epi64(p01, p23), _mm256_unpackhi_epi64(p01, p23));
 }
 
-template <typename F>
+template <bool Mins>
 void sum_activations(const Q8Act* x, size_t blocks, Sum* out) {
     for (size_t b = 0; b < blocks; b += 4, x += 4, out += 4) {
-        if constexpr (F::kMins) {
+        if constexpr (Mins) {
             const __m256i s = _mm256_madd_epi16(lane_sums(x, 1), _mm256_set1_epi16(1));
             const __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1));
             alignas(16) float f[4];
@@ -307,8 +307,9 @@ void sum_activations(const Q8Act* x, size_t blocks, Sum* out) {
 // `first`. `mask` selects the rows. Every token takes the same steps in the same order whatever T is, so the
 // result does not depend on how a batch is cut.
 template <typename F, int T>
-void multiply(const typename F::Group* g, size_t n_super, const Q8Act* x, size_t x_stride, const Sum* sums, float* out,
+void multiply(const void* groups, size_t n_super, const Q8Act* x, size_t x_stride, const Sum* sums, float* out,
               size_t out_stride, __m256i mask, bool first) {
+    const auto* g = static_cast<const typename F::Group*>(groups);
     const auto at = [&](int t, int b) -> const Q8Act& { return x[static_cast<size_t>(t) * x_stride + static_cast<size_t>(b)]; };
     const auto sum = [&](int t, int b) -> const Sum& { return sums[static_cast<size_t>(t) * kBlocks + static_cast<size_t>(b)]; };
     __m256 total[T];
@@ -381,16 +382,15 @@ void multiply(const typename F::Group* g, size_t n_super, const Q8Act* x, size_t
     }
 }
 
-// Repacks blocks [first, first + n) of 8 rows from r on and returns dst. Missing rows repeat the last one.
+// Repacks blocks [first, first + n) of 8 rows from r on. Missing rows repeat the last one.
 template <typename F>
-const typename F::Group* pack_rows(const Tensor* w, uint64_t r, size_t first, size_t n, void* dst) {
+void pack_rows(const Tensor* w, uint64_t r, size_t first, size_t n, void* dst) {
     using Block = typename F::Block;
     const uint8_t* rows[kRows];
     for (uint64_t i = 0; i < kRows; ++i) {
         rows[i] = w->row(std::min(r + i, w->rows - 1)) + first * sizeof(Block);
     }
-    auto* groups = static_cast<typename F::Group*>(dst);
-    for (auto* g = groups; g != groups + n; ++g) {
+    for (auto* g = static_cast<typename F::Group*>(dst); n != 0; ++g, --n) {
         F::store_scales(rows, *g);
         __m256i q[F::kPieces][kSteps];
         for (int i = 0; i < 2 * F::kPieces; ++i) {
@@ -407,51 +407,66 @@ const typename F::Group* pack_rows(const Tensor* w, uint64_t r, size_t first, si
             row += sizeof(Block);
         }
     }
-    return groups;
+}
+
+// What differs between the formats, so that the rest exists only once.
+struct Format {
+    using Multiply = void (*)(const void* groups, size_t n_super, const Q8Act* x, size_t x_stride, const Sum* sums, float* out,
+                              size_t out_stride, __m256i mask, bool first);
+    size_t group_bytes;
+    void (*pack_rows)(const Tensor* w, uint64_t r, size_t first, size_t n, void* dst);
+    void (*sum)(const Q8Act* x, size_t blocks, Sum* out);
+    Multiply one;  // token
+    Multiply tile; // kTile tokens
+};
+
+template <typename F>
+constexpr Format kFormat = {sizeof(typename F::Group), pack_rows<F>, sum_activations<F::kMins>, multiply<F, 1>, multiply<F, kTile>};
+
+const Format& format(TensorType type) {
+    switch (type) {
+    case TensorType::Q4_K: return kFormat<Q4K>;
+    case TensorType::Q5_K: return kFormat<Q5K>;
+    default: return kFormat<Q6K>;
+    }
 }
 
 // In a batch, each piece of a group of rows stays in the L1 cache until kTokens tokens have used it. A single
 // token goes along whole rows, because the weights come from memory. Without a repacked copy the pieces are
 // repacked here, one at a time; that costs a batch little and changes no result.
-template <typename F>
 void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out, size_t out_stride,
             int row0, int row1) {
-    using Group = typename F::Group;
     constexpr size_t kPiece = kBlocks / 8; // in blocks of 256 columns
+    const Format& f = format(w->type);
     const size_t n_super = static_cast<size_t>(w->cols / 256);
     const size_t n_tokens = static_cast<size_t>(n);
     const size_t step = n_tokens == 1 ? kPiece * kTokens : kPiece;
     const size_t piece = packed != nullptr ? step : kPiece;
     Sum sums[kTokens * kBlocks];
-    alignas(32) uint8_t repacked[kPiece * sizeof(Group)];
+    alignas(32) uint8_t repacked[kPiece * sizeof(Q6K::Group)]; // the largest
 
     for (size_t t0 = 0; t0 < n_tokens; t0 += kTokens) {
         const size_t count = std::min(kTokens, n_tokens - t0);
         for (size_t c0 = 0; c0 < n_super; c0 += step) {
             const size_t c1 = std::min(c0 + step, n_super);
             for (size_t t = 0; t < count; ++t) {
-                sum_activations<F>(x + (t0 + t) * x_stride + c0 * 8, (c1 - c0) * 8, sums + t * kBlocks);
+                f.sum(x + (t0 + t) * x_stride + c0 * 8, (c1 - c0) * 8, sums + t * kBlocks);
             }
             for (int r = row0; r < row1; r += kRows) {
                 const __m256i mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(row1 - r), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
                 for (size_t c = c0; c < c1; c += piece) {
                     const size_t len = std::min(piece, c1 - c);
-                    const Group* g;
+                    const uint8_t* g = repacked;
                     if (packed != nullptr) {
-                        g = static_cast<const Group*>(packed) + static_cast<size_t>(r / kRows) * n_super + c;
+                        g = static_cast<const uint8_t*>(packed) + (static_cast<size_t>(r / kRows) * n_super + c) * f.group_bytes;
                     } else {
-                        g = pack_rows<F>(w, static_cast<uint64_t>(r), c, len, repacked);
+                        f.pack_rows(w, static_cast<uint64_t>(r), c, len, repacked);
                     }
-                    const auto run = [&](auto tile, size_t t) {
-                        multiply<F, tile>(g, len, x + (t0 + t) * x_stride + c * 8, x_stride, sums + t * kBlocks + (c - c0) * 8,
-                                          out + (t0 + t) * out_stride + (r - row0), out_stride, mask, c == 0);
-                    };
-                    size_t t = 0;
-                    for (; t + kTile <= count; t += kTile) {
-                        run(std::integral_constant<int, kTile>{}, t);
-                    }
-                    for (; t < count; ++t) {
-                        run(std::integral_constant<int, 1>{}, t);
+                    for (size_t t = 0; t < count;) {
+                        const bool four = t + kTile <= count;
+                        (four ? f.tile : f.one)(g, len, x + (t0 + t) * x_stride + c * 8, x_stride, sums + t * kBlocks + (c - c0) * 8,
+                                                out + (t0 + t) * out_stride + (r - row0), out_stride, mask, c == 0);
+                        t += four ? kTile : 1;
                     }
                 }
             }
@@ -459,33 +474,26 @@ void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride
     }
 }
 
-template <typename F>
 size_t bytes(const Tensor* w) {
-    static_assert(sizeof(typename F::Group) % 32 == 0, "vectors are loaded from aligned addresses");
-    return w->cols % 256 != 0 ? 0 : static_cast<size_t>((w->rows + kRows - 1) / kRows * (w->cols / 256)) * sizeof(typename F::Group);
+    static_assert((sizeof(Q4K::Group) | sizeof(Q5K::Group) | sizeof(Q6K::Group)) % 32 == 0, "vectors are loaded from aligned addresses");
+    return w->cols % 256 != 0 ? 0 : static_cast<size_t>((w->rows + kRows - 1) / kRows * (w->cols / 256)) * format(w->type).group_bytes;
 }
 
-template <typename F>
 void pack(const Tensor* w, void* dst) {
-    auto* g = static_cast<typename F::Group*>(dst);
+    const Format& f = format(w->type);
     const size_t n_super = static_cast<size_t>(w->cols / 256);
-    for (uint64_t r = 0; r < w->rows; r += kRows, g += n_super) {
-        pack_rows<F>(w, r, 0, n_super, g);
+    auto* to = static_cast<uint8_t*>(dst);
+    for (uint64_t r = 0; r < w->rows; r += kRows, to += n_super * f.group_bytes) {
+        f.pack_rows(w, r, 0, n_super, to);
     }
 }
 
-template <typename F>
-constexpr PackedKernel kKernel = {bytes<F>, pack<F>, matmul<F>};
+constexpr PackedKernel kKernel = {bytes, pack, matmul};
 
 } // namespace
 
 const PackedKernel* packed_kernel_k(TensorType type) {
-    switch (type) {
-    case TensorType::Q4_K: return &kKernel<Q4K>;
-    case TensorType::Q5_K: return &kKernel<Q5K>;
-    case TensorType::Q6_K: return &kKernel<Q6K>;
-    default: return nullptr;
-    }
+    return type >= TensorType::Q4_K && type <= TensorType::Q6_K ? &kKernel : nullptr; // three numbers in a row
 }
 
 } // namespace eng
