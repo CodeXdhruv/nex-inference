@@ -65,40 +65,39 @@ struct Moe final : Ffn {
     void forward(Pass& p, const Input& in) const override;
 
 private:
-    void choose(const float* logits, float* probs, int* picks, float* weights) const;
-    template <typename Score>
-    bool in_best_groups(int expert, const Score& score) const;
+    void choose(const float* logits, float* probs, float* scores, int* picks, float* weights) const;
+    void keep_best_groups(float* scores) const;
     void add_down(const Pass& p, const Group& g, const Share* shares, int row0, int row1, const float* f, const Q8Act* q,
                   float* work, float* out) const;
     int group(const int* picks, const float* weights, int n, Share* shares, Group* groups, int* counts) const;
 };
 
-// Groups compete with the sum of the scores of their two best experts.
-template <typename Score>
-bool Moe::in_best_groups(int expert, const Score& score) const {
+// Leaves only the experts of the best groups in the running. A group is as good as its two best experts together.
+void Moe::keep_best_groups(float* scores) const {
     const int size = static_cast<int>(experts.size()) / n_groups;
     const auto strength = [&](int g) {
-        float best = -std::numeric_limits<float>::infinity();
-        float second = best;
-        for (int e = g * size; e < (g + 1) * size; ++e) {
-            const float s = score(e);
-            second = std::max(second, std::min(s, best));
-            best = std::max(best, s);
+        float top[2] = {-std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()};
+        for (const float* s = scores + g * size; s != scores + (g + 1) * size; ++s) {
+            top[1] = std::max(top[1], std::min(*s, top[0]));
+            top[0] = std::max(top[0], *s);
         }
-        return best + second;
+        return top[0] + top[1];
     };
-    const int own = expert / size;
-    const float s = strength(own);
-    int better = 0;
     for (int g = 0; g < n_groups; ++g) {
-        const float other = strength(g);
-        better += other > s || (other == s && g < own);
+        const float own = strength(g);
+        int better = 0;
+        for (int other = 0; other < n_groups; ++other) { // the best ones are always still there
+            const float s = strength(other);
+            better += s > own || (s == own && other < g);
+        }
+        if (better >= n_groups_used) {
+            std::fill_n(scores + g * size, size, -std::numeric_limits<float>::infinity());
+        }
     }
-    return better < n_groups_used;
 }
 
 // The n_used experts of one token, best first, and their weights.
-void Moe::choose(const float* logits, float* probs, int* picks, float* weights) const {
+void Moe::choose(const float* logits, float* probs, float* scores, int* picks, float* weights) const {
     const int n = static_cast<int>(experts.size());
     const float max = *std::max_element(logits, logits + n);
     float sum = 0.0f;
@@ -107,28 +106,24 @@ void Moe::choose(const float* logits, float* probs, int* picks, float* weights) 
         sum += probs[e];
     }
     const float inv = sigmoid ? 1.0f : 1.0f / sum;
-    // Without a bias the logits give the same order, also where probabilities round to the same number. But the
-    // order of groups is that of sums.
-    const auto score = [&](int e) {
-        const bool by_logit = favour_logits || (favour == nullptr && n_groups == 1);
-        return (by_logit ? logits[e] : probs[e] * inv) + (favour != nullptr ? favour[e] : 0.0f);
-    };
+    // Without a bias the logits give the same order, also where probabilities round to the same number. That is
+    // not true of the sums that groups compete with.
+    const bool by_logit = favour_logits || (favour == nullptr && n_groups == 1);
+    for (int e = 0; e < n; ++e) {
+        scores[e] = (by_logit ? logits[e] : probs[e] * inv) + (favour != nullptr ? favour[e] : 0.0f);
+    }
+    if (n_groups > 1) {
+        keep_best_groups(scores);
+    }
 
     int found = 0;
-    bool allowed = true;
     for (int e = 0; e < n; ++e) {
-        if (n_groups > 1 && e % (n / n_groups) == 0) {
-            allowed = in_best_groups(e, score);
-        }
-        if (!allowed) {
-            continue;
-        }
-        const float s = score(e);
-        if (found == n_used && !(s > score(picks[found - 1]))) {
+        const float s = scores[e];
+        if (found == n_used && !(s > scores[picks[found - 1]])) {
             continue;
         }
         int at = found < n_used ? found++ : found - 1;
-        for (; at > 0 && s > score(picks[at - 1]); --at) {
+        for (; at > 0 && s > scores[picks[at - 1]]; --at) {
             picks[at] = picks[at - 1];
         }
         picks[at] = e;
@@ -226,7 +221,7 @@ Scratch Moe::scratch(const Limits& limits) const {
     s.shared = scratch_bytes<int>(picked) + scratch_bytes<float>(picked) + scratch_bytes<Share>(picked + n) +
                scratch_bytes<Group>(std::min(picked, experts.size()) + 1) + scratch_bytes<int>(experts.size()) +
                scratch_bytes<int>(1) + scratch_bytes<float>(hidden_size(n)) + scratch_bytes<Q8Act>(hidden_size(n) / 32);
-    s.local = 2 * scratch_bytes<float>(experts.size()) + scratch_bytes<float>(n * cols) + scratch_bytes<Q8Act>(n * (cols / 32)) +
+    s.local = 3 * scratch_bytes<float>(experts.size()) + scratch_bytes<float>(n * cols) + scratch_bytes<Q8Act>(n * (cols / 32)) +
               scratch_bytes<float>(Mlp::work_size(n));
     if (expert_norm) {
         s.shared += 3 * scratch_bytes<float>(n * cols) + scratch_bytes<Q8Act>(n * (cols / 32));
@@ -266,6 +261,7 @@ void Moe::forward(Pass& p, const Input& in) const {
 
     float* logits = p.local<float>(experts.size());
     float* probs = p.local<float>(experts.size());
+    float* scores = p.local<float>(experts.size());
     const auto route = [&](int t0, int t1) {
         for (size_t t = static_cast<size_t>(t0); t < static_cast<size_t>(t1); ++t) {
             Input one{in.f + t * cols, in.q != nullptr ? in.q + t * (cols / 32) : nullptr, in.cols};
@@ -285,7 +281,7 @@ void Moe::forward(Pass& p, const Input& in) const {
                 one.q = rq;
             }
             p.mul(router, one, 1, 0, router.rows(), logits, 0);
-            choose(logits, probs, picks + t * used, weights + t * used);
+            choose(logits, probs, scores, picks + t * used, weights + t * used);
             if (shared.up) {
                 Share& s = shares[picked + t];
                 s = {static_cast<int>(t), shared_scale};

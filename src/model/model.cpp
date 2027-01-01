@@ -35,24 +35,20 @@ SamplingHints read_sampling(const GgufFile& gguf) {
     return h;
 }
 
-// Says what is wrong with a file that is no model, or one that llama.cpp treats in a way of its own.
-std::string refuse_file(const GgufFile& gguf) {
+// What is wrong with a file that holds something else than a whole model, or one that looks like an ordinary one
+// but is not. nullptr if nothing is.
+const char* refuse_file(const GgufFile& gguf) {
+    const auto get = [&](const char* key) { return gguf.get_kv(key); };
     uint32_t parts = 0;
-    if (const GgufValue* v = gguf.get_kv("split.count"); v != nullptr && v->as_u32(parts) && parts > 1) {
-        return "this is one of " + std::to_string(parts) + " parts of a model; join them first with llama-gguf-split --merge";
+    if (const GgufValue* v = get("split.count"); v != nullptr && v->as_u32(parts) && parts > 1) {
+        return "this is only one part of a model; join the parts first with llama-gguf-split --merge";
     }
-    std::string type;
-    if (const GgufValue* v = gguf.get_kv("general.type"); v != nullptr && v->as_str(type)) {
-        for (const char* other : {"adapter", "mmproj", "imatrix"}) {
-            if (type == other) {
-                return "this file is not a model (general.type is " + type + ")";
-            }
-        }
+    const GgufValue* v = get("general.type");
+    const std::string* type = v != nullptr ? std::get_if<std::string>(&v->data) : nullptr;
+    if (type != nullptr && (*type == "adapter" || *type == "mmproj" || *type == "imatrix")) {
+        return "this file is an adapter, an image encoder or an importance matrix (general.type), not a model";
     }
-    if (gguf.get_kv("prism.hadamard.version") != nullptr) {
-        return "weights in a Hadamard basis (prism.hadamard) are not supported";
-    }
-    return "";
+    return get("prism.hadamard.version") != nullptr ? "weights in a Hadamard basis are not supported" : nullptr;
 }
 
 } // namespace
@@ -68,8 +64,8 @@ bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
     if (!platform::map_file_readonly(path, file, err) || !parse_gguf(file.data, file.size, gguf, err)) {
         return false;
     }
-    err = refuse_file(gguf);
-    if (!err.empty()) {
+    if (const char* why = refuse_file(gguf)) {
+        err = why;
         return false;
     }
     std::string name;

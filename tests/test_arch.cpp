@@ -88,8 +88,8 @@ void test_refusals() {
     refused(with([](tiny::File& f) { f.f32("llama.rope.scaling.alpha", 1000.0f); }), "rope.scaling.alpha");
     refused(with([](tiny::File& f) { f.u32("prism.hadamard.version", 1); }), "Hadamard");
     refused(with([](tiny::File& f) { f.str("general.type", "adapter"); f.tensors.clear(); }), "adapter");
-    refused(with([](tiny::File& f) { f.scalar("split.count", GgufType::U16, uint16_t{3}); f.tensors.clear(); }), "one of 3 parts");
-    refused(with([](tiny::File& f) { f.meta.clear(); f.u32("split.count", 3); }), "one of 3 parts"); // all but the first
+    refused(with([](tiny::File& f) { f.scalar("split.count", GgufType::U16, uint16_t{3}); f.tensors.clear(); }), "only one part");
+    refused(with([](tiny::File& f) { f.meta.clear(); f.u32("split.count", 3); }), "only one part"); // all but the first
     refused(with([](tiny::File& f) { f.tensors["blk.0.ffn_up.weight"].type = 30; }), "BF16");
 
     const std::vector<float> plain = logits(tiny::transformer("llama", 1));

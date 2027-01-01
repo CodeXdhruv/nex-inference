@@ -101,6 +101,8 @@ struct Arch {
     uint32_t no_qk_norm_experts = 0; // the model with this many experts has no QK norm
     NoRope no_rope = NoRope::Never;
     OtherMixer other_mixer = OtherMixer::None;
+    bool layer_norm = false; // norms subtract the mean; some files name an epsilon for RMS norms all the same
+    bool maybe_rms = false;  // but then the norms are RMS norms
 
     // Sliding window: layer i slides if i % period < period - 1; period 0 means there is none.
     uint8_t window_period = 0;       // 1: the file must say which layers slide
@@ -148,8 +150,6 @@ struct Arch {
     bool learned_positions = false; // position_embd is added to the embedding
     bool gate_in_q = false;        // the same, but each head of attn_q holds a query and then as many gates
     bool may_lack_post_norms = false; // Sandwich, but Pre in layers without them
-    bool layer_norm = false;       // norms subtract the mean; some files name an epsilon for RMS norms all the same
-    bool maybe_rms = false;        // but then the norms are RMS norms
     bool plain_mlp = false;        // no gate
     bool fused_glu = false;        // gate and up are one tensor, gate rows first
     bool untied = false;           // output.weight is required
