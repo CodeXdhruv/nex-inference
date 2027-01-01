@@ -69,12 +69,12 @@ void put(std::string& out, const std::string& s) {
     out += s;
 }
 
-// The start of a GGUF file.
-std::string gguf(const std::string& arch, uint32_t type) {
+// The start of a GGUF file, with a vocabulary of so many words.
+std::string gguf(const std::string& arch, uint32_t type, size_t words = 2) {
     std::string s = "GGUF";
     put(s, 3, 4);
     put(s, 0, 8);
-    put(s, 4, 8);
+    put(s, 5, 8);
     put(s, "general.tags");
     put(s, 9, 4);
     put(s, 8, 4);
@@ -87,6 +87,13 @@ std::string gguf(const std::string& arch, uint32_t type) {
     put(s, "general.architecture");
     put(s, 8, 4);
     put(s, arch);
+    put(s, "tokenizer.ggml.tokens");
+    put(s, 9, 4);
+    put(s, 8, 4);
+    put(s, words, 8);
+    for (size_t i = 0; i < words; ++i) {
+        put(s, "word");
+    }
     put(s, "general.file_type");
     put(s, 4, 4);
     put(s, type, 4);
@@ -110,7 +117,7 @@ void test_models() {
     t.file("manifests/registry.ollama.ai/library/small/copy", manifest("sha256:11"));
     t.file("secret.txt", "x");
     t.file("blobs/sha256-11", gguf("llama", 15));
-    t.file("blobs/sha256-12", gguf("nosuch", 7));
+    t.file("blobs/sha256-12", gguf("nosuch", 7, 100000));
     t.file("blobs/sha256-13", gguf("llama", 7).substr(0, 60));
     t.file("blobs/sha256-14", "GGUF");
     t.file("a/b/File-Q4.GGUF", gguf("qwen2", 999));
@@ -140,7 +147,7 @@ void test_models() {
     const std::string whole = gguf("llama", 15);
     for (size_t size = 1; size <= whole.size(); ++size) {
         t.file("cut.gguf", whole.substr(0, size));
-        CHECK(resolve_model(t.root + "/cut.gguf", m, err) && m.arch == (size + 33 < whole.size() ? "" : "llama"));
+        CHECK(resolve_model(t.root + "/cut.gguf", m, err) && m.arch == (size < whole.find("llama") + 5 ? "" : "llama"));
         std::string wrong = whole;
         wrong[size - 1] = '\xFF';
         t.file("cut.gguf", wrong);

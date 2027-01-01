@@ -1,5 +1,6 @@
 #include "app/models.h"
 
+#include "platform/platform.h"
 #include "text/json.h"
 
 #include <algorithm>
@@ -41,9 +42,14 @@ std::string read_start(const std::string& path, size_t limit) {
     return s;
 }
 
-// Reads the names at the start of a GGUF file. Parsing it whole would mean reading the vocabulary.
+// Finds two names in a GGUF file, without keeping anything else. The second often comes behind the vocabulary.
 void describe(FoundModel& m) {
-    const std::string head = read_start(m.path, 65536);
+    platform::MappedFile file;
+    std::string ignored;
+    if (!platform::map_file_readonly(m.path.c_str(), file, ignored)) {
+        return;
+    }
+    const std::string_view head(reinterpret_cast<const char*>(file.data), std::min<size_t>(file.size, 64 << 20));
     size_t pos = 24;
     if (head.size() < pos || head.compare(0, 4, "GGUF") != 0) {
         return;
@@ -62,17 +68,17 @@ void describe(FoundModel& m) {
         const uint64_t size = number(8);
         if (size > head.size() - pos) {
             pos = head.size();
-            return std::string();
+            return std::string_view();
         }
         pos += static_cast<size_t>(size);
         return head.substr(pos - static_cast<size_t>(size), static_cast<size_t>(size));
     };
     constexpr uint8_t sizes[] = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8}; // of the value types
     while (pos < head.size() && (m.arch.empty() || m.type.empty())) {
-        const std::string key = string();
+        const std::string_view key = string();
         const auto type = static_cast<uint32_t>(number(4));
         if (type == 8) {
-            const std::string v = string();
+            const std::string_view v = string();
             if (key == "general.architecture") {
                 m.arch = v;
             }
