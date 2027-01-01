@@ -207,6 +207,18 @@ float largest_difference(const std::vector<float>& a, const std::vector<float>& 
     return std::isfinite(d) ? d : INFINITY;
 }
 
+// The length of a - b in units of that of b.
+double relative_error(const std::vector<float>& a, const std::vector<float>& b) {
+    CHECK(a.size() == b.size());
+    double difference = 0.0;
+    double length = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        difference += std::pow(double{a[i]} - b[i], 2);
+        length += std::pow(double{b[i]}, 2);
+    }
+    return std::sqrt(difference / length);
+}
+
 void test_same_bits() {
     const std::vector<uint32_t> ids = some_tokens(50);
     tiny::File q8 = gated_shared_expert();
@@ -280,7 +292,8 @@ void test_weight_types() {
             tiny::Tensor& p = plain.tensors[name];
             dequantize_row(static_cast<TensorType>(t.type), t.data.data(), p.data.size() / sizeof(float), reinterpret_cast<float*>(p.data.data()));
         }
-        CHECK(largest_difference(float_logits(f), float_logits(plain)) < 1e-4f);
+        const std::vector<float> exact = float_logits(plain);
+        CHECK(relative_error(float_logits(f), exact) < 1e-4); // sums are rounded differently if a backend has a kernel for only one of them
         std::vector<float> want;
         for (uint64_t limit : {UINT64_MAX, uint64_t{0}}) {
             Model m;
@@ -298,6 +311,8 @@ void test_weight_types() {
                 CHECK(std::isfinite(got.back()) && got == want);
             }
         }
+        want.resize(exact.size()); // the first 30 of 40 tokens
+        CHECK(relative_error(want, exact) < 0.5); // rounded activations can also change the choice of an expert
     }
 }
 
