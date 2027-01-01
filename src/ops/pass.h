@@ -137,7 +137,7 @@ public:
 
 private:
     void add_rows(int row0, int row1); // of `branch` to the residual stream
-    void add(const float* y, float* x, size_t n) const; // x: a part of the residual stream
+    void add(const float* __restrict y, float* __restrict x, size_t n) const; // x: a part of the residual stream
     static uint8_t* take(uint8_t* base, size_t size, size_t& used, size_t bytes);
 
     const PassContext& c_;

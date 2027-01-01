@@ -105,12 +105,18 @@ void Pass::emit(const Weight& w, const Input& in) {
     emit_rows(row_grain(in.cols), [&](int row0, int row1, float* out) { mul(w, in, row0, row1, out + row0, n_embd); });
 }
 
-void Pass::add(const float* y, float* x, size_t n) const {
+void Pass::add(const float* __restrict y, float* __restrict x, size_t n) const {
     const float by = c_.residual_scale; // local, or the compiler expects x to overlap them
     const float scale = scale_;
-    for (size_t i = 0; i < n; ++i) {
-        x[i] = (x[i] + by * y[i]) * scale;
+    const auto some = [&](size_t count) {
+        for (size_t i = 0; i < count; ++i) {
+            x[i] = (x[i] + by * y[i]) * scale;
+        }
+    };
+    for (; n >= 8; n -= 8, x += 8, y += 8) { // with -O2 compilers only vectorize loops of known length
+        some(8);
     }
+    some(n);
 }
 
 void Pass::add_rows(int row0, int row1) {
