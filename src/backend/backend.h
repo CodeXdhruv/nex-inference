@@ -13,6 +13,8 @@ enum class TensorType : uint32_t {
     Q5_0 = 6,
     Q5_1 = 7,
     Q8_0 = 8,
+    Q2_K = 10,
+    Q3_K = 11,
     Q4_K = 12,
     Q5_K = 13,
     Q6_K = 14,
@@ -85,6 +87,22 @@ struct Iq4XsBlock {
     uint16_t scales_hi;  // upper 2 bits of s, 2 * j bits from the right
     uint8_t scales_lo[4]; // lower 4 bits of s
     uint8_t qs[8][16];   // each like Q4Block
+};
+
+// K-quant super-block: 256 weights, each in units of the scale of its 16 neighbours and with their minimum.
+struct Q2KBlock {
+    uint8_t scales[16];   // low nibble: scale, high nibble: min
+    uint8_t qs[64];       // bits 2 * j and 2 * j + 1 of byte l: weight l of sub-block j of 32, four in each half
+    uint16_t d;           // super-block scale (f16)
+    uint16_t dmin;        // super-block min (f16)
+};
+
+// K-quant super-block: 256 weights from -4 to 3, each in units of the scale of its 16 neighbours.
+struct Q3KBlock {
+    uint8_t hmask[32];    // 3rd bits: bit j of byte l belongs to weight l of sub-block j of 32
+    uint8_t qs[64];       // lower 2 bits, like Q2KBlock
+    uint8_t scales[12];   // 16 numbers of 6 bits, minus 32: first the lower 4 bits of all, then the upper 2
+    uint16_t d;           // super-block scale (f16)
 };
 
 // K-quant super-block: 256 weights.

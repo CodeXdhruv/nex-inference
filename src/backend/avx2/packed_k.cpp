@@ -104,6 +104,9 @@ inline __m256i by_byte(__m256i v) {
 //   kFlush    steps whose products fit into 16 bits when added up. A step adds two products of a weight and
 //             an activation (-128 .. 127) to every 16-bit lane.
 //   scales    the factor of the lanes after a flush
+//   kMins     whether there are minimums, and for how many columns each
+//   kOffset   without minimums: what has been added to the weights
+enum class Mins { None, Each32, Each16 };
 
 // 8 scales and minimums per row, and weights 0 .. 2^Bits - 1.
 template <int Bits>
@@ -115,7 +118,8 @@ struct MinFormat {
         uint8_t mins[8][kRows];
         uint8_t qs[8][4 * kRows * Bits];
     };
-    static constexpr bool kMins = true;
+    static constexpr Mins kMins = Mins::Each32;
+    static constexpr int kOffset = 0;
 
     static __m256i scales(const Group& g, int b, int) {
         const __m256i spread = _mm256_setr_epi8(0, -1, 0, -1, 1, -1, 1, -1, 2, -1, 2, -1, 3, -1, 3, -1,
@@ -207,7 +211,8 @@ struct Q6K {
         int8_t scales[8][2 * kRows]; // of two sub-blocks: rows 0-3 of both, then rows 4-7 of both
         uint8_t qs[8][4 * kRows * 6];
     };
-    static constexpr bool kMins = false;
+    static constexpr Mins kMins = Mins::None;
+    static constexpr int kOffset = 31;
     static constexpr int kFlush = 4;
 
     static __m256i weights(const uint8_t* q, int s) {
@@ -234,28 +239,130 @@ struct Q6K {
         return _mm256_xor_si256(or8(low, shl<4>(high)), _mm256_set1_epi8(0x3F));
     }
 
-    static __m256i scales(const Group& g, int b, int half) {
+    template <typename AnyGroup> // that of Q3_K too
+    static __m256i scales(const AnyGroup& g, int b, int half) {
         const __m256i v = _mm256_cvtepi8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(g.scales[b])));
         return half == 0 ? _mm256_unpacklo_epi16(v, v) : _mm256_unpackhi_epi16(v, v);
+    }
+    // four[i]: the scales of sub-blocks 4 i .. 4 i + 3.
+    static void save_scales(const __m256i* four, int8_t (*scales)[2 * kRows]) {
+        for (int i = 0; i < 4; ++i) {
+            save(scales[2 * i], _mm256_permute4x64_epi64(by_byte(four[i]), 0xD8));
+        }
+    }
+    // The half floats at `offset` in the blocks.
+    static __m256 halves(const uint8_t* const* rows, size_t offset) {
+        alignas(16) uint16_t d[kRows];
+        for (int r = 0; r < kRows; ++r) {
+            std::memcpy(&d[r], rows[r] + offset, sizeof(d[r]));
+        }
+        return load_f16x8(d);
     }
     static void store_scales(const uint8_t* const* rows, Group& g) {
         __m256i v[4];
         columns(rows, offsetof(Block, scales), v);
-        for (int i = 0; i < 4; ++i) {
-            save(g.scales[2 * i], _mm256_permute4x64_epi64(by_byte(v[i]), 0xD8));
+        save_scales(v, g.scales);
+        _mm256_store_ps(g.d, _mm256_xor_ps(halves(rows, offsetof(Block, d)), _mm256_set1_ps(-0.0f)));
+    }
+};
+
+// Like Q6_K, but the weights are w + 4, from 0 to 7. Three vectors hold steps 0 to 2 in their bits 0-2 and steps 3 to 5
+// in bits 3-5. Steps 6 and 7 have their lower two bits on top of the first and second vector, and the third on the last.
+struct Q3K : Q6K {
+    using Block = Q3KBlock;
+    struct Group {
+        float d[kRows];
+        int8_t scales[8][2 * kRows];
+        uint8_t qs[8][4 * kRows * 3];
+    };
+    static constexpr int kOffset = 4;
+
+    static __m256i weights(const uint8_t* q, int s) {
+        const __m256i v = load(q + s % 3 * 32);
+        if (s < 6) {
+            return mask8(s < 3 ? v : shr<3>(v), 0x07);
         }
-        alignas(16) uint16_t d[kRows];
+        const __m256i last = load(q + 64);
+        return or8(mask8(shr<6>(v), 0x03), mask8(s == 6 ? shr<4>(last) : shr<5>(last), 0x04));
+    }
+    static void store(uint8_t* q, const __m256i* w) {
+        save(q, or8(or8(w[0], shl<3>(w[3])), shl<6>(mask8(w[6], 0x03))));
+        save(q + 32, or8(or8(w[1], shl<3>(w[4])), shl<6>(mask8(w[7], 0x03))));
+        save(q + 64, or8(or8(w[2], shl<3>(w[5])), or8(shl<4>(mask8(w[6], 0x04)), shl<5>(mask8(w[7], 0x04)))));
+    }
+    static constexpr size_t kFirst = offsetof(Block, hmask);
+    static constexpr int kPieces = 3;
+    static __m256i read(const __m256i (*q)[kSteps], int b, int s) {
+        return or8(mask8(shr(q[1 + b / 4][s], b % 4 * 2), 0x03), shl<2>(mask8(shr(q[0][s], b), 0x01)));
+    }
+
+    static void store_scales(const uint8_t* const* rows, Group& g) {
+        uint8_t last[kRows][16]; // what follows the block is none of our business
+        const uint8_t* lasts[kRows];
         for (int r = 0; r < kRows; ++r) {
-            std::memcpy(&d[r], rows[r] + offsetof(Block, d), sizeof(d[r]));
+            std::memcpy(last[r], rows[r] + offsetof(Block, scales), sizeof(Block::scales));
+            lasts[r] = last[r];
         }
-        _mm256_store_ps(g.d, _mm256_xor_ps(load_f16x8(d), _mm256_set1_ps(-0.0f)));
+        __m256i v[4];
+        columns(lasts, 0, v);
+        __m256i four[4];
+        for (int i = 0; i < 4; ++i) {
+            const __m256i low = mask8(shr(v[i % 2], i / 2 * 4), 0x0F);
+            const __m256i high = mask8(shr(v[2], i * 2), 0x03);
+            four[i] = _mm256_sub_epi8(or8(low, shl<4>(high)), _mm256_set1_epi8(32));
+        }
+        save_scales(four, g.scales);
+        _mm256_store_ps(g.d, halves(rows, offsetof(Block, d)));
+    }
+};
+
+// Weights from 0 to 3, four steps to a vector. The bytes of `scales` have the minimum in their upper half.
+struct Q2K : Q6K {
+    using Block = Q2KBlock;
+    struct Group {
+        float d[kRows];
+        float dmin[kRows];
+        int8_t scales[8][2 * kRows];
+        uint8_t qs[8][4 * kRows * 2];
+    };
+    static constexpr Mins kMins = Mins::Each16;
+
+    static __m256i weights(const uint8_t* q, int s) {
+        const __m256i v = load(q + s / 4 * 32);
+        return mask8(s % 4 == 0 ? v : s % 4 == 1 ? shr<2>(v) : s % 4 == 2 ? shr<4>(v) : shr<6>(v), 0x03);
+    }
+    static void store(uint8_t* q, const __m256i* w) {
+        for (int i = 0; i < 2; ++i, q += 32, w += 4) {
+            save(q, or8(or8(w[0], shl<2>(w[1])), or8(shl<4>(w[2]), shl<6>(w[3]))));
+        }
+    }
+    static constexpr size_t kFirst = offsetof(Block, qs);
+    static constexpr int kPieces = 2;
+    static __m256i read(const __m256i (*q)[kSteps], int b, int s) { return mask8(shr(q[b / 4][s], b % 4 * 2), 0x03); }
+
+    static __m256i scales(const Group& g, int b, int half) {
+        const __m256i v = _mm256_cvtepu8_epi16(_mm_and_si128(_mm_load_si128(reinterpret_cast<const __m128i*>(g.scales[b])), _mm_set1_epi8(0x0F)));
+        return half == 0 ? _mm256_unpacklo_epi16(v, v) : _mm256_unpackhi_epi16(v, v);
+    }
+    // Two of 16 bits per row.
+    static __m256i mins(const Group& g, int b) {
+        const __m256i v = _mm256_cvtepu8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(g.scales[b])));
+        return _mm256_srli_epi16(_mm256_unpacklo_epi16(v, _mm256_unpackhi_epi64(v, v)), 4);
+    }
+    static void store_scales(const uint8_t* const* rows, Group& g) {
+        __m256i v[4];
+        columns(rows, offsetof(Block, scales), v);
+        save_scales(v, g.scales);
+        _mm256_store_ps(g.d, halves(rows, offsetof(Block, d)));
+        _mm256_store_ps(g.dmin, halves(rows, offsetof(Block, dmin)));
     }
 };
 
 // What a kernel needs to know about the 32 activations of a block besides themselves.
 union Sum {
-    float scaled;      // with minimums: scale * sum
-    int32_t halves[2]; // Q6_K: what to add to the lanes of dot16, for columns 0-15 and 16-31
+    float scaled;      // Mins::Each32: scale * sum
+    int32_t pair;      // Mins::Each16: the sums of columns 0-15 and 16-31, 16 bits each
+    int32_t halves[2]; // Mins::None: what to add to the lanes of dot16, for columns 0-15 and 16-31
 };
 constexpr size_t kBlocks = 64; // blocks of 32 columns that are multiplied before going to the next rows
 constexpr size_t kTokens = 32; // tokens that see the same rows in turn
@@ -282,23 +389,28 @@ inline __m256i lane_sums(const Q8Act* x, int k) {
     return _mm256_add_epi16(_mm256_unpacklo_epi64(p01, p23), _mm256_unpackhi_epi64(p01, p23));
 }
 
-template <bool Mins>
+template <Mins mins, int offset>
 void sum_activations(const Q8Act* x, size_t blocks, Sum* out) {
     for (size_t b = 0; b < blocks; b += 4, x += 4, out += 4) {
-        if constexpr (Mins) {
-            const __m256i s = _mm256_madd_epi16(lane_sums(x, 1), _mm256_set1_epi16(1));
-            const __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1));
-            alignas(16) float f[4];
-            _mm_store_ps(f, _mm_mul_ps(_mm_cvtepi32_ps(sum), _mm_setr_ps(x[0].scale, x[1].scale, x[2].scale, x[3].scale)));
-            for (int i = 0; i < 4; ++i) {
-                out[i].scaled = f[i];
-            }
-        } else {
-            const __m256i s = _mm256_sub_epi16(_mm256_setzero_si256(), lane_sums(x, 31));
+        if constexpr (mins == Mins::None) {
+            const __m256i s = _mm256_sub_epi16(_mm256_setzero_si256(), lane_sums(x, offset));
             const __m128i h0 = _mm256_castsi256_si128(s);
             const __m128i h1 = _mm256_extracti128_si256(s, 1);
             _mm_storeu_si128(reinterpret_cast<__m128i*>(out), _mm_unpacklo_epi32(h0, h1));
             _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 2), _mm_unpackhi_epi32(h0, h1));
+            continue;
+        }
+        const __m256i s = _mm256_madd_epi16(lane_sums(x, 1), _mm256_set1_epi16(1));
+        const __m128i h0 = _mm256_castsi256_si128(s);
+        const __m128i h1 = _mm256_extracti128_si256(s, 1);
+        alignas(16) float f[4];
+        if constexpr (mins == Mins::Each16) {
+            _mm_store_ps(f, _mm_castsi128_ps(_mm_blend_epi16(h0, _mm_slli_epi32(h1, 16), 0xAA)));
+        } else {
+            _mm_store_ps(f, _mm_mul_ps(_mm_cvtepi32_ps(_mm_add_epi32(h0, h1)), _mm_setr_ps(x[0].scale, x[1].scale, x[2].scale, x[3].scale)));
+        }
+        for (int i = 0; i < 4; ++i) {
+            std::memcpy(&out[i], &f[i], sizeof(f[i])); // scaled or pair
         }
     }
 }
@@ -337,7 +449,7 @@ void multiply(const void* groups, size_t n_super, const Q8Act* x, size_t x_strid
                     if constexpr (s % F::kFlush != 0) {
                         dot16[t] = add16(dot16[t], p);
                     } else {
-                        dot16[t] = F::kMins ? p : add16(p, broadcast4(&sum(t, b).halves[part]));
+                        dot16[t] = F::kMins != Mins::None ? p : add16(p, broadcast4(&sum(t, b).halves[part]));
                     }
                 });
                 if constexpr (s % F::kFlush == F::kFlush - 1) {
@@ -356,7 +468,15 @@ void multiply(const void* groups, size_t n_super, const Q8Act* x, size_t x_strid
             for (int t = 0; t < T; ++t) {
                 acc[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dot32[t]), _mm256_set1_ps(at(t, b).scale), acc[t]);
             }
-            if constexpr (F::kMins) {
+            if constexpr (F::kMins == Mins::Each16) {
+                const __m256i mins = F::mins(*g, b);
+#pragma GCC unroll 4
+                for (int t = 0; t < T; ++t) {
+                    const __m256 m = _mm256_cvtepi32_ps(_mm256_madd_epi16(mins, broadcast4(&sum(t, b).pair)));
+                    total[t] = _mm256_fnmadd_ps(_mm256_mul_ps(m, _mm256_set1_ps(at(t, b).scale)), _mm256_load_ps(g->dmin), total[t]);
+                }
+            }
+            if constexpr (F::kMins == Mins::Each32) {
                 const __m128i m = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(g->mins[b]));
                 const __m256 min = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(m)), load_f16x8(g->dmin));
 #pragma GCC unroll 4
@@ -366,7 +486,7 @@ void multiply(const void* groups, size_t n_super, const Q8Act* x, size_t x_strid
             }
         }
         __m256 d;
-        if constexpr (F::kMins) {
+        if constexpr (F::kMins == Mins::Each32) {
             d = load_f16x8(g->d);
         } else {
             d = _mm256_load_ps(g->d);
@@ -421,10 +541,12 @@ struct Format {
 };
 
 template <typename F>
-constexpr Format kFormat = {sizeof(typename F::Group), pack_rows<F>, sum_activations<F::kMins>, multiply<F, 1>, multiply<F, kTile>};
+constexpr Format kFormat = {sizeof(typename F::Group), pack_rows<F>, sum_activations<F::kMins, F::kOffset>, multiply<F, 1>, multiply<F, kTile>};
 
 const Format& format(TensorType type) {
     switch (type) {
+    case TensorType::Q2_K: return kFormat<Q2K>;
+    case TensorType::Q3_K: return kFormat<Q3K>;
     case TensorType::Q4_K: return kFormat<Q4K>;
     case TensorType::Q5_K: return kFormat<Q5K>;
     default: return kFormat<Q6K>;
@@ -475,7 +597,8 @@ void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride
 }
 
 size_t bytes(const Tensor* w) {
-    static_assert((sizeof(Q4K::Group) | sizeof(Q5K::Group) | sizeof(Q6K::Group)) % 32 == 0, "vectors are loaded from aligned addresses");
+    static_assert((sizeof(Q2K::Group) | sizeof(Q3K::Group) | sizeof(Q4K::Group) | sizeof(Q5K::Group) | sizeof(Q6K::Group)) % 32 == 0,
+                  "vectors are loaded from aligned addresses");
     return w->cols % 256 != 0 ? 0 : static_cast<size_t>((w->rows + kRows - 1) / kRows * (w->cols / 256)) * format(w->type).group_bytes;
 }
 
@@ -493,7 +616,7 @@ constexpr PackedKernel kKernel = {bytes, pack, matmul};
 } // namespace
 
 const PackedKernel* packed_kernel_k(TensorType type) {
-    return type >= TensorType::Q4_K && type <= TensorType::Q6_K ? &kKernel : nullptr; // three numbers in a row
+    return type >= TensorType::Q2_K && type <= TensorType::Q6_K ? &kKernel : nullptr; // five numbers in a row
 }
 
 } // namespace eng

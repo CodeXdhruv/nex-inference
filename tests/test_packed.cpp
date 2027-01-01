@@ -39,15 +39,16 @@ Matrix make(const BackendOps& ops, TensorType type, uint64_t cols, uint64_t rows
     for (uint8_t& b : m.data) b = static_cast<uint8_t>(byte());
     for (size_t i = 0; i < m.data.size(); i += block_bytes(type)) {
         const uint16_t v[2] = {f32_to_f16(d), f32_to_f16(dmin)};
-        if (type == TensorType::Q6_K) {
-            std::memcpy(&m.data[i + offsetof(Q6KBlock, d)], v, 2);
-        } else {
-            std::memcpy(&m.data[i], v, 4);
+        switch (type) {
+        case TensorType::Q2_K: std::memcpy(&m.data[i + offsetof(Q2KBlock, d)], v, 4); break;
+        case TensorType::Q3_K: std::memcpy(&m.data[i + offsetof(Q3KBlock, d)], v, 2); break;
+        case TensorType::Q6_K: std::memcpy(&m.data[i + offsetof(Q6KBlock, d)], v, 2); break;
+        default: std::memcpy(&m.data[i], v, 4);
         }
     }
     m.t = Tensor{m.data.data(), type, cols, rows};
     const size_t bytes = ops.pack_bytes(&m.t);
-    CHECK(bytes >= m.data.size() && static_cast<double>(bytes) < 1.04 * static_cast<double>((rows + 7) / 8 * 8 * m.data.size() / rows));
+    CHECK(bytes >= m.data.size() && static_cast<double>(bytes) < 1.06 * static_cast<double>((rows + 7) / 8 * 8 * m.data.size() / rows));
     m.memory.reset(new uint8_t[bytes + 128]);
     std::memset(m.memory.get(), 0xA5, bytes + 128);
     m.packed = m.memory.get() + (64 - reinterpret_cast<uintptr_t>(m.memory.get()) % 64);
@@ -178,6 +179,32 @@ void test_q5_k_values() {
     CHECK(f[5 * 32 + 31] == 0.5f * 31 - 4.0f);
 }
 
+void test_q2_k_and_q3_k_values() {
+    Q2KBlock two{};
+    two.d = f32_to_f16(0.5f);
+    two.dmin = f32_to_f16(2.0f);
+    two.scales[0] = 0x31;  // weights 0-15: scale 1, minimum 3
+    two.scales[13] = 0x0F; // weights 208-223: scale 15, no minimum
+    two.qs[3] = 0x02;
+    two.qs[32 + 16 + 5] = 2 << 4 | 3 << 6; // weight 5 of the 16s from 208 and 240 on
+    float f[256];
+    dequantize_row(TensorType::Q2_K, &two, 256, f);
+    CHECK(sizeof(two) == 84 && f[0] == -6.0f && f[3] == 0.5f * 2 - 6.0f && f[16] == 0.0f);
+    CHECK(f[208 + 5] == 0.5f * 15 * 2 && f[240 + 5] == 0.0f); // the scale of the last is 0
+
+    Q3KBlock three{};
+    three.d = f32_to_f16(0.5f);
+    three.scales[1] = 0x52;  // sub-block 1 has the lower bits 2, sub-block 9 has 5
+    three.scales[9] = 0x31;  // and the upper bits of sub-blocks 1, 5, 9 and 13 are 1, 0, 3 and 0
+    three.qs[16 + 4] = 0x03; // weight 20
+    three.hmask[16 + 4] = 1 << 0 | 1 << 4;
+    three.qs[32 + 16 + 4] = 0x01; // weight 148
+    dequantize_row(TensorType::Q3_K, &three, 256, f);
+    CHECK(sizeof(three) == 110 && f[0] == 0.5f * -32 * -4);
+    CHECK(f[16] == 0.5f * (18 - 32) * -4 && f[20] == 0.5f * (18 - 32) * 3);
+    CHECK(f[144] == 0.5f * (53 - 32) * -4 && f[148] == 0.5f * (53 - 32) * 1);
+}
+
 void test_f16(const BackendOps& ops, TensorType type) {
     constexpr int rows = 70;
     for (int cols : {5, 48, 61}) {
@@ -252,13 +279,14 @@ void test_limit() {
 int main() {
     test_bf16_values();
     test_q5_k_values();
+    test_q2_k_and_q3_k_values();
     test_limit();
     const BackendOps* ops = avx2_backend();
     if (ops == nullptr || !ops->supported()) {
         std::puts("test_packed: SKIP (no AVX2)");
         return 0;
     }
-    for (TensorType type : {TensorType::Q4_K, TensorType::Q5_K, TensorType::Q6_K}) {
+    for (TensorType type : {TensorType::Q2_K, TensorType::Q3_K, TensorType::Q4_K, TensorType::Q5_K, TensorType::Q6_K}) {
         test_random(*ops, type, 256, 1, 1);
         test_random(*ops, type, 512, 67, 9);
         test_random(*ops, type, 2304, 40, 5);  // wider than one piece of columns
