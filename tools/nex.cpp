@@ -175,6 +175,9 @@ public:
         } else if (stats.finish == ENG_FINISH_LENGTH) {
             note("the answer is cut short after " + std::to_string(stats.generated_tokens) + " tokens, as --max-tokens asks");
         }
+        if (printer.answer.empty() && !printer.reasoning.empty() && !printer.thinking) {
+            note("the model only got as far as its reasoning, see --show-thinking and --no-think");
+        }
         if (o_.stats && counted) {
             print_stats(stats);
         }
