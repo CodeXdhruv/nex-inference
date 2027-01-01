@@ -244,7 +244,32 @@ std::string repeat(const std::string& s, int n) {
     return r;
 }
 
+std::string numbered(const std::string& s, int n) {
+    std::string r;
+    for (int i = 0; i < n; ++i) {
+        const size_t at = s.find('#');
+        r += s.substr(0, at) + std::to_string(i) + s.substr(at + 1);
+    }
+    return r;
+}
+
+// Searching for long strings takes another path than for short ones.
+void test_long_strings() {
+    const std::string x = repeat("x", 40);
+    const std::string source = "{% set x = 'x' * 40 %}{% set s = 'a' + x + 'yb' + x + x + 'yc' %}{% set p = x + 'y' %}"
+                               "{{ s.find(p) }} {{ s.rfind(p) }} {{ s.find(p + 'z') }} {{ s.rfind('z' + p) }} {{ s.count(p) }} {{ p in s }} "
+                               "{{ s.split(p) }} {{ s.rsplit(p, 1) }} {{ s.replace(p, '-') }} {{ s.count(x) }}";
+    const std::string expected = "1 83 -1 -1 2 True ['a', 'b" + x + "', 'c'] ['a" + x + "yb" + x + "', 'c'] a-b" + x + "-c 3";
+    Arena arena;
+    std::string out;
+    std::string err;
+    CHECK(render_template(arena, source, make_list(arena, Type::Dict), 0, out, err));
+    CHECK(out == expected);
+}
+
 // Each must end with an error, in bounded time and memory.
+const std::string kLong = "{% set a = 'a' * 1000000 %}{% set b = 'a' * 500000 + 'b' %}";
+
 void test_limits() {
     const std::string hostile[] = {
         repeat("(", 100000),
@@ -265,6 +290,16 @@ void test_limits() {
         "{% set ns = namespace() %}{% set ns.x = ns %}{{ ns|tojson }}",
         "{% set ns = namespace() %}{% set ns.x = [ns] %}{{ ns.x == ns.x }}{{ ns.x }}",
         "{% for a in range(100000) %}{{ 'aaaaaaaaaaaaaaaa' * 1000 }}{% endfor %}",
+        // Work inside of one operation counts as well.
+        kLong + "{% for i in range(9999) %}{{ a.find(b) }}{% endfor %}",
+        kLong + "{% for i in range(9999) %}{{ b in a }}{% endfor %}",
+        kLong + "{% for i in range(9999) %}{{ a.split(b)|length }}{% endfor %}",
+        kLong + "{% for i in range(9999) %}{{ a.replace(b, '')|length }}{% endfor %}",
+        kLong + "{% for i in range(9999) %}{{ a.rfind('b' + a) }}{% endfor %}",
+        kLong + "{% for i in range(9999) %}{{ a.strip('b' * 1000000 + 'a') }}{% endfor %}",
+        numbered("{% set v#=1 %}", 50000) + "{% for i in range(9999999) %}{{ w }}{% endfor %}",
+        "{% set d = {" + numbered("'#':1,", 30000) + "} %}{% for i in range(3000000) %}{{ d.w }}{% endfor %}",
+        "{% set d = {" + numbered("'#':1,", 30000) + "} %}{% for i in range(99) %}{% set e = dict(d) %}{% endfor %}",
     };
     for (size_t i = 0; i < sizeof(hostile) / sizeof(hostile[0]); ++i) {
         const auto start = std::chrono::steady_clock::now();
@@ -278,12 +313,21 @@ void test_limits() {
             std::exit(1);
         }
     }
+    // Text that is being put together may not outgrow the arena either.
+    for (const char* source : {"{{ range(1000)|join('a' * 1000000) }}", "{{ ('a' * 1000)|replace('a', 'a' * 1000000) }}", "{{ ('\na' * 1000000)|indent(1000) }}"}) {
+        Arena arena;
+        std::string out;
+        std::string err;
+        CHECK(!render_template(arena, source, make_list(arena, Type::Dict), 0, out, err));
+        CHECK(err.find("memory") != err.npos);
+    }
 }
 
 } // namespace
 
 int main() {
     test_language();
+    test_long_strings();
     test_limits();
     std::printf("template language tests passed\n");
     return 0;

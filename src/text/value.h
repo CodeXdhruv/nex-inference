@@ -34,6 +34,7 @@ public:
         return static_cast<T*>(alloc(n > SIZE_MAX / sizeof(T) ? SIZE_MAX : n * sizeof(T)));
     }
     std::string_view copy(std::string_view s);
+    size_t left() const { return left_; }
 
 private:
     struct Block;

@@ -146,10 +146,46 @@ private:
         }
     }
 
+    // For text that grows step by step: it may become as long as the memory that is left.
+    void append(std::string& s, std::string_view part) {
+        tick(1 + part.size() / 16);
+        if (s.size() + part.size() > arena_.left()) {
+            fail("needs too much memory");
+        }
+        s += part;
+    }
+
+    // s.find(part, from). Long parts are only compared where their start fits, and that counts as work.
+    size_t search(std::string_view s, std::string_view part, size_t from = 0) {
+        const std::string_view start = part.substr(0, 32);
+        size_t p = s.find(start, from);
+        while (p != s.npos && part.size() > start.size() && s.compare(p, part.size(), part) != 0) {
+            tick(1 + part.size() / 16);
+            p = s.find(start, p + 1);
+        }
+        return p;
+    }
+    size_t search_back(std::string_view s, std::string_view part) {
+        const std::string_view end = part.substr(part.size() - std::min<size_t>(part.size(), 32));
+        const size_t before = part.size() - end.size();
+        size_t p = s.rfind(end);
+        while (p != s.npos && before != 0 && (p < before || s.compare(p - before, part.size(), part) != 0)) {
+            tick(1 + part.size() / 16);
+            p = p == 0 ? s.npos : s.rfind(end, p - 1);
+        }
+        return p == s.npos ? p : p - before;
+    }
+
+    void put(Value& dict, std::string_view key, Value v) {
+        tick(dict.list->size / 8);
+        set(arena_, dict, key, v);
+    }
+
     // Variables.
 
-    const Value* lookup(std::string_view name) const {
+    const Value* lookup(std::string_view name) {
         for (const Scope* s = scope_; s != nullptr; s = s->parent) {
+            tick(s->size / 8);
             for (uint32_t i = 0; i < s->size; ++i) {
                 if (s->at[i].name == name) {
                     return &s->at[i].value;
@@ -161,6 +197,7 @@ private:
 
     void assign(std::string_view name, Value v) {
         Scope& s = *scope_;
+        tick(s.size / 8);
         for (uint32_t i = 0; i < s.size; ++i) {
             if (s.at[i].name == name) {
                 s.at[i].value = v;
@@ -188,7 +225,7 @@ private:
             if (!object.is(Type::Namespace)) {
                 fail("only attributes of a namespace can be set");
             }
-            set(arena_, object, t.name, v);
+            put(object, t.name, v);
             return;
         }
         if (!v.is(Type::List) || v.list->size != targets.size) {
@@ -393,6 +430,7 @@ private:
                 default: return {};
             }
         }
+        tick(object.is(Type::Dict) || object.is(Type::Namespace) ? object.list->size / 8 : 0);
         const Value* v = object.find(name);
         return v != nullptr ? *v : Value{};
     }
@@ -482,7 +520,7 @@ private:
             if (args.named.is(Type::Undefined)) {
                 args.named = make_list(arena_, Type::Dict);
             }
-            set(arena_, args.named, n->name, evaluate(*n->a));
+            put(args.named, n->name, evaluate(*n->a));
         }
         return args;
     }
@@ -516,6 +554,7 @@ private:
         }
         for (uint32_t i = 0; i < parameters.size; ++i) {
             const Node& p = *parameters.at[i];
+            tick(args.named.is(Type::Dict) ? args.named.list->size / 8 : 0);
             const Value* given = args.find(i, p.name);
             assign(p.name, given != nullptr ? *given : p.a != nullptr ? evaluate(*p.a) : Value{});
         }
@@ -610,7 +649,7 @@ private:
                 fail("only a string can be in a string");
             }
             tick(all.length / 16);
-            return all.str().find(one.str()) != std::string_view::npos;
+            return search(all.str(), one.str()) != std::string_view::npos;
         }
         const Value list = sequence(all);
         for (uint32_t i = 0; i < list.list->size; ++i) {
@@ -656,8 +695,7 @@ private:
         if (op[0] == '*' && a.is(Type::String) && b.is(Type::Int)) {
             std::string s;
             for (int64_t i = 0; i < b.i; ++i) {
-                tick(1 + a.length / 16);
-                s += a.str();
+                append(s, a.str());
             }
             return Value::string(arena_.copy(s));
         }
@@ -769,8 +807,8 @@ private:
             int64_t n = 0;
             const std::string_view part = argument(args, 0, "sub");
             tick(self.length);
-            for (size_t p = self.str().find(part); p != std::string_view::npos && !part.empty(); ++n) {
-                p = self.str().find(part, p + part.size());
+            for (size_t p = search(self.str(), part); p != std::string_view::npos && !part.empty(); ++n) {
+                p = search(self.str(), part, p + part.size());
             }
             return Value::integer(n);
         }
@@ -811,13 +849,12 @@ private:
         std::string t;
         size_t p = 0;
         for (int64_t n = 0; n != limit && p <= s.size(); ++n) {
-            const size_t hit = from.empty() ? p : s.find(from, p);
+            const size_t hit = from.empty() ? p : search(s, from, p);
             if (hit == s.npos) {
                 break;
             }
-            tick(1 + to.size() / 16);
-            t += s.substr(p, hit - p);
-            t += to;
+            append(t, s.substr(p, hit - p));
+            append(t, to);
             p = hit + from.size();
             if (from.empty()) { // between all characters
                 if (p == s.size()) {
@@ -843,8 +880,7 @@ private:
             t += s.substr(p, end - p);
             p = end;
             if (s[p - 1] == '\n' && (blank || (p < s.size() && s[p] != '\n'))) {
-                tick(1 + gap.size() / 16);
-                t += gap;
+                append(t, gap);
             }
         }
         return Value::string(arena_.copy(t));
@@ -852,14 +888,17 @@ private:
 
     Value split(FunctionId f, std::string_view s, const Args& args) {
         const Value v = make_list(arena_);
-        std::vector<std::string_view> parts;
+        const auto add = [&](std::string_view part) {
+            tick();
+            push(arena_, *v.list, Value::string(part));
+        };
         const std::string_view separator = f == f_splitlines ? std::string_view() : argument(args, 0, "sep");
         int64_t left = f == f_splitlines ? -1 : whole(args, 1, "maxsplit", -1);
         const bool backwards = f == f_rsplit;
         if (f == f_splitlines) {
             while (!s.empty()) {
                 const size_t end = std::min(s.find_first_of("\r\n"), s.size());
-                parts.push_back(s.substr(0, end));
+                add(s.substr(0, end));
                 s.remove_prefix(std::min(s.size(), end + (s.substr(end, 2) == "\r\n" ? 2 : 1)));
             }
         } else if (separator.empty()) {
@@ -884,29 +923,25 @@ private:
                 }
                 tick(1 + (backwards ? s.size() / 4 : 0));
                 if (left-- == 0) {
-                    parts.push_back(strip(s, true, true));
+                    add(strip(s, true, true));
                     break;
                 }
-                parts.push_back(backwards ? s.substr(cut) : s.substr(0, cut));
+                add(backwards ? s.substr(cut) : s.substr(0, cut));
                 s = backwards ? s.substr(0, cut) : s.substr(cut);
             }
         } else {
             for (;;) {
-                const size_t hit = left-- == 0 ? s.npos : backwards ? s.rfind(separator) : s.find(separator);
+                const size_t hit = left-- == 0 ? s.npos : backwards ? search_back(s, separator) : search(s, separator);
                 if (hit == s.npos) {
-                    parts.push_back(s);
+                    add(s);
                     break;
                 }
-                parts.push_back(backwards ? s.substr(hit + separator.size()) : s.substr(0, hit));
+                add(backwards ? s.substr(hit + separator.size()) : s.substr(0, hit));
                 s = backwards ? s.substr(0, hit) : s.substr(hit + separator.size());
             }
         }
         if (backwards) {
-            std::reverse(parts.begin(), parts.end());
-        }
-        tick(parts.size());
-        for (const std::string_view part : parts) {
-            push(arena_, *v.list, Value::string(part));
+            std::reverse(v.list->at, v.list->at + v.list->size);
         }
         return v;
     }
@@ -1058,9 +1093,13 @@ private:
         const auto string = [](std::string_view t) { return Value::string(t); };
         switch (f) {
             case f_trim:
-            case f_strip: return string(strip(s, true, true, argument(args, 0, "chars")));
-            case f_lstrip: return string(strip(s, true, false, argument(args, 0, "chars")));
-            case f_rstrip: return string(strip(s, false, true, argument(args, 0, "chars")));
+            case f_strip:
+            case f_lstrip:
+            case f_rstrip: {
+                const std::string_view chars = argument(args, 0, "chars");
+                tick(s.size() / 16 * (chars.size() / 64));
+                return string(strip(s, f != f_rstrip, f != f_lstrip, chars));
+            }
             case f_upper:
             case f_lower:
             case f_title:
@@ -1095,7 +1134,7 @@ private:
             case f_find:
             case f_rfind: {
                 const std::string_view part = argument(args, 0, "sub");
-                const size_t hit = f == f_find ? s.find(part) : s.rfind(part);
+                const size_t hit = f == f_find ? search(s, part) : search_back(s, part);
                 return Value::integer(hit == s.npos ? -1 : characters(s.substr(0, hit)));
             }
             case f_isdigit: return Value::boolean(!s.empty() && s.find_first_not_of("0123456789") == s.npos);
@@ -1151,9 +1190,8 @@ private:
                 std::string joined;
                 for (uint32_t i = 0; i < list.list->size; ++i) {
                     const std::string_view part = text(key != nullptr ? path(list.list->at[i], *key) : list.list->at[i]);
-                    tick(1 + (gap.size() + part.size()) / 16);
-                    joined += i != 0 ? gap : std::string_view();
-                    joined += part;
+                    append(joined, i != 0 ? gap : std::string_view());
+                    append(joined, part);
                 }
                 return string(arena_.copy(joined));
             }
@@ -1226,7 +1264,7 @@ private:
                 Value out = make_list(arena_, f == f_dict ? Type::Dict : Type::Namespace);
                 for (const Value& from : {args.get(0, "mapping"), args.named}) {
                     for (uint32_t i = 0; from.is(Type::Dict) && i < from.list->size; i += 2) {
-                        set(arena_, out, from.list->at[i].str(), from.list->at[i + 1]);
+                        put(out, from.list->at[i].str(), from.list->at[i + 1]);
                     }
                 }
                 return out;
