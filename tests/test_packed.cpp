@@ -54,6 +54,12 @@ Matrix make(const BackendOps& ops, TensorType type, uint64_t cols, uint64_t rows
     m.packed = m.memory.get() + (64 - reinterpret_cast<uintptr_t>(m.memory.get()) % 64);
     ops.pack(&m.t, m.packed);
     CHECK(static_cast<uint8_t*>(m.packed)[bytes] == 0xA5); // nothing written behind the end
+    alignas(64) static uint8_t again[1 << 17]; // every byte before it is set
+    if (bytes <= sizeof(again)) {
+        std::memset(again, 0x5A, bytes);
+        ops.pack(&m.t, again);
+        CHECK(std::memcmp(again, m.packed, bytes) == 0);
+    }
     return m;
 }
 
