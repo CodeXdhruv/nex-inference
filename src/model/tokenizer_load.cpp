@@ -341,28 +341,4 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
     return build(d, err);
 }
 
-void Tokenizer::init_vocab(std::vector<std::string> tokens, std::vector<std::pair<std::string, std::string>> merges, uint32_t bos_id, uint32_t eos_id, std::string pre,
-                           bool is_spm, std::vector<float> scores) {
-    TokenizerData d;
-    d.model = is_spm ? "llama" : "gpt2";
-    d.pre = std::move(pre);
-    const std::vector<std::string_view> token_views(tokens.begin(), tokens.end());
-    std::vector<std::string> lines;
-    for (const auto& [left, right] : merges) {
-        lines.push_back(left + " " + right);
-    }
-    const std::vector<std::string_view> merge_views(lines.begin(), lines.end());
-    d.tokens = &token_views;
-    d.merges = &merge_views;
-    for (const std::string& token : tokens) {
-        d.types.push_back(is_spm && token.size() == 6 && token.compare(0, 3, "<0x") == 0 ? 6 : 1);
-    }
-    d.scores = std::move(scores);
-    d.bos = bos_id;
-    d.eos = eos_id;
-    d.add_space_prefix = 0;
-    std::string err;
-    build(d, err);
-}
-
 } // namespace eng

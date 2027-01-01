@@ -6,7 +6,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -46,26 +45,6 @@ uint64_t read_number(const std::string& dir, const char* name, const char* key) 
 
 MappedFile::~MappedFile() {
     close();
-}
-
-MappedFile::MappedFile(MappedFile&& other) noexcept
-    : data(other.data), size(other.size), fd(other.fd) {
-    other.data = nullptr;
-    other.size = 0;
-    other.fd = -1;
-}
-
-MappedFile& MappedFile::operator=(MappedFile&& other) noexcept {
-    if (this != &other) {
-        close();
-        data = other.data;
-        size = other.size;
-        fd = other.fd;
-        other.data = nullptr;
-        other.size = 0;
-        other.fd = -1;
-    }
-    return *this;
 }
 
 void MappedFile::close() {
@@ -182,15 +161,6 @@ uint64_t available_memory() {
         }
     }
     return available;
-}
-
-uint64_t now_ns() {
-    struct timespec ts{};
-    if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
-        return 0;
-    }
-    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL +
-           static_cast<uint64_t>(ts.tv_nsec);
 }
 
 uint32_t cpu_count() {

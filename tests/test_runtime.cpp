@@ -459,10 +459,12 @@ static void test_thread_pool() {
         CHECK(pool.size() == n_threads);
 
         std::vector<int> values(static_cast<size_t>(total), 0);
-        pool.parallel_for(total, [&values](int begin, int end) {
-            for (int i = begin; i < end; ++i) {
-                values[static_cast<size_t>(i)] = i + 1;
-            }
+        pool.run([&](eng::Worker& w) {
+            w.each(total, 1, [&](int begin, int end) {
+                for (int i = begin; i < end; ++i) {
+                    values[static_cast<size_t>(i)] = i + 1;
+                }
+            });
         });
 
         int sum = 0;

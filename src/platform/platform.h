@@ -16,10 +16,7 @@ struct MappedFile {
 
     MappedFile(const MappedFile&) = delete;
     MappedFile& operator=(const MappedFile&) = delete;
-    MappedFile(MappedFile&& other) noexcept;
-    MappedFile& operator=(MappedFile&& other) noexcept;
 
-    bool valid() const { return data != nullptr; }
     void close();
 };
 
@@ -36,7 +33,6 @@ void free_pages(void* p, size_t size);
 // Memory that is free, or can be made so by dropping cached files, for this process and the container it is in.
 uint64_t available_memory();
 
-uint64_t now_ns();
 uint32_t cpu_count();
 uint32_t physical_cores(); // without hyperthreads, and not more than this process may use
 

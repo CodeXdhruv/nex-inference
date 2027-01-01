@@ -71,12 +71,6 @@ public:
         run_all();
     }
 
-    // Runs fn(begin, end) over [0, total).
-    template <typename F>
-    void parallel_for(int total, F&& fn) {
-        run([&](Worker& w) { w.each(total, 1, fn); });
-    }
-
 private:
     friend class Worker;
 
