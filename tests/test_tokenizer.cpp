@@ -468,6 +468,41 @@ void test_hostile() {
     Vocab halves = Vocab::bytes("jais-2");
     CHECK(halves.build().encode(std::string(8000000, ' ')).size() == 8000000);
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(30));
+
+    // Strings of two words, the second of which undoes what the first did to the hash.
+    std::vector<std::string> same;
+    for (uint64_t i = 0; same.size() < 5000; ++i) {
+        constexpr uint64_t kMul = 0x9E3779B97F4A7C15u;
+        const uint64_t word = 0x6161616161616161u + i * 0x10001;
+        uint64_t h = (16 * kMul ^ word) * kMul;
+        h ^= h >> 32;
+        std::string s(16, '\0');
+        const uint64_t second = h ^ 0x12345678;
+        std::memcpy(&s[0], &word, 8);
+        std::memcpy(&s[8], &second, 8);
+        if (s.find('\0') == s.npos && s.find(' ') == s.npos) same.push_back(s);
+    }
+    CHECK(eng::StringTable::hash(same[0]) == eng::StringTable::hash(same[1]));
+    Tokenizer bad;
+    std::string err;
+    Vocab tokens = Vocab::bytes("gpt-2");
+    for (const std::string& s : same) tokens.add(s);
+    CHECK(!tokens.build(bad, err) && err.find("hash") != err.npos);
+    Vocab merges = Vocab::bytes("gpt-2");
+    for (const std::string& s : same) merges.merges.push_back("a " + s);
+    CHECK(!merges.build(bad, err) && err.find("hash") != err.npos);
+
+    // Merges of harmless strings that all belong to one place of the table of pairs.
+    Vocab pairs = Vocab::bytes("gpt-2");
+    for (int i = 0; i < 6000; ++i) pairs.add("t" + std::to_string(i));
+    for (uint64_t left = 256; left < 6256; ++left) {
+        for (uint64_t right = 256; right < 6256 && pairs.merges.size() < 3000; ++right) {
+            const uint64_t h = (left << 21 | right) * 0x9E3779B97F4A7C15u;
+            if (((h ^ h >> 32) & 8191) == 5) pairs.merges.push_back(pairs.tokens[left] + " " + pairs.tokens[right]);
+        }
+    }
+    CHECK(pairs.merges.size() == 3000);
+    CHECK(!pairs.build(bad, err) && err.find("hash") != err.npos);
 }
 
 // Arbitrary bytes and arbitrary vocabularies: nothing may crash, no text may get lost.

@@ -101,6 +101,10 @@ bool Tokenizer::build(const TokenizerData& data, std::string& err) {
         static constexpr uint8_t kAttrs[] = {0, kNormal, kUnknown, kControl, kUserDefined, 0, kByte}; // by type of GGUF
         const int32_t type = data.types.empty() ? 1 : data.types[id];
         attrs_[id] = type >= 0 && type < 7 ? kAttrs[type] : 0;
+        if (strings_.crowded()) {
+            err = "too many tokens have the same hash";
+            return false;
+        }
     }
 
     if (kind_ == Kind::SentencePiece) {

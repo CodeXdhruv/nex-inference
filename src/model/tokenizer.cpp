@@ -115,6 +115,7 @@ bool Tokenizer::set_merges(const std::vector<std::string_view>& merges, std::str
                 prefetch(&pairs_[pair_hash(pair_key(line.id[0], line.id[1])) & (slots - 1)]);
             }
         }
+        bool crowded = strings_.crowded();
         for (size_t i = 0; i < n; ++i) {
             const Line& line = block[i];
             if (!line.used) {
@@ -122,13 +123,19 @@ bool Tokenizer::set_merges(const std::vector<std::string_view>& merges, std::str
             }
             merged_[first + i] = line.id[2];
             const uint64_t key = pair_key(line.id[0], line.id[1]);
-            size_t at = pair_hash(key) & (slots - 1);
+            const size_t first_at = pair_hash(key) & (slots - 1);
+            size_t at = first_at;
             while (pairs_[at] != UINT64_MAX && pairs_[at] >> kRankBits != key) {
                 at = (at + 1) & (slots - 1);
             }
+            crowded = crowded || ((at - first_at) & (slots - 1)) > StringTable::kMaxProbes;
             if (pairs_[at] == UINT64_MAX) { // of equal merges the first one counts
                 pairs_[at] = key << kRankBits | (first + i);
             }
+        }
+        if (crowded) {
+            err = "too many merges have the same hash";
+            return false;
         }
     }
     return true;

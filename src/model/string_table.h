@@ -21,6 +21,7 @@ class StringTable {
 public:
     static constexpr uint32_t kNone = UINT32_MAX;
     static constexpr size_t kMaxCount = (size_t{1} << 21) - 1; // ids share a word with a piece of the hash
+    static constexpr size_t kMaxProbes = 2048; // many times what the longest search in a full table of ordinary strings takes
 
     void reserve(size_t count, size_t bytes) {
         text_.reserve(bytes);
@@ -33,6 +34,8 @@ public:
     }
 
     size_t size() const { return end_.size(); }
+    // Whether searches became slow, which only happens to strings that were chosen for it.
+    bool crowded() const { return crowded_; }
 
     std::string_view operator[](uint32_t id) const {
         const uint32_t begin = id == 0 ? 0 : end_[id - 1];
@@ -102,7 +105,9 @@ private:
     void insert(uint32_t id) {
         const std::string_view s = (*this)[id];
         const uint64_t h = hash(s);
-        slots_[slot(s, h)] = static_cast<uint32_t>(h >> 53) << 21 | id;
+        const size_t at = slot(s, h);
+        crowded_ = crowded_ || ((at - static_cast<size_t>(h)) & (slots_.size() - 1)) > kMaxProbes;
+        slots_[at] = static_cast<uint32_t>(h >> 53) << 21 | id;
     }
     void rebuild(size_t slots) {
         slots_.assign(slots, kNone);
@@ -114,6 +119,7 @@ private:
     std::string text_;
     std::vector<uint32_t> end_;
     std::vector<uint32_t> slots_; // power of two, never full
+    bool crowded_ = false;
 };
 
 } // namespace eng
