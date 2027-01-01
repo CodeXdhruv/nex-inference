@@ -27,13 +27,17 @@ nex bench qwen2.5:0.5b               # tokens per second
 nex info qwen2.5:0.5b                # what is in the file
 ```
 
-A model is a file, a name from `nex list`, or a part of a name that fits only one file. `nex list` finds the models of Ollama
+A model is a file, a name from `nex list`, or a part of a name that fits only one file. If different files have the same name, the list shows
+their paths, which are then needed. `nex list` finds the models of Ollama
 (`OLLAMA_MODELS`, `~/.ollama/models`, `/usr/share/ollama/.ollama/models`) and GGUF files in `NEX_MODELS_DIR`, `.`, `models`,
 `~/models`, `~/Downloads` and the directories of LM Studio and Hugging Face. `nex scan DIRECTORY` adds the files below another one. The
 list says which architectures are not supported.
 
-The prompt is written with the chat template in the model file. Sampling settings come from the file too, if it has any; options
-override them. An answer goes on until the model ends it or the context is full, and nex says so when a limit cut it short.
+The prompt is written with the chat template in the model file. Sampling settings come from the file too; if it has none, every token is the
+likeliest one (`--temp 0`). Options override them. An answer goes on until the model ends it or the context is full, and nex says so when a limit
+cut it short. Small models may repeat themselves without end; `--max-tokens`, `--temp 0.8` or `--repeat-penalty 1.1` help.
+
+The exit status is 0 after an answer, 1 if something failed, 2 if the command line makes no sense, and 130 after Ctrl-C.
 
 | option | |
 |---|---|

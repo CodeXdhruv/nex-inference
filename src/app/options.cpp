@@ -38,7 +38,7 @@ constexpr Flag kFlags[] = {
     {Gpu, kAll, "gpu", nullptr, "use Metal, if built with it"},
     {Draft, kText, "draft", "N|auto|off", "tokens to guess ahead, up to 1024 (default: auto)"},
     {MaxTokens, kText, "max-tokens", "N", "longest answer, at least 1 (default: until the model ends it)"},
-    {Temp, kText, "temp", "X", "temperature up to 100, 0 = always the likeliest token"},
+    {Temp, kText, "temp", "X", "temperature up to 100, 0 = always the likeliest token (default: what the file says, or 0)"},
     {TopK, kText, "top-k", "N", "choose among the N likeliest tokens, 0 = all"},
     {TopP, kText, "top-p", "X", "choose among the likeliest tokens that add up to X, 0 to 1"},
     {MinP, kText, "min-p", "X", "leave out tokens less likely than X times the best, 0 to 1"},
