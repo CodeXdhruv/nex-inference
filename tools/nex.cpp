@@ -317,6 +317,7 @@ int load_command(Options& o) {
     constexpr const char* help = "/clear starts a new conversation, /system TEXT also sets its system message, /exit ends.\n"
                                  "A line that ends with \\ goes on in the next one. Ctrl-C stops an answer.\n";
     std::fputs(terminal ? help : "", stdout);
+    bool ok = true;
     for (std::string line; read_line(line, terminal);) {
         if (line == "/exit" || line == "/bye" || line == "/quit") {
             break;
@@ -331,10 +332,10 @@ int load_command(Options& o) {
         } else if (line[0] == '/' && line.find('/', 1) >= line.find(' ')) { // not a path
             fail("no such command: " + line.substr(0, line.find(' ')) + ", see /help; a space in front makes it a question");
         } else if (!line.empty()) {
-            chat.ask(line);
+            ok = chat.ask(line) && ok;
         }
     }
-    return 0;
+    return ok || terminal ? 0 : 1; // whoever types has seen the error
 }
 
 int list_command() {
