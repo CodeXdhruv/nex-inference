@@ -231,7 +231,7 @@ struct Writer {
     }
 
     void write(const Value& v, int depth) {
-        if (out.size() > limit) {
+        if (out.size() > limit || v.str().size() > limit - out.size()) {
             text::fail("output too long");
         }
         if (depth > kMaxDepth) {

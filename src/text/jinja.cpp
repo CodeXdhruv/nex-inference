@@ -1089,7 +1089,7 @@ private:
     Value apply(FunctionId f, const Value& v, const Args& args) {
         // Filters turn what they get into text; methods are only called on strings.
         const std::string_view s = f <= f_string ? text(v) : std::string_view();
-        tick(s.size() / 16);
+        tick((f <= f_string ? s : v.str()).size() / 16);
         const auto string = [](std::string_view t) { return Value::string(t); };
         switch (f) {
             case f_trim:
@@ -1125,6 +1125,7 @@ private:
                         fail("expected a string as argument");
                     }
                     const std::string_view part = parts.list->at[i].str();
+                    tick(1 + std::min(part.size(), s.size()) / 16);
                     if (part.size() <= s.size() && s.substr(f == f_startswith ? 0 : s.size() - part.size(), part.size()) == part) {
                         return Value::boolean(true);
                     }
@@ -1154,6 +1155,7 @@ private:
             case f_length:
             case f_count:
                 if (v.is(Type::String)) {
+                    tick(v.length / 8);
                     return Value::integer(characters(v.str()));
                 }
                 return Value::integer(v.is(Type::Dict) ? v.list->size / 2 : sequence(v).list->size);
