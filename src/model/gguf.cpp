@@ -4,7 +4,6 @@
 
 #include <cstring>
 #include <limits>
-#include <type_traits>
 
 namespace eng {
 
@@ -28,21 +27,13 @@ struct Reader {
         return true;
     }
 
-    bool read_u8(uint8_t& out) { return read_bytes(&out, 1); }
-    bool read_i8(int8_t& out) { return read_bytes(&out, 1); }
-    bool read_u16(uint16_t& out) { return read_bytes(&out, 2); }
-    bool read_i16(int16_t& out) { return read_bytes(&out, 2); }
-    bool read_u32(uint32_t& out) { return read_bytes(&out, 4); }
-    bool read_i32(int32_t& out) { return read_bytes(&out, 4); }
-    bool read_u64(uint64_t& out) { return read_bytes(&out, 8); }
-    bool read_i64(int64_t& out) { return read_bytes(&out, 8); }
-    bool read_f32(float& out) { return read_bytes(&out, 4); }
-    bool read_f64(double& out) { return read_bytes(&out, 8); }
+    template <typename T>
+    bool read(T& out) { return read_bytes(&out, sizeof(T)); }
 
     template <typename String> // std::string or std::string_view
     bool read_string(String& out, std::string& err) {
         uint64_t len = 0;
-        if (!read_u64(len)) {
+        if (!read(len)) {
             err = "truncated string length";
             return false;
         }
@@ -85,84 +76,37 @@ size_t gguf_scalar_size(GgufType t) {
     return 0;
 }
 
+template <typename T>
+bool read_scalar(Reader& r, GgufValue& out) {
+    T v{};
+    const bool complete = r.read(v);
+    out.data = v;
+    return complete;
+}
+
 bool read_value(Reader& r, GgufType type, GgufValue& out, std::string& err) {
     out.type = type;
+    bool complete = false;
     switch (type) {
-        case GgufType::U8: {
-            uint8_t v = 0;
-            if (!r.read_u8(v)) {
-                err = "truncated u8 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
-        case GgufType::I8: {
-            int8_t v = 0;
-            if (!r.read_i8(v)) {
-                err = "truncated i8 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
-        case GgufType::U16: {
-            uint16_t v = 0;
-            if (!r.read_u16(v)) {
-                err = "truncated u16 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
-        case GgufType::I16: {
-            int16_t v = 0;
-            if (!r.read_i16(v)) {
-                err = "truncated i16 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
-        case GgufType::U32: {
-            uint32_t v = 0;
-            if (!r.read_u32(v)) {
-                err = "truncated u32 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
-        case GgufType::I32: {
-            int32_t v = 0;
-            if (!r.read_i32(v)) {
-                err = "truncated i32 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
-        case GgufType::F32: {
-            float v = 0.0f;
-            if (!r.read_f32(v)) {
-                err = "truncated f32 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
+        case GgufType::U8: complete = read_scalar<uint8_t>(r, out); break;
+        case GgufType::I8: complete = read_scalar<int8_t>(r, out); break;
+        case GgufType::U16: complete = read_scalar<uint16_t>(r, out); break;
+        case GgufType::I16: complete = read_scalar<int16_t>(r, out); break;
+        case GgufType::U32: complete = read_scalar<uint32_t>(r, out); break;
+        case GgufType::I32: complete = read_scalar<int32_t>(r, out); break;
+        case GgufType::F32: complete = read_scalar<float>(r, out); break;
+        case GgufType::U64: complete = read_scalar<uint64_t>(r, out); break;
+        case GgufType::I64: complete = read_scalar<int64_t>(r, out); break;
+        case GgufType::F64: complete = read_scalar<double>(r, out); break;
         case GgufType::Bool: {
             uint8_t v = 0;
-            if (!r.read_u8(v)) {
-                err = "truncated bool value";
-                return false;
-            }
+            complete = r.read(v);
             if (v > 1) {
                 err = "invalid bool value";
                 return false;
             }
-            out.data = (v != 0);
-            return true;
+            out.data = v != 0;
+            break;
         }
         case GgufType::String: {
             std::string s;
@@ -175,7 +119,7 @@ bool read_value(Reader& r, GgufType type, GgufValue& out, std::string& err) {
         case GgufType::Array: {
             uint32_t raw_elem_type = 0;
             uint64_t count = 0;
-            if (!r.read_u32(raw_elem_type) || !r.read_u64(count)) {
+            if (!r.read(raw_elem_type) || !r.read(count)) {
                 err = "truncated array header";
                 return false;
             }
@@ -223,92 +167,42 @@ bool read_value(Reader& r, GgufType type, GgufValue& out, std::string& err) {
             out.data = std::move(arr);
             return true;
         }
-        case GgufType::U64: {
-            uint64_t v = 0;
-            if (!r.read_u64(v)) {
-                err = "truncated u64 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
-        case GgufType::I64: {
-            int64_t v = 0;
-            if (!r.read_i64(v)) {
-                err = "truncated i64 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
-        case GgufType::F64: {
-            double v = 0.0;
-            if (!r.read_f64(v)) {
-                err = "truncated f64 value";
-                return false;
-            }
-            out.data = v;
-            return true;
-        }
     }
-    err = "unknown gguf value type";
-    return false;
+    if (!complete) {
+        err = "truncated metadata value";
+    }
+    return complete;
+}
+
+// Stores the value in `out` if it has one of the types T.
+template <typename... T, typename Data, typename Out>
+bool take_one_of(const Data& data, Out& out) {
+    const auto take = [&](const auto* v) {
+        if (v != nullptr) {
+            out = static_cast<Out>(*v);
+        }
+        return v != nullptr;
+    };
+    return (take(std::get_if<T>(&data)) || ...);
 }
 
 } // namespace
 
 bool GgufValue::as_u32(uint32_t& out) const {
-    if (const auto* v = std::get_if<uint32_t>(&data)) {
-        out = *v;
-        return true;
-    }
-    if (const auto* v = std::get_if<uint64_t>(&data)) {
-        if (*v <= std::numeric_limits<uint32_t>::max()) {
-            out = static_cast<uint32_t>(*v);
-            return true;
-        }
+    uint64_t v = 0;
+    if (!as_u64(v) || v > std::numeric_limits<uint32_t>::max()) {
         return false;
     }
-    if (const auto* v = std::get_if<uint16_t>(&data)) {
-        out = *v;
-        return true;
-    }
-    if (const auto* v = std::get_if<uint8_t>(&data)) {
-        out = *v;
-        return true;
-    }
-    return false;
+    out = static_cast<uint32_t>(v);
+    return true;
 }
 
 bool GgufValue::as_u64(uint64_t& out) const {
-    if (const auto* v = std::get_if<uint64_t>(&data)) {
-        out = *v;
-        return true;
-    }
-    if (const auto* v = std::get_if<uint32_t>(&data)) {
-        out = *v;
-        return true;
-    }
-    if (const auto* v = std::get_if<uint16_t>(&data)) {
-        out = *v;
-        return true;
-    }
-    if (const auto* v = std::get_if<uint8_t>(&data)) {
-        out = *v;
-        return true;
-    }
-    return false;
+    return take_one_of<uint64_t, uint32_t, uint16_t, uint8_t>(data, out);
 }
 
 bool GgufValue::as_f32(float& out) const {
-    return std::visit([&](const auto& v) {
-        using T = std::decay_t<decltype(v)>;
-        if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
-            out = static_cast<float>(v);
-            return true;
-        }
-        return false;
-    }, data);
+    return take_one_of<float, double, uint64_t, int64_t, uint32_t, int32_t, uint16_t, int16_t, uint8_t, int8_t>(data, out);
 }
 
 bool GgufValue::as_str(std::string& out) const {
@@ -354,7 +248,7 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
     uint32_t version = 0;
     uint64_t tensor_count = 0;
     uint64_t kv_count = 0;
-    if (!r.read_u32(version) || !r.read_u64(tensor_count) || !r.read_u64(kv_count)) {
+    if (!r.read(version) || !r.read(tensor_count) || !r.read(kv_count)) {
         err = "truncated gguf header";
         return false;
     }
@@ -380,7 +274,7 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
             return false;
         }
         uint32_t raw_type = 0;
-        if (!r.read_u32(raw_type)) {
+        if (!r.read(raw_type)) {
             err = "truncated kv value type";
             return false;
         }
@@ -427,7 +321,7 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
             return false;
         }
         uint32_t n_dims = 0;
-        if (!r.read_u32(n_dims)) {
+        if (!r.read(n_dims)) {
             err = "truncated tensor n_dims";
             return false;
         }
@@ -437,7 +331,7 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
         }
         info.dims.resize(n_dims);
         for (uint32_t d = 0; d < n_dims; ++d) {
-            if (!r.read_u64(info.dims[d])) {
+            if (!r.read(info.dims[d])) {
                 err = "truncated tensor dimension";
                 return false;
             }
@@ -446,7 +340,7 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
                 return false;
             }
         }
-        if (!r.read_u32(info.type) || !r.read_u64(info.offset)) {
+        if (!r.read(info.type) || !r.read(info.offset)) {
             err = "truncated tensor type or offset";
             return false;
         }

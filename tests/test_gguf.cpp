@@ -143,6 +143,45 @@ int main() {
         CHECK(eng::parse_gguf(buf.data(), buf.size(), g, err));
     }
 
+    // Numbers of every type; only those without a sign are sizes.
+    {
+        const auto check = [&](eng::GgufType type, auto value, bool is_size) {
+            std::vector<uint8_t> buf = {'G', 'G', 'U', 'F'};
+            append_u32(buf, 3);
+            append_u64(buf, 0);
+            append_u64(buf, 1);
+            append_str(buf, "k");
+            append_u32(buf, static_cast<uint32_t>(type));
+            const auto* bytes = reinterpret_cast<const uint8_t*>(&value);
+            buf.insert(buf.end(), bytes, bytes + sizeof(value));
+            eng::GgufFile g;
+            CHECK(!eng::parse_gguf(buf.data(), buf.size() - 1, g, err));
+            while (buf.size() % 32 != 0) buf.push_back(0);
+            CHECK(eng::parse_gguf(buf.data(), buf.size(), g, err));
+            const eng::GgufValue& v = *g.get_kv("k");
+            uint32_t u32 = 7;
+            uint64_t u64 = 7;
+            float f32 = 7.0f;
+            CHECK(v.type == type && v.as_f32(f32) == (type != eng::GgufType::Bool) && f32 == (type == eng::GgufType::Bool ? 7.0f : static_cast<float>(value)));
+            CHECK(v.as_u64(u64) == is_size && u64 == (is_size ? static_cast<uint64_t>(value) : 7));
+            const bool fits = is_size && u64 <= UINT32_MAX;
+            CHECK(v.as_u32(u32) == fits && u32 == (fits ? static_cast<uint32_t>(u64) : 7));
+        };
+        using eng::GgufType;
+        check(GgufType::U8, uint8_t{200}, true);
+        check(GgufType::U16, uint16_t{60000}, true);
+        check(GgufType::U32, uint32_t{4000000000u}, true);
+        check(GgufType::U64, uint64_t{1} << 31, true);
+        check(GgufType::U64, uint64_t{1} << 32, true);
+        check(GgufType::I8, int8_t{-3}, false);
+        check(GgufType::I16, int16_t{-300}, false);
+        check(GgufType::I32, int32_t{5}, false);
+        check(GgufType::I64, int64_t{-5}, false);
+        check(GgufType::F32, 0.5f, false);
+        check(GgufType::F64, 0.25, false);
+        check(GgufType::Bool, uint8_t{1}, false);
+    }
+
     std::puts("test_gguf: PASS");
     return 0;
 }
