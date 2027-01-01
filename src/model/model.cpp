@@ -35,6 +35,26 @@ SamplingHints read_sampling(const GgufFile& gguf) {
     return h;
 }
 
+// Says what is wrong with a file that is no model, or one that llama.cpp treats in a way of its own.
+std::string refuse_file(const GgufFile& gguf) {
+    uint32_t parts = 0;
+    if (const GgufValue* v = gguf.get_kv("split.count"); v != nullptr && v->as_u32(parts) && parts > 1) {
+        return "this is one of " + std::to_string(parts) + " parts of a model; join them first with llama-gguf-split --merge";
+    }
+    std::string type;
+    if (const GgufValue* v = gguf.get_kv("general.type"); v != nullptr && v->as_str(type)) {
+        for (const char* other : {"adapter", "mmproj", "imatrix"}) {
+            if (type == other) {
+                return "this file is not a model (general.type is " + type + ")";
+            }
+        }
+    }
+    if (gguf.get_kv("prism.hadamard.version") != nullptr) {
+        return "weights in a Hadamard basis (prism.hadamard) are not supported";
+    }
+    return "";
+}
+
 } // namespace
 
 Model::~Model() {
@@ -46,6 +66,10 @@ Model::~Model() {
 bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
     GgufFile gguf;
     if (!platform::map_file_readonly(path, file, err) || !parse_gguf(file.data, file.size, gguf, err)) {
+        return false;
+    }
+    err = refuse_file(gguf);
+    if (!err.empty()) {
         return false;
     }
     std::string name;

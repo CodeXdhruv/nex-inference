@@ -195,6 +195,12 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
     if (!f.flag("attention.causal", true)) {
         f.fail("models that see later tokens are not supported");
     }
+    if (f.u32("pooling_type", 0) != 0) {
+        f.fail("this model makes embeddings or ranks texts (pooling_type), it does not write");
+    }
+    if (f.f32("rope.scaling.alpha", 0.0f) > 0.0f) {
+        f.fail("rope.scaling.alpha is not supported");
+    }
     if (!f.ok()) {
         return hp; // the count of layers sizes everything below
     }
