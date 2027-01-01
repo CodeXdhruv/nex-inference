@@ -57,7 +57,7 @@ void read_window(Loader& f, const Arch& arch, Hparams& hp) {
 
 void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
     RopeSpec& full = hp.rope[0];
-    full.pairs = arch.rope == RopeLayout::Pairs;
+    full.pairs = arch.rope == RopeLayout::Pairs || arch.rope == RopeLayout::PairsOrBlocks;
     full.n_rot = f.u32("rope.dimension_count", hp.head_dim[0]);
     full.base = f.f32("rope.freq_base", 10000.0f);
     full.original_ctx = f.u32("rope.scaling.original_context_length", hp.max_ctx);
@@ -98,9 +98,10 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
         f.fail("invalid RoPE metadata");
         return;
     }
-    // Files of vision models whose text part is an ordinary architecture may have sections too. They mean Halves.
+    // The text part of a vision model may have sections although its architecture knows nothing of them.
+    const bool reads_sections = arch.rope != RopeLayout::Pairs && arch.rope != RopeLayout::Halves;
     const std::vector<uint32_t> s = f.list("rope.dimension_sections", 4, 0);
-    if (arch.rope == RopeLayout::HalvesSections || (s[0] != 0 && s[1] != 0)) {
+    if (arch.rope == RopeLayout::HalvesSections || (reads_sections && s[0] != 0 && s[1] != 0)) {
         full.sections = s;
         full.section_blocks = arch.rope != RopeLayout::HalvesSections;
         full.pairs = false;

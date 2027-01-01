@@ -77,6 +77,16 @@ void test_unscaled_windows() {
     CHECK(logits(f) == plain);
 }
 
+// Converters copy M-RoPE sections from any configuration, also for architectures that turn all pairs alike.
+void test_ignored_sections() {
+    for (const char* arch : {"llama", "qwen2"}) {
+        tiny::File f = tiny::transformer(arch, 1);
+        const std::vector<float> plain = logits(f);
+        f.i32s(arch + std::string(".rope.dimension_sections"), {4, 3, 3, 2});
+        CHECK(logits(f) == plain);
+    }
+}
+
 // Files that would load but not do what they are for, or fail with a message that helps nobody.
 void test_refusals() {
     const auto with = [](const std::function<void(tiny::File&)>& change) {
@@ -106,6 +116,7 @@ int main() {
     test_refusals();
     test_norm_kind();
     test_unscaled_windows();
+    test_ignored_sections();
     std::puts("test_arch: PASS");
     return 0;
 }

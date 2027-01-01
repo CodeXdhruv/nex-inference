@@ -82,8 +82,8 @@ constexpr Arch kArchs[] = {
         .with(&Arch::embed, kSqrtEmbd).qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Base10k).caps(0.0f, 30.0f)
         .with(&Arch::unscaled).with(&Arch::norm_values).with(&Arch::keys_as_values).with(&Arch::shares_kv)
         .with(&Arch::freqs_full_only).experts(G::Softmax, S::Beside, true),
-    Arch{"glm4", W::Sandwich, R::Pairs, A::Silu}.with(&Arch::fused_glu),
-    Arch{"glm4moe", W::PreAlias, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).experts(G::Sigmoid, S::Added, false),
+    Arch{"glm4", W::Sandwich, R::PairsOrBlocks, A::Silu}.with(&Arch::fused_glu),
+    Arch{"glm4moe", W::PreAlias, R::HalvesBlocks, A::Silu}.qk(QkNorm::HeadOptional).experts(G::Sigmoid, S::Added, false),
     Arch{"gpt2", W::Pre, R::Halves, A::Gelu}.with(&Arch::layer_norm)
         .with(&Arch::plain_mlp).with(&Arch::learned_positions).no_positions(NoRope::Always),
     Arch{"gptneox", W::Parallel, R::Halves, A::Gelu}.with(&Arch::layer_norm)
@@ -142,7 +142,7 @@ constexpr Arch kArchs[] = {
     Arch{"pangu-embedded", W::Pre, R::Halves, A::Silu},
     Arch{"phi2", W::Parallel, R::Halves, A::Gelu}.with(&Arch::layer_norm).with(&Arch::plain_mlp).with(&Arch::untied),
     Arch{"phimoe", W::Pre, R::Halves, A::Silu}.with(&Arch::untied).experts(G::Softmax, S::None, true),
-    Arch{"qwen2vl", W::Pre, R::Halves, A::Silu},
+    Arch{"qwen2vl", W::Pre, R::HalvesBlocks, A::Silu},
     Arch{"qwen3vl", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head),
     Arch{"qwen3vlmoe", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head).experts(G::Softmax, S::None, true),
     Arch{"qwen35moe", W::PreAlias, R::HalvesSections, A::Silu}

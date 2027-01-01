@@ -20,6 +20,8 @@ enum class RopeLayout : uint8_t {
     Pairs,          // rotates (2i, 2i + 1)
     Halves,         // rotates (i, i + n/2)
     HalvesSections, // Halves with interleaved M-RoPE sections
+    HalvesBlocks,   // Halves; M-RoPE sections, if the file has them, take all their pairs in a row
+    PairsOrBlocks,  // HalvesBlocks if the file has M-RoPE sections, otherwise Pairs
 };
 
 enum class Activation : uint8_t {
