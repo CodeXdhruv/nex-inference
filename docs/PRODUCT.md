@@ -15,7 +15,7 @@ It is for developers of mobile, desktop and embedded programs who do not want a 
 | Prefix cache and drafting | save work without changing the text |
 | Dependencies | the standard libraries of C and C++ |
 | Size | `nex`, stripped, below 550 KB |
-| Memory | nothing is allocated while tokens are generated |
+| Memory | the forward pass allocates nothing; a whole answer allocates some KB for its text and for drafting |
 
 Not planned: training, images and sound, downloading models, a graphical interface. Not there yet: Windows, tool calls in the server, more than one
 answer at a time.
