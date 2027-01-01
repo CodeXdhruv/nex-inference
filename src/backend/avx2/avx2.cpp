@@ -229,46 +229,7 @@ void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int r
 
     case TensorType::Q4_0: {
         const __m128i mask0f = _mm_set1_epi8(0x0F);
-        int r = row0;
-        for (; r + 4 <= row1; r += 4) {
-            const Q4Block* b0 = reinterpret_cast<const Q4Block*>(base + static_cast<size_t>(r + 0) * row_bytes);
-            const Q4Block* b1 = reinterpret_cast<const Q4Block*>(base + static_cast<size_t>(r + 1) * row_bytes);
-            const Q4Block* b2 = reinterpret_cast<const Q4Block*>(base + static_cast<size_t>(r + 2) * row_bytes);
-            const Q4Block* b3 = reinterpret_cast<const Q4Block*>(base + static_cast<size_t>(r + 3) * row_bytes);
-            float s0 = 0.0f;
-            float s1 = 0.0f;
-            float s2 = 0.0f;
-            float s3 = 0.0f;
-            for (uint64_t b = 0; b < n_blocks; ++b) {
-                const __m256i vx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs));
-                const int32_t sum_x = hsum_s8_32(vx);
-                const float xs = x[b].scale;
-                s0 += dot_q4_q8_block(b0[b], vx, sum_x, xs, mask0f);
-                s1 += dot_q4_q8_block(b1[b], vx, sum_x, xs, mask0f);
-                s2 += dot_q4_q8_block(b2[b], vx, sum_x, xs, mask0f);
-                s3 += dot_q4_q8_block(b3[b], vx, sum_x, xs, mask0f);
-            }
-            out[r + 0] = s0;
-            out[r + 1] = s1;
-            out[r + 2] = s2;
-            out[r + 3] = s3;
-        }
-        for (; r + 2 <= row1; r += 2) {
-            const Q4Block* b0 = reinterpret_cast<const Q4Block*>(base + static_cast<size_t>(r + 0) * row_bytes);
-            const Q4Block* b1 = reinterpret_cast<const Q4Block*>(base + static_cast<size_t>(r + 1) * row_bytes);
-            float s0 = 0.0f;
-            float s1 = 0.0f;
-            for (uint64_t b = 0; b < n_blocks; ++b) {
-                const __m256i vx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[b].qs));
-                const int32_t sum_x = hsum_s8_32(vx);
-                const float xs = x[b].scale;
-                s0 += dot_q4_q8_block(b0[b], vx, sum_x, xs, mask0f);
-                s1 += dot_q4_q8_block(b1[b], vx, sum_x, xs, mask0f);
-            }
-            out[r + 0] = s0;
-            out[r + 1] = s1;
-        }
-        for (; r < row1; ++r) {
+        for (int r = row0; r < row1; ++r) {
             const Q4Block* blocks = reinterpret_cast<const Q4Block*>(base + static_cast<size_t>(r) * row_bytes);
             float sum = 0.0f;
             for (uint64_t b = 0; b < n_blocks; ++b) {

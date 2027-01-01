@@ -412,17 +412,15 @@ void panel(const uint8_t* w, int n_blocks, const Q8Act* x, size_t x_stride, int 
 // Two or three tokens cost less as four than one by one.
 template <int kFew, int kMany, typename F>
 void for_tokens(int n, F fn) {
-    for (int t = 0; t < n;) {
-        if (n - t > 4) {
-            fn(t, std::min(kMany, n - t), std::integral_constant<int, kMany>());
-            t += kMany;
-        } else if (n - t > 1) {
-            fn(t, std::min(kFew, n - t), std::integral_constant<int, kFew>());
-            t += kFew;
-        } else {
-            fn(t, 1, std::integral_constant<int, 1>());
-            t += 1;
-        }
+    int t = 0;
+    for (; kMany > kFew && n - t > 4; t += kMany) {
+        fn(t, std::min(kMany, n - t), std::integral_constant<int, kMany>());
+    }
+    for (; kFew > 1 && n - t > 1; t += kFew) {
+        fn(t, std::min(kFew, n - t), std::integral_constant<int, kFew>());
+    }
+    for (; t < n; ++t) {
+        fn(t, 1, std::integral_constant<int, 1>());
     }
 }
 
@@ -606,7 +604,7 @@ void packed_limits(const Tensor* w, const void* packed, const Q8Act* x, const Sl
     const size_t n_blocks = w->cols / 32;
     for (int r = row0; r < row1; r += kPanel) {
         const uint8_t* rows = static_cast<const uint8_t*>(packed) + static_cast<size_t>(r / kRows) * Group<Low>::bytes(n_blocks);
-        for_tokens<1, 8>(n, [&](int t, int tokens, auto tile) {
+        for_tokens<4, 4>(n, [&](int t, int tokens, auto tile) {
             const size_t at = static_cast<size_t>(t);
             limit_panel<tile>(rows, static_cast<int>(n_blocks), x + at * x_stride, slack + at * x_stride, x_stride, tokens,
                               out + at * out_stride + (r - row0), out_stride, std::min(kPanel, row1 - r));
