@@ -199,9 +199,18 @@ void test_limits(eng_model* model, ServerOptions o) {
     o.max_connections = 2;
     Server server(model, o);
     CHECK(server.start(err));
-    Client a(server.port());
-    Client b(server.port());
-    CHECK(status_of(Client(server.port()).rest()) == 503);
+    // Idle connections, and some that are slow to ask, keep nobody out: the oldest makes room.
+    std::vector<std::unique_ptr<Client>> idle;
+    for (int i = 0; i < 20; ++i) {
+        idle.push_back(std::make_unique<Client>(server.port()));
+        idle.back()->send(i % 2 == 0 ? "" : "POST /v1/comp");
+        int status = 503; // for a moment, while the threads of the old ones end
+        for (int k = 0; k < 1000 && status == 503; ++k) {
+            status = status_of(ask(server.port(), chat("\"max_tokens\": 2")));
+        }
+        CHECK(status == 200);
+    }
+    CHECK(idle.front()->rest().empty());
     o.port = server.port();
     CHECK(!Server(model, o).start(err) && !err.empty());
 }
@@ -228,6 +237,24 @@ void test_endless(ServerOptions o) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         gone.send("GET /health HTTP/1.1\r\n\r\n");
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    {
+        // Those that wait for an answer keep their place.
+        ServerOptions two = o;
+        two.max_connections = 2;
+        Server busy(model, two);
+        CHECK(busy.start(err));
+        Client a(busy.port());
+        a.send(chat("\"stream\": true"));
+        char c = 0;
+        CHECK(::recv(a.fd, &c, 1, 0) == 1); // so it is the one that is being answered
+        Client b(busy.port());
+        b.send(chat("\"stream\": false"));
+        int status = 200; // until the request of b has been read
+        for (int i = 0; i < 1000 && status != 503; ++i) {
+            status = status_of(ask(busy.port(), "GET /health HTTP/1.1\r\n\r\n"));
+        }
+        CHECK(status == 503 && ::recv(a.fd, &c, 1, 0) == 1);
     }
     const double t0 = seconds();
     CHECK(status_of(ask(server.port(), chat("\"max_tokens\": 2"))) == 200);

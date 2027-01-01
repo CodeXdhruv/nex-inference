@@ -137,6 +137,7 @@ struct Server::Impl {
     std::vector<Job*> queue;
     eng_session* session = nullptr;
     std::vector<int> connections; // their sockets
+    std::vector<int> asking;      // those whose request is not complete yet, the oldest first
     uint64_t requests = 0;
     bool stopping = false;
 
@@ -344,8 +345,8 @@ struct Server::Impl {
         socket.reply(404, error_json(404, "there is nothing at " + http.path));
     }
 
-    void serve(int fd) {
-        Socket socket{fd, options.timeout_ms};
+    void serve(Socket& socket) {
+        const int fd = socket.fd;
         const int on = 1;
         ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)); // every piece of text goes out at once
         RequestReader reader(options.max_body);
@@ -367,6 +368,7 @@ struct Server::Impl {
             }
         }
         socket.silent = true;
+        forget(fd, false);
         if (reader.status() != 0) {
             const char* why = reader.status() == 411 ? "a Content-Length is needed" : "the request is malformed or too large";
             socket.reply(reader.status(), error_json(reader.status(), why));
@@ -377,17 +379,28 @@ struct Server::Impl {
     }
 
     void connection(int fd) {
+        Socket socket{fd, options.timeout_ms}; // stays open until nobody can find it in the list
         try {
-            serve(fd);
+            serve(socket);
         } catch (const std::exception&) { // no memory: the connection is closed
         }
-        forget(fd);
+        forget(fd, true);
     }
 
-    void forget(int fd) {
+    static void drop(std::vector<int>& list, int fd) {
+        if (const auto at = std::find(list.begin(), list.end(), fd); at != list.end()) {
+            list.erase(at);
+        }
+    }
+
+    // `done`: with the whole connection, not only with reading the request.
+    void forget(int fd, bool done) {
         const std::lock_guard<std::mutex> guard(lock);
-        connections.erase(std::find(connections.begin(), connections.end(), fd));
-        finished.notify_all();
+        drop(asking, fd);
+        if (done) {
+            drop(connections, fd);
+            finished.notify_all(); // with the lock: stop() may be the end of this object
+        }
     }
 
     void accept_all() {
@@ -410,8 +423,15 @@ struct Server::Impl {
             {
                 const std::lock_guard<std::mutex> guard(lock);
                 taken = connections.size() < options.max_connections;
+                if (!taken && !asking.empty()) {
+                    // Who has waited longest with the request makes room, so that idle connections keep nobody out.
+                    ::shutdown(asking[0], SHUT_RD);
+                    asking.erase(asking.begin());
+                    taken = connections.size() < 2 * options.max_connections; // until their threads have ended
+                }
                 if (taken) {
                     connections.push_back(fd);
+                    asking.push_back(fd);
                 }
             }
             if (taken) {
@@ -419,7 +439,7 @@ struct Server::Impl {
                     std::thread([this, fd] { connection(fd); }).detach();
                     continue;
                 } catch (const std::exception&) {
-                    forget(fd);
+                    forget(fd, true);
                 }
             }
             Socket socket{fd, 0};
