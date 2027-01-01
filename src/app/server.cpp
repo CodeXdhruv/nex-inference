@@ -68,10 +68,14 @@ struct Socket {
         }
     }
 
-    // Whether the client has closed its side.
+    // Whether the client has closed its side. That shows only behind what it has sent after its request, which
+    // nobody will read.
     bool hung_up() const {
-        char c = 0;
-        const ssize_t n = ::recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+        char rest[4096];
+        ssize_t n = 1;
+        for (int i = 0; i < 64 && n > 0; ++i) {
+            n = ::recv(fd, rest, sizeof(rest), MSG_DONTWAIT);
+        }
         return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
     }
 

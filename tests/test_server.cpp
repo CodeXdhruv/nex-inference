@@ -181,6 +181,36 @@ void test_limits(eng_model* model, ServerOptions o) {
     CHECK(!Server(model, o).start(err) && !err.empty());
 }
 
+// With a model that never ends an answer by itself.
+void test_endless(ServerOptions o) {
+    tiny::File f = tiny::transformer("llama", 2);
+    f.u32("llama.context_length", 400000);
+    f.str("tokenizer.chat_template", "{{ messages[0].content }}");
+    std::vector<uint8_t>& output = f.tensors["output.weight"].data;
+    std::fill(output.end() - 2 * tiny::kEmbd * 4, output.end(), uint8_t{0}); // the control tokens
+    eng_model* model = nullptr;
+    const std::string path = f.write();
+    CHECK(eng_model_load(path.c_str(), &model) == ENG_OK);
+    ::unlink(path.c_str());
+    o.params.n_ctx = 400000;
+    Server server(model, o);
+    std::string err;
+    CHECK(server.start(err));
+    {
+        // Gone, although something it has sent is still unread.
+        Client gone(server.port());
+        gone.send(chat("\"stream\": false"));
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        gone.send("GET /health HTTP/1.1\r\n\r\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    const double t0 = seconds();
+    CHECK(status_of(ask(server.port(), chat("\"max_tokens\": 2"))) == 200);
+    CHECK(seconds() - t0 < 10.0);
+    server.stop();
+    eng_model_free(model);
+}
+
 } // namespace
 
 int main() {
@@ -194,7 +224,6 @@ int main() {
     eng_model* model = nullptr;
     CHECK(eng_model_load(path.c_str(), &model) == ENG_OK);
     ::unlink(path.c_str());
-    ::rmdir(dir.c_str());
 
     ServerOptions o;
     o.model_name = "tiny";
@@ -217,6 +246,8 @@ int main() {
         CHECK(seconds() - t0 < 10.0);
     }
     test_limits(model, o);
+    test_endless(o);
+    ::rmdir(dir.c_str());
     eng_model_free(model);
     std::printf("server tests passed\n");
     return 0;
