@@ -38,6 +38,24 @@ void clear_error() {
     g_last_error.clear();
 }
 
+// Call it while handling an exception.
+eng_status status_of_exception() {
+    try {
+        throw;
+    } catch (const eng::text::Error& e) {
+        set_error(e.message);
+        return ENG_UNSUPPORTED;
+    } catch (const std::bad_alloc&) {
+        set_error("out of memory");
+        return ENG_NO_MEMORY;
+    } catch (const std::exception& e) {
+        set_error(e.what());
+    } catch (...) {
+        set_error("unknown error");
+    }
+    return ENG_BAD_MODEL;
+}
+
 // Copies as much as the caller knows of; `out` starts with the defaults.
 bool read_params(const eng_params& in, eng_params& out) {
     constexpr size_t oldest = offsetof(eng_params, min_p);
@@ -96,15 +114,8 @@ eng_status eng_model_load(const char* path, eng_model** out) {
         }
         *out = m.release();
         return ENG_OK;
-    } catch (const std::bad_alloc&) {
-        set_error("out of memory");
-        return ENG_NO_MEMORY;
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return ENG_BAD_MODEL;
     } catch (...) {
-        set_error("unknown error");
-        return ENG_BAD_MODEL;
+        return status_of_exception();
     }
 }
 
@@ -174,12 +185,8 @@ eng_status eng_chat_format(const eng_model* m, const eng_message* messages, size
         }
         std::memcpy(*out, prompt.c_str(), prompt.size() + 1);
         return ENG_OK;
-    } catch (const eng::text::Error& e) {
-        set_error(e.message);
-        return ENG_UNSUPPORTED;
-    } catch (const std::exception&) {
-        set_error("out of memory");
-        return ENG_NO_MEMORY;
+    } catch (...) {
+        return status_of_exception();
     }
 }
 
@@ -211,15 +218,8 @@ eng_status eng_session_new(eng_model* m, const eng_params* p, eng_session** out)
         }
         *out = s.release();
         return ENG_OK;
-    } catch (const std::bad_alloc&) {
-        set_error("out of memory");
-        return ENG_NO_MEMORY;
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return ENG_BAD_MODEL;
     } catch (...) {
-        set_error("unknown error");
-        return ENG_BAD_MODEL;
+        return status_of_exception();
     }
 }
 
@@ -238,15 +238,8 @@ eng_status eng_generate(eng_session* s, const char* prompt,
             set_error(err);
         }
         return st;
-    } catch (const std::bad_alloc&) {
-        set_error("out of memory");
-        return ENG_NO_MEMORY;
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return ENG_BAD_MODEL;
     } catch (...) {
-        set_error("unknown error");
-        return ENG_BAD_MODEL;
+        return status_of_exception();
     }
 }
 
@@ -264,9 +257,8 @@ eng_status eng_session_set_params(eng_session* s, const eng_params* p) {
             return ENG_BAD_ARG;
         }
         return ENG_OK;
-    } catch (const std::exception&) {
-        set_error("out of memory");
-        return ENG_NO_MEMORY;
+    } catch (...) {
+        return status_of_exception();
     }
 }
 
