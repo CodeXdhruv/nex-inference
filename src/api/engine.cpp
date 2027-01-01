@@ -212,8 +212,9 @@ eng_status eng_session_new(eng_model* m, const eng_params* p, eng_session** out)
 
         auto s = std::make_unique<eng_session>();
         std::string err;
-        if (!s->impl.init(&m->impl, params, err)) {
-            set_error(err);
+        const bool ok = s->impl.init(&m->impl, params, err);
+        set_error(err); // may be a warning
+        if (!ok) {
             return ENG_BAD_ARG;
         }
         *out = s.release();

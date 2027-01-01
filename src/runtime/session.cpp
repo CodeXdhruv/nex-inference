@@ -106,6 +106,13 @@ bool Session::init(const Model* m, const eng_params& p, std::string& err) {
         cache_path_ = p.cache_file;
         cache_.load_file(cache_path_.c_str(), cache_key(*m, exec_.params()), exec_.n_vocab()); // or start without
     }
+    if (p.n_ctx > exec_.params().n_ctx) {
+        err = std::to_string(exec_.params().n_ctx);
+        err += " tokens of context are the most that the model allows";
+    }
+    if (p.use_gpu != 0 && ep.backend == nullptr) {
+        err += err.empty() ? "no GPU to use" : "; no GPU to use";
+    }
     return true;
 }
 

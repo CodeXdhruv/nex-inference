@@ -523,6 +523,7 @@ bool Server::start(std::string& err) {
         err = eng_last_error();
         return false;
     }
+    err = eng_last_error(); // may be a warning
     impl_->worker = std::thread([this] { impl_->work_all(); });
     impl_->acceptor = std::thread([this] { impl_->accept_all(); });
     return true;

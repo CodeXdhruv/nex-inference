@@ -132,6 +132,9 @@ public:
             fail(eng_last_error());
             return false;
         }
+        if (const char* warning = eng_last_error(); *warning != '\0') {
+            note(warning);
+        }
         clear();
         return true;
     }
@@ -477,7 +480,8 @@ int bench_command(Options& o) {
     if (!model.load(found.path.c_str(), err) || !exec.init(model, ep, err)) {
         return fail(err);
     }
-    std::printf("%s, %s, %u threads, loaded in %.2f s\n", found.name.c_str(), exec.params().backend->name, ep.n_threads, seconds() - start);
+    std::printf("%s, %s, %u threads, %u tokens of context, loaded in %.2f s\n", found.name.c_str(), exec.params().backend->name, ep.n_threads,
+                exec.params().n_ctx, seconds() - start);
     std::vector<uint32_t> prompt;
     for (uint32_t i = 0; i < o.bench_prompt; ++i) {
         prompt.push_back((100 + i * 7919) % std::min<uint32_t>(5000, exec.n_vocab()));

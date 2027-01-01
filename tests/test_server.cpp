@@ -197,8 +197,9 @@ void test_limits(eng_model* model, ServerOptions o) {
     }
     o.timeout_ms = 60000;
     o.max_connections = 2;
+    o.params.n_ctx = 1000000;
     Server server(model, o);
-    CHECK(server.start(err));
+    CHECK(server.start(err) && err.find("2048") == 0); // says that it has less
     // Idle connections, and some that are slow to ask, keep nobody out: the oldest makes room.
     std::vector<std::unique_ptr<Client>> idle;
     for (int i = 0; i < 20; ++i) {
@@ -284,7 +285,7 @@ int main() {
     {
         Server server(model, o);
         std::string err;
-        CHECK(server.start(err) && server.port() != 0);
+        CHECK(server.start(err) && server.port() != 0 && err.empty());
         test_answers(server.port());
         test_half_closed(server.port());
         test_clients(server.port());

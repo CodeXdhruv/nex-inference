@@ -35,7 +35,7 @@ constexpr Flag kFlags[] = {
     {Threads, kAll, "threads", "N", "threads to use, up to 1024 (default: one per physical core)"},
     {Ctx, kAll, "ctx", "N", "context size in tokens (default: 8192 or what the model allows)"},
     {Kv, kAll, "kv", "f16|q8", "precision of the KV cache (default: f16)"},
-    {Gpu, kAll, "gpu", nullptr, "use Metal, if built with it"},
+    {Gpu, kText, "gpu", nullptr, "use Metal, if built with it"},
     {Draft, kText, "draft", "N|auto|off", "tokens to guess ahead, up to 1024 (default: auto)"},
     {MaxTokens, kText, "max-tokens", "N", "longest answer, at least 1 (default: until the model ends it)"},
     {Temp, kText, "temp", "X", "temperature up to 100, 0 = always the likeliest token (default: what the file says, or 0)"},

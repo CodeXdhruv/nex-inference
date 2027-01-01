@@ -665,6 +665,24 @@ void test_c_api() {
     CHECK(eng_session_stats(s, &st) == ENG_OK && st.finish == ENG_FINISH_CANCELLED);
     eng_session_free(s);
 
+    // What is asked for but has no effect is no error, but it is said.
+    const auto warning = [&](uint32_t n_ctx, uint32_t use_gpu) {
+        p.n_ctx = n_ctx;
+        p.use_gpu = use_gpu;
+        CHECK(eng_session_new(m, &p, &s) == ENG_OK);
+        const std::string text = eng_last_error();
+        eng_session_free(s);
+        return text;
+    };
+    const std::string most = std::to_string(tiny::kMaxCtx);
+    CHECK(warning(0, 0).empty() && warning(tiny::kMaxCtx, 0).empty());
+    CHECK(warning(tiny::kMaxCtx + 1, 0).compare(0, most.size(), most) == 0);
+#if !defined(ENG_ENABLE_METAL)
+    CHECK(warning(0, 1).find("GPU") != std::string::npos);
+    const std::string both = warning(UINT32_MAX, 1);
+    CHECK(both.find(most) == 0 && both.find("GPU") != std::string::npos);
+#endif
+
     p.temperature = -INFINITY;
     CHECK(eng_session_new(m, &p, &s) == ENG_BAD_ARG && s == nullptr);
     eng_model_free(m);

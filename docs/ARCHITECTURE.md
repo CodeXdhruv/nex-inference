@@ -117,7 +117,11 @@ whether the model should see it again.
 Every connection has a thread (64 at most) with time limits for reading and writing. It parses the request, renders the prompt and
 puts a job in a queue. One thread owns the only session and takes the jobs in order, so the prefix cache serves all conversations. The text goes into
 the job, and the connection sends it at the speed of its client: a slow client holds up nobody. While it waits, the connection looks five times a second whether
-the client has hung up, and then takes the job back or cancels it.
+the client has hung up, and then takes the job back or cancels it. A client that has closed only its sending side looks the same until something is
+sent to it, so it gets a `100 Continue` first, which every HTTP/1.1 client skips: one that is gone refuses it.
+
+When all places are taken, the connection that has waited longest without a complete request is closed for a new one. There is no limit per
+address, because many clients may share one behind a proxy. Whoever sends 64 real requests at once still keeps others out until they are answered.
 
 ## Technical spec
 

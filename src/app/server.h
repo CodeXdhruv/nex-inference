@@ -29,7 +29,7 @@ public:
     Server(eng_model* model, ServerOptions options);
     ~Server(); // stops
 
-    bool start(std::string& err);
+    bool start(std::string& err); // leaves a warning in `err` if an option has no effect
     uint16_t port() const;
     void stop(); // cancels what is running
 

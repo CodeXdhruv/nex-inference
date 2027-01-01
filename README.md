@@ -46,7 +46,7 @@ The exit status is 0 after an answer, 1 if something failed, 2 if the command li
 | option | |
 |---|---|
 | `--threads N` | default: one per physical core |
-| `--ctx N` | context size in tokens; default: 8192 or what the model allows |
+| `--ctx N` | context size in tokens; default: 8192 or what the model allows. nex says so if that is less than N |
 | `--max-tokens N`, `--stop TEXT` | end the answer earlier |
 | `--temp X`, `--top-k N`, `--top-p X`, `--min-p X`, `--repeat-penalty X`, `--seed N` | sampling |
 | `--system TEXT` | system message |
@@ -56,7 +56,8 @@ The exit status is 0 after an answer, 1 if something failed, 2 if the command li
 | `--draft N\|auto\|off` | guess tokens ahead from the text so far and check them together |
 | `--kv f16\|q8` | precision of the KV cache |
 | `--raw` | continue the text without the chat template |
-| `--prompt-file PATH`, `--stats`, `--gpu` | |
+| `--prompt-file PATH`, `--stats` | |
+| `--gpu` | use Metal; nex says so if there is none |
 
 `nex COMMAND --help` lists the options of a command.
 
@@ -75,7 +76,9 @@ curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user"
   `chat_template_kwargs.enable_thinking`. Tools, `logprobs` and `n` above 1 are refused. Other fields are ignored.
 - The reasoning of a model comes as `reasoning_content`, apart from `content`.
 - One answer is generated at a time; others wait in the order in which they came. Hanging up cancels an answer.
-- It listens on 127.0.0.1 only. `--host 0.0.0.0` opens it to the network, but it has neither passwords nor encryption.
+- Request bodies can come with a `Content-Length` or in chunks. A client may close its sending side after the request.
+- It listens on 127.0.0.1 only. `--host 0.0.0.0` opens it to the network, but it has neither passwords nor encryption. Idle connections keep
+  nobody out: when there are 64, a new one takes the place of the oldest that has not sent its request yet.
 
 ## Models
 

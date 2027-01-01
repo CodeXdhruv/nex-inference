@@ -12,19 +12,19 @@ namespace {
 //   marks | what comes first | start of a turn | rest of it | what else starts an answer
 // An empty turn is that of the row above. r is the role and c the content; d, if set, is the system message for
 // conversations that have none.
-#define ENG_BOS "{{ bos_token }}"
-#define ENG_MODEL "{{ r|replace('assistant', 'model') }}"
+#define ENG_BOS "{{bos_token}}"
+#define ENG_MODEL "{{r|replace('assistant', 'model')}}"
 constexpr char kFormats[] =
     // Phi 4
-    "<|im_start|> <|im_sep|>\0" "\0" "<|im_start|>{{ r }}<|im_sep|>\0" "{{ c }}<|im_end|>\0" "\0"
+    "<|im_start|> <|im_sep|>\0" "\0" "<|im_start|>{{r}}<|im_sep|>\0" "{{c}}<|im_end|>\0" "\0"
     // Qwen 3.5, as its small models have it: they do not reason unless asked
-    "<|im_start|> <tts_text_bos>\0" "\0" "<|im_start|>{{ r }}\n\0" "{{ c|trim }}<|im_end|>\n\0"
+    "<|im_start|> <tts_text_bos>\0" "\0" "<|im_start|>{{r}}\n\0" "{{c|trim}}<|im_end|>\n\0"
     "<think>\n{% if thinking is not true +%}\n</think>\n\n{% endif %}\0"
     // LFM 3
     "<|im_start|> <|startoftext|> <tool_call>\0" ENG_BOS "\0" "\0"
-    "{% if r == 'assistant' %}<think></think>{% endif %}{{ c }}<|im_end|>\n\0" "<think>{% if thinking is false %}</think>{% endif %}\0"
+    "{% if r == 'assistant' %}<think></think>{% endif %}{{c}}<|im_end|>\n\0" "<think>{% if thinking is false %}</think>{% endif %}\0"
     // LFM 2
-    "<|im_start|> <|startoftext|>\0" ENG_BOS "\0" "\0" "{{ c }}<|im_end|>\n\0" "\0"
+    "<|im_start|> <|startoftext|>\0" ENG_BOS "\0" "\0" "{{c}}<|im_end|>\n\0" "\0"
     // Qwen 3
     "<|im_start|> <think>\0" "\0" "\0" "\0" "{% if thinking is false %}<think>\n\n</think>\n\n{% endif %}\0"
     // Qwen 2.5
@@ -32,47 +32,47 @@ constexpr char kFormats[] =
     // ChatML
     "<|im_start|>\0" "\0" "\0" "\0" "\0"
     // Llama 3.1 and later
-    "<|start_header_id|> <|eom_id|>\0" ENG_BOS "{% set d = '' %}\0" "<|start_header_id|>{{ r }}<|end_header_id|>\n\n\0"
-    "{% if loop.first %}Cutting Knowledge Date: December 2023\nToday Date: {{ strftime_now('%d %b %Y') }}\n\n{% endif %}{{ c|trim }}<|eot_id|>\0" "\0"
+    "<|start_header_id|> <|eom_id|>\0" ENG_BOS "{% set d = '' %}\0" "<|start_header_id|>{{r}}<|end_header_id|>\n\n\0"
+    "{% if loop.first %}Cutting Knowledge Date: December 2023\nToday Date: {{strftime_now('%d %b %Y')}}\n\n{% endif %}{{c|trim}}<|eot_id|>\0" "\0"
     // Llama 3
-    "<|start_header_id|>\0" ENG_BOS "\0" "\0" "{{ c|trim }}<|eot_id|>\0" "\0"
+    "<|start_header_id|>\0" ENG_BOS "\0" "\0" "{{c|trim}}<|eot_id|>\0" "\0"
     // Llama 4
-    "<|header_start|>\0" ENG_BOS "\0" "<|header_start|>{{ r }}<|header_end|>\n\n\0" "{{ c|trim if r == 'system' else c }}<|eot|>\0" "\0"
+    "<|header_start|>\0" ENG_BOS "\0" "<|header_start|>{{r}}<|header_end|>\n\n\0" "{{c|trim if r == 'system' else c}}<|eot|>\0" "\0"
     // Gemma 4
     "<|turn>\0" ENG_BOS "{% if thinking is true %}{% set d = '' %}{% endif %}\0" "<|turn>" ENG_MODEL "\n\0"
-    "{% if thinking is true and r == 'system' %}<|think|>\n{% endif %}{{ c|trim }}<turn|>\n\0" "\0"
+    "{% if thinking is true and r == 'system' %}<|think|>\n{% endif %}{{c|trim}}<turn|>\n\0" "\0"
     // Gemma 1 to 3. Who refuses system messages gets them with those of the user.
     "<start_of_turn>\0" ENG_BOS "\0" "<start_of_turn>" ENG_MODEL "\n\0"
-    "{% if r == 'system' %}{{ raise_exception() }}{% endif %}{{ c|trim }}<end_of_turn>\n\0" "\0"
+    "{% if r == 'system' %}{{raise_exception()}}{% endif %}{{c|trim}}<end_of_turn>\n\0" "\0"
     // gpt-oss
-    "<|start|> <|channel|>\0" "{% set d = '' %}\0" "<|start|>{{ r }}\0"
+    "<|start|> <|channel|>\0" "{% set d = '' %}\0" "<|start|>{{r}}\0"
     "{% if r == 'system' %}<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: "
-    "{{ strftime_now('%Y-%m-%d') }}\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message."
-    "{% if c %}<|end|><|start|>developer<|message|># Instructions\n\n{{ c }}\n\n{% endif %}"
-    "{% else %}{% if r == 'assistant' %}<|channel|>final{% endif %}<|message|>{{ c }}{% endif %}<|end|>\0" "\0"
+    "{{strftime_now('%Y-%m-%d')}}\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message."
+    "{% if c %}<|end|><|start|>developer<|message|># Instructions\n\n{{c}}\n\n{% endif %}"
+    "{% else %}{% if r == 'assistant' %}<|channel|>final{% endif %}<|message|>{{c}}{% endif %}<|end|>\0" "\0"
     // Mistral since 2025
     "[INST] [SYSTEM_PROMPT]\0" ENG_BOS "\0" "{##}\0"
-    "{% if r == 'user' %}[INST]{{ c }}[/INST]{% elif r == 'system' %}[SYSTEM_PROMPT]{{ c }}[/SYSTEM_PROMPT]{% else %}{{ c + eos_token }}{% endif %}\0" "\0"
+    "{% if r == 'user' %}[INST]{{c}}[/INST]{% elif r == 'system' %}[SYSTEM_PROMPT]{{c}}[/SYSTEM_PROMPT]{% else %}{{c + eos_token}}{% endif %}\0" "\0"
     // Mistral before, with a SentencePiece vocabulary and without
     "[INST] <0x0A>\0" ENG_BOS "{% set s = ' ' %}\0" "\0"
-    "{% if r == 'user' %}[INST]{{ s }}{% if loop.last and messages[0].role == 'system' %}{{ messages[0].content + '\n\n' }}{% endif %}{{ c }}[/INST]"
-    "{% elif r == 'assistant' %}{{ s ~ c|trim ~ eos_token }}{% endif %}\0" "\0"
+    "{% if r == 'user' %}[INST]{{s}}{% if loop.last and messages[0].role == 'system' %}{{messages[0].content + '\n\n'}}{% endif %}{{c}}[/INST]"
+    "{% elif r == 'assistant' %}{{s ~ c|trim ~ eos_token}}{% endif %}\0" "\0"
     "[INST]\0" ENG_BOS "\0" "\0" "\0" "\0"
     // Phi 4 mini, Phi 3
-    "<|assistant|> <|end|> <|/tool|>\0" "\0" "<|{{ r }}|>\0" "{{ c }}<|end|>\0" "\0"
-    "<|assistant|> <|end|>\0" "\0" "<|{{ r }}|>\n\0" "{{ c }}<|end|>\n\0" "\0"
+    "<|assistant|> <|end|> <|/tool|>\0" "\0" "<|{{r}}|>\0" "{{c}}<|end|>\0" "\0"
+    "<|assistant|> <|end|>\0" "\0" "<|{{r}}|>\n\0" "{{c}}<|end|>\n\0" "\0"
     // GLM 4.7 Flash, GLM 4
-    "<sop> deepseek2\0" "[gMASK]<sop>\0" "<|{{ r }}|>\0" "{% if r == 'assistant' %}</think>{% endif %}{{ c }}\0"
+    "<sop> deepseek2\0" "[gMASK]<sop>\0" "<|{{r}}|>\0" "{% if r == 'assistant' %}</think>{% endif %}{{c}}\0"
     "{% if thinking is false %}</think>{% else %}<think>{% endif %}\0"
-    "<sop>\0" "[gMASK]<sop>\0" "\0" "\n{{ c }}\0" "\0"
+    "<sop>\0" "[gMASK]<sop>\0" "\0" "\n{{c}}\0" "\0"
     // Zephyr; the last mark is never a token
-    "<|assistant|> <|user|> eos_token\0" "\0" "<|{{ r }}|>\n\0" "{{ c + eos_token }}\n\0" "\0"
+    "<|assistant|> <|user|> eos_token\0" "\0" "<|{{r}}|>\n\0" "{{c + eos_token}}\n\0" "\0"
     // DeepSeek R1, V3
-    "<｜User｜> <think>\0" ENG_BOS "\0" "{{ {'user': '<｜User｜>', 'assistant': '<｜Assistant｜>'}[r] }}\0"
-    "{{ c }}{% if r == 'assistant' %}{{ eos_token }}{% endif %}\0" "<think>\n\0"
+    "<｜User｜> <think>\0" ENG_BOS "\0" "{{{'user': '<｜User｜>', 'assistant': '<｜Assistant｜>'}[r]}}\0"
+    "{{c}}{% if r == 'assistant' %}{{eos_token}}{% endif %}\0" "<think>\n\0"
     "<｜User｜>\0" ENG_BOS "\0" "\0" "\0" "\0"
     // Granite
-    "<|start_of_role|>\0" "\0" "<|start_of_role|>{{ r }}<|end_of_role|>\0" "{{ c }}<|end_of_text|>\n\0" "";
+    "<|start_of_role|>\0" "\0" "<|start_of_role|>{{r}}<|end_of_role|>\0" "{{c}}<|end_of_text|>\n\0" "";
 
 bool has(std::string_view s, std::string_view part) {
     return s.find(part) != s.npos;

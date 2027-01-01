@@ -98,6 +98,7 @@ eng_status eng_chat_format(const eng_model *m, const eng_message *messages, size
                            char **out);
 void       eng_string_free(char *s);
 
+/* If n_ctx is more than the model allows, or use_gpu has no effect, eng_last_error says so although it is ENG_OK. */
 eng_status eng_session_new(eng_model *m, const eng_params *p, eng_session **out);
 /* A prompt that starts like an earlier one is continued from there. ENG_OK also if the context got full, see
    eng_session_stats; ENG_CONTEXT_FULL if the prompt alone is too long. The callback may call eng_cancel and
