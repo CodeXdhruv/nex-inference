@@ -334,7 +334,7 @@ template <int T>
 void f16_rows(const Tensor* w, const float* x, size_t x_stride, float* out, size_t out_stride, int row0, int row1) {
     const size_t cols = static_cast<size_t>(w->cols);
     for (int r = row0; r < row1; ++r) {
-        const auto* row = reinterpret_cast<const uint16_t*>(w->row(static_cast<uint64_t>(r)));
+        const auto* row = static_cast<const uint16_t*>(w->data) + static_cast<size_t>(r) * cols;
         __m256 acc0[T];
         __m256 acc1[T];
 #pragma GCC unroll 4
@@ -416,7 +416,7 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
 }
 
 // Attention converts a few rows of the cache to floats and lets every query read them before it goes on.
-// Rows are interleaved in groups of eight: columns 0..7 of each row, then columns 8..15, and so on.
+// Keys are interleaved in tiles of eight rows: columns 0..7 of each row, then columns 8..15, and so on.
 constexpr int kTile = 8;
 constexpr int kBlockFloats = 4096; // half of the L1 cache
 
@@ -460,29 +460,29 @@ struct KvBlock {
 
     explicit KvBlock(int dim) : chunks((dim + 7) / 8), size(kBlockFloats / 8 / chunks / kTile * kTile) {}
 
-    const float* tile(int row) const { return x + row / kTile * kTile * 8 * chunks; }
+    const float* row(int r) const { return x + r * 8 * chunks; } // or the tile that starts there
 
-    // Converts n rows. The last one is repeated to fill up its tile.
-    template <KvType type>
+    // Converts n rows, in tiles of T. The last one is repeated to fill up its tile.
+    template <KvType type, int T>
     [[gnu::noinline]] void convert(const uint8_t* rows, size_t stride, int dim, int n) {
         constexpr int header = type == KvType::Q8 ? 4 : 0;
         constexpr int value = type == KvType::F16 ? 2 : type == KvType::Q8 ? 1 : 4;
         float* out = x;
-        for (int first = 0; first < n; first += kTile) {
-            const uint8_t* row[kTile];
-            for (int i = 0; i < kTile; ++i) {
+        for (int first = 0; first < n; first += T) {
+            const uint8_t* row[T];
+            for (int i = 0; i < T; ++i) {
                 row[i] = rows + static_cast<size_t>(std::min(first + i, n - 1)) * stride;
                 scale[first + i] = 1.0f;
                 std::memcpy(&scale[first + i], row[i], header);
             }
-            for (int d = 0; d + 8 <= dim; d += 8, out += 8 * kTile) {
+            for (int d = 0; d + 8 <= dim; d += 8, out += 8 * T) {
 #pragma GCC unroll 8
-                for (int i = 0; i < kTile; ++i) {
+                for (int i = 0; i < T; ++i) {
                     _mm256_store_ps(out + 8 * i, load_kv(type, row[i], d));
                 }
             }
             if (const int rest = dim % 8; rest != 0) {
-                for (int i = 0; i < kTile; ++i, out += 8) {
+                for (int i = 0; i < T; ++i, out += 8) {
                     uint8_t last[header + 8 * value] = {};
                     std::memcpy(last + header, row[i] + header + (dim - rest) * value, static_cast<size_t>(rest * value));
                     _mm256_store_ps(out, load_kv(type, last, 0));
@@ -492,20 +492,21 @@ struct KvBlock {
     }
 
     // Rows of positions [pos, pos + n).
+    template <int T>
     void convert(const KvRows& r, uint32_t pos, int n) {
         const uint8_t* row = r.data + (pos - r.base) * r.stride;
         switch (r.type) {
         case KvType::F16:
-            return convert<KvType::F16>(row, r.stride, r.dim, n);
+            return convert<KvType::F16, T>(row, r.stride, r.dim, n);
         case KvType::Q8:
-            return convert<KvType::Q8>(row, r.stride, r.dim, n);
+            return convert<KvType::Q8, T>(row, r.stride, r.dim, n);
         case KvType::F32:
-            return convert<KvType::F32>(row, r.stride, r.dim, n);
+            return convert<KvType::F32, T>(row, r.stride, r.dim, n);
         }
     }
 
     // Calls fn(query, block row of its first position, first row to use, end) for each query and block.
-    template <typename F>
+    template <int T, typename F>
     void run(const KvRows* r, const KvQuery* queries, int count, F fn) {
         uint32_t begin = queries[0].first;
         uint32_t end = begin;
@@ -515,7 +516,7 @@ struct KvBlock {
         }
         for (uint32_t pos = begin; pos < end; pos += static_cast<uint32_t>(size)) {
             const int n = static_cast<int>(std::min(end - pos, static_cast<uint32_t>(size)));
-            convert(*r, pos, n);
+            convert<T>(*r, pos, n);
             for (const KvQuery* q = queries; q != queries + count; ++q) {
                 const int offset = static_cast<int>(static_cast<int64_t>(q->first) - pos); // of the query's first row
                 const int row0 = std::max(offset, 0);
@@ -560,10 +561,10 @@ void avx2_kv_score(const KvRows* k, const KvQuery* queries, int count, float sca
         scalar_backend()->kv_score(k, queries, count, scale);
         return;
     }
-    block.run(k, queries, count, [&](const KvQuery& q, int offset, int row0, int row1) {
+    block.run<kTile>(k, queries, count, [&](const KvQuery& q, int offset, int row0, int row1) {
         for (int r = row0 / kTile * kTile; r < row1; r += kTile) {
             const __m256 s = _mm256_mul_ps(_mm256_set1_ps(scale), _mm256_loadu_ps(block.scale + r));
-            const __m256 dots = _mm256_mul_ps(dot_tile(q.q, block.tile(r), k->dim), s);
+            const __m256 dots = _mm256_mul_ps(dot_tile(q.q, block.row(r), k->dim), s);
             if (r >= row0 && r + kTile <= row1) {
                 _mm256_storeu_ps(q.scores + (r - offset), dots);
             } else {
@@ -576,27 +577,28 @@ void avx2_kv_score(const KvRows* k, const KvQuery* queries, int count, float sca
     });
 }
 
-// Adds rows [row0, row1), weighted, to N chunks of eight columns starting with chunk c.
+// Adds n weighted rows to N chunks of eight columns. If N is 1, only `rest` columns may be left.
 template <int N>
-inline void mix_chunks(const KvBlock& block, const float* weights, int row0, int row1, int c, float* out, int dim) {
+inline void mix_chunks(const float* row, size_t stride, const float* weights, int n, float* out, int rest) {
     __m256 sum[N];
 #pragma GCC unroll 8
     for (int i = 0; i < N; ++i) {
-        sum[i] = load_part(out + 8 * (c + i), dim - 8 * (c + i));
+        sum[i] = N == 1 ? load_part(out, rest) : _mm256_loadu_ps(out + 8 * i);
     }
-    for (int r = row0; r < row1;) {
-        const float* row = block.tile(r) + (c * kTile + r % kTile) * 8;
-        for (const int end = std::min(row1, r / kTile * kTile + kTile); r < end; ++r, row += 8) {
-            const __m256 w = _mm256_broadcast_ss(weights + r);
+    for (const float* const end = weights + n; weights != end; ++weights, row += stride) {
+        const __m256 w = _mm256_broadcast_ss(weights);
 #pragma GCC unroll 8
-            for (int i = 0; i < N; ++i) {
-                sum[i] = fmadd_f32(w, _mm256_load_ps(row + i * 8 * kTile), sum[i]);
-            }
+        for (int i = 0; i < N; ++i) {
+            sum[i] = fmadd_f32(w, _mm256_load_ps(row + 8 * i), sum[i]);
         }
     }
 #pragma GCC unroll 8
     for (int i = 0; i < N; ++i) {
-        store_part(out + 8 * (c + i), sum[i], dim - 8 * (c + i));
+        if constexpr (N == 1) {
+            store_part(out, sum[i], rest);
+        } else {
+            _mm256_storeu_ps(out + 8 * i, sum[i]);
+        }
     }
 }
 
@@ -609,17 +611,27 @@ void avx2_kv_mix(const KvRows* v, const KvQuery* queries, int count) {
     for (const KvQuery* q = queries; q != queries + count; ++q) {
         std::fill_n(q->out, v->dim, 0.0f);
     }
-    block.run(v, queries, count, [&](const KvQuery& q, int offset, int row0, int row1) {
-        float weights[kBlockFloats / 8];
-        for (int r = row0; r < row1; ++r) {
-            weights[r] = q.scores[r - offset] * block.scale[r];
+    block.run<1>(v, queries, count, [&](const KvQuery& q, int offset, int row0, int row1) {
+        const int n = row1 - row0;
+        const float* weights = q.scores + (row0 - offset);
+        float scaled[kBlockFloats / 8];
+        if (v->type == KvType::Q8) {
+            for (int r = 0; r < n; ++r) {
+                scaled[r] = weights[r] * block.scale[row0 + r];
+            }
+            weights = scaled;
         }
-        int c = 0;
-        for (; c + 8 <= block.chunks; c += 8) {
-            mix_chunks<8>(block, weights, row0, row1, c, q.out, v->dim);
+        const float* row = block.row(row0);
+        const size_t stride = static_cast<size_t>(block.chunks) * 8;
+        int d = 0;
+        for (; d + 64 <= v->dim; d += 64) {
+            mix_chunks<8>(row + d, stride, weights, n, q.out + d, 64);
         }
-        for (; c < block.chunks; ++c) {
-            mix_chunks<1>(block, weights, row0, row1, c, q.out, v->dim);
+        for (; d + 32 <= v->dim; d += 32) {
+            mix_chunks<4>(row + d, stride, weights, n, q.out + d, 32);
+        }
+        for (; d < v->dim; d += 8) {
+            mix_chunks<1>(row + d, stride, weights, n, q.out + d, v->dim - d);
         }
     });
 }
