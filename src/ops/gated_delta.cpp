@@ -16,7 +16,8 @@ namespace eng {
 namespace {
 
 constexpr uint32_t kMaxTaps = 4096;
-constexpr uint32_t kMaxDim = 1024; // a head keeps the square of it
+constexpr uint32_t kMaxDim = 1024; // a head keeps the square of it, so it may not be larger than n_embd either:
+                                   // otherwise a small file could ask for a lot of memory
 
 struct GatedDelta final : Mixer {
     Weight qkv; // rows of all queries, then all keys, then all values
@@ -245,7 +246,7 @@ std::unique_ptr<Mixer> load_gated_delta(Loader& f, const Arch&, const Hparams& h
     const uint32_t keys = f.u32("ssm.group_count");
     const uint32_t values = f.u32("ssm.time_step_rank");
     const uint64_t inner = static_cast<uint64_t>(values) * dim;
-    if (f.ok() && (taps == 0 || taps > kMaxTaps || dim == 0 || dim > kMaxDim || dim % kRowAlign != 0 || keys == 0 ||
+    if (f.ok() && (taps == 0 || taps > kMaxTaps || dim == 0 || dim > std::min(kMaxDim, hp.n_embd) || dim % kRowAlign != 0 || keys == 0 ||
                    values == 0 || values % keys != 0 || f.u32("ssm.inner_size") != inner)) {
         f.fail("invalid or unsupported sizes of a gated delta net (ssm.*)");
     }

@@ -412,6 +412,10 @@ void test_bad_qwen() {
         refused(qwen35(), "ssm", number(key, 0x80000000u));
     }
     refused(qwen35(), "ssm", number("qwen35.ssm.state_size", 24));
+    refused(qwen35(), "gated delta net", [](tiny::File& f) { // heads larger than the residual stream
+        f.u32("qwen35.ssm.state_size", 96);
+        f.u32("qwen35.ssm.inner_size", 4 * 96);
+    });
     refused(qwen35(), "ssm", number("qwen35.ssm.group_count", 3));
     refused(qwen35(), "blk.0.attn_qkv", number("qwen35.ssm.group_count", 4));
     refused(qwen35(), "ssm_conv1d", number("qwen35.ssm.conv_kernel", 5));
