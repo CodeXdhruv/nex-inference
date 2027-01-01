@@ -99,7 +99,8 @@ bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
         position_embd = f.tensor("position_embd.weight", hp.n_embd, hp.max_ctx);
     }
     layer_inputs = load_layer_inputs(f, hp);
-    output_norm = f.norm(arch->last_norm, hp.n_embd);
+    // llama.cpp's converter gives the last norm of LFM2 a misleading name, Ollama's does not.
+    output_norm = f.norm(f.has_tensor("token_embd_norm.weight") ? "token_embd_norm" : "output_norm", hp.n_embd);
     const bool tied = !arch->untied && !f.has_tensor("output.weight");
     output = f.weight(tied ? "token_embd" : "output", hp.n_embd, hp.n_vocab, 0, hp.n_vocab, Loader::Required, true);
     layers.reserve(hp.n_layers);

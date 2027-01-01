@@ -161,13 +161,11 @@ struct Arch {
     bool yarn_only_scores = false; // then, with yarn_log_multiplier, nothing else
     bool log_temperature = false;  // attention.temperature_scale
     bool ignores_out_bias = false; // attn_output.bias exists but is not applied
-    const char* last_norm = "output_norm";
 
     // Table notation.
     constexpr Arch qk(QkNorm q) const { Arch a = *this; a.qk_norm = q; return a; }
     constexpr Arch no_positions(NoRope n) const { Arch a = *this; a.no_rope = n; return a; }
     constexpr Arch mixer(OtherMixer m) const { Arch a = *this; a.other_mixer = m; return a; }
-    constexpr Arch last_norm_called(const char* tensor) const { Arch a = *this; a.last_norm = tensor; return a; }
     constexpr Arch window(uint8_t period, uint32_t size, WindowRope r, uint8_t only_layers = 0) const {
         Arch a = *this;
         a.window_period = period;

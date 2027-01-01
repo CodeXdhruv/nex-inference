@@ -27,7 +27,10 @@ void apply(const float* gate, const float* up, float* out, int n, F act) {
 std::unique_ptr<Ffn> load_mlp(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
     auto m = std::make_unique<Mlp>();
     const uint64_t embd = hp.n_embd;
-    const uint64_t ff = hp.n_ff[i];
+    // Some files of LFM2 give the width before the model adjusts it.
+    const uint64_t width = f.rows_in_file("ffn_gate.weight");
+    const bool sure = arch.other_mixer == OtherMixer::ShortConv && width == f.rows_in_file("ffn_up.weight");
+    const uint64_t ff = sure ? width : hp.n_ff[i];
     m->activation = arch.activation;
     if (arch.fused_glu) {
         m->gate = f.weight("ffn_up", embd, 2 * ff, 0, ff);

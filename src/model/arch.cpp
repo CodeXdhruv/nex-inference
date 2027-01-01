@@ -113,10 +113,9 @@ constexpr Arch kArchs[] = {
         .with(&Arch::window_chunks).no_positions(NoRope::FullLayers).with(&Arch::full_temperature)
         .experts(G::Sigmoid, S::Added, false).with(&Arch::weigh_input),
     Arch{"lfm2", W::Pre, R::Halves, A::Silu}
-        .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).window(Arch::kEveryLayer, 0, WindowRope::Same)
-        .last_norm_called("token_embd_norm"),
+        .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).window(Arch::kEveryLayer, 0, WindowRope::Same),
     Arch{"lfm2moe", W::Pre, R::Halves, A::Silu}
-        .mixer(OtherMixer::ShortConv).qk(QkNorm::Head).last_norm_called("token_embd_norm")
+        .mixer(OtherMixer::ShortConv).qk(QkNorm::Head)
         .experts(G::FromFile, S::None, true),
     Arch{"maincoder", W::Pre, R::Pairs, A::Silu}.qk(QkNorm::HeadPost),
     Arch{"maple", W::Pre, R::Halves, A::LimitedGate}

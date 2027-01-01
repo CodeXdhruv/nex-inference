@@ -123,6 +123,24 @@ void test_mistral3_of_ollama() {
     CHECK(!tekken(f));
 }
 
+// Ollama's files of LFM2 use the usual name for the last norm, and a width that the model does not have.
+void test_lfm2_of_ollama() {
+    tiny::File f = tiny::transformer("lfm2", 2);
+    f.u32("lfm2.attention.key_length", tiny::kHeadDim);
+    f.u32("lfm2.shortconv.l_cache", 3);
+    for (const std::string b : {"blk.0.", "blk.1."}) {
+        f.random(b + "attn_q_norm.weight", {tiny::kHeadDim}, 0.2f, 1.0f);
+        f.random(b + "attn_k_norm.weight", {tiny::kHeadDim}, 0.2f, 1.0f);
+    }
+    tiny::File other = f;
+    f.tensors["token_embd_norm.weight"] = f.tensors["output_norm.weight"];
+    f.tensors.erase("output_norm.weight");
+    other.u32("lfm2.feed_forward_length", 2 * tiny::kFf);
+    CHECK(logits(other) == logits(f));
+    other.tensors["blk.0.ffn_down.weight"] = other.tensors["blk.0.attn_norm.weight"];
+    refused(other, "blk.0.ffn_down.weight");
+}
+
 // Files that would load but not do what they are for, or fail with a message that helps nobody.
 void test_refusals() {
     const auto with = [](const std::function<void(tiny::File&)>& change) {
@@ -154,6 +172,7 @@ int main() {
     test_unscaled_windows();
     test_ignored_sections();
     test_mistral3_of_ollama();
+    test_lfm2_of_ollama();
     std::puts("test_arch: PASS");
     return 0;
 }
