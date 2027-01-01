@@ -92,12 +92,14 @@ void avx2_quantize_q8(const float* x, Q8Act* out, uint64_t cols) {
 
 const PackedKernel* packed_kernel(const Tensor* w) {
     const PackedKernel* k = packed_kernel_k(w->type);
-    return k != nullptr ? k : packed_kernel_plain();
+    return k != nullptr ? k : packed_kernel_plain(w);
 }
 
 void avx2_matmul_packed(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out,
                         size_t out_stride, int row0, int row1) {
-    packed_kernel(w)->matmul(w, packed, x, x_stride, n, out, out_stride, row0, row1);
+    Tensor t = *w;
+    t.split = w->split && packed != nullptr;
+    packed_kernel(&t)->matmul(&t, packed, x, x_stride, n, out, out_stride, row0, row1);
 }
 
 void avx2_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int row1) {

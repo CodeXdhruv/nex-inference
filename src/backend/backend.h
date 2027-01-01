@@ -11,11 +11,15 @@ enum class TensorType : uint32_t {
     Q4_0 = 2,
     Q4_1 = 3,
     Q5_0 = 6,
+    Q5_1 = 7,
     Q8_0 = 8,
     Q4_K = 12,
     Q5_K = 13,
     Q6_K = 14,
+    IQ4_NL = 20,
+    IQ4_XS = 23,
     BF16 = 30, // the upper half of a float32
+    MXFP4 = 39,
 };
 
 // Types that are multiplied with floats and not with activations rounded to int8.
@@ -58,6 +62,29 @@ struct Q5_0Block {
     uint16_t scale; // IEEE 754 binary16
     uint8_t qh[4];  // 5th bit of each weight
     uint8_t qs[16]; // low 4 bits: low nibble j, high nibble j + 16
+};
+
+struct Q5_1Block {
+    uint16_t scale; // IEEE 754 binary16
+    uint16_t min;   // IEEE 754 binary16
+    uint8_t qh[4];  // like Q5_0Block
+    uint8_t qs[16];
+};
+
+// Like Q4Block, but the 4 bits choose a value from a table. IQ4_NL is a Q4Block read with kIq4Values.
+struct Mxfp4Block {
+    uint8_t exponent; // the scale is 2^(exponent - 128)
+    uint8_t qs[16];
+};
+constexpr int8_t kMxfp4Values[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+constexpr int8_t kIq4Values[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+
+// Super-block: 8 blocks of 32 weights, read with kIq4Values. The scale of block j is d * (s - 32).
+struct Iq4XsBlock {
+    uint16_t d;          // super-block scale (f16)
+    uint16_t scales_hi;  // upper 2 bits of s, 2 * j bits from the right
+    uint8_t scales_lo[4]; // lower 4 bits of s
+    uint8_t qs[8][16];   // each like Q4Block
 };
 
 // K-quant super-block: 256 weights.

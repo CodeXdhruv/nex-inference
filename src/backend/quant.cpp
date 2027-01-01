@@ -15,7 +15,11 @@ constexpr TypeInfo kTypes[] = {
     {TensorType::Q4_0, 32, sizeof(Q4Block)},
     {TensorType::Q4_1, 32, sizeof(Q4_1Block)},
     {TensorType::Q5_0, 32, sizeof(Q5_0Block)},
+    {TensorType::Q5_1, 32, sizeof(Q5_1Block)},
     {TensorType::Q8_0, 32, sizeof(Q8Block)},
+    {TensorType::IQ4_NL, 32, sizeof(Q4Block)},
+    {TensorType::MXFP4, 32, sizeof(Mxfp4Block)},
+    {TensorType::IQ4_XS, 256, sizeof(Iq4XsBlock)},
     {TensorType::Q4_K, 256, sizeof(Q4KBlock)},
     {TensorType::Q5_K, 256, sizeof(Q5KBlock)},
     {TensorType::Q6_K, 256, sizeof(Q6KBlock)},
@@ -58,16 +62,53 @@ void dequantize(const Q4_1Block& b, float* __restrict out) {
     }
 }
 
-void dequantize(const Q5_0Block& b, float* __restrict out) {
-    const float d = f16_to_f32(b.scale);
+// 32 codes of 4 bits that stand for scale * values[code].
+void dequantize_codes(const uint8_t* qs, float scale, const int8_t* values, float* out) {
+    float v[16];
+    for (int i = 0; i < 16; ++i) {
+        v[i] = scale * static_cast<float>(values[i]);
+    }
+    for (int j = 0; j < 16; ++j) {
+        out[j] = v[qs[j] & 0x0F];
+        out[j + 16] = v[qs[j] >> 4];
+    }
+}
+
+void dequantize(const Mxfp4Block& b, float* out) {
+    const uint32_t e = b.exponent; // the scales of the first two are not normal numbers
+    dequantize_codes(b.qs, bits_to_f32(e < 2 ? 0x00200000u << e : (e - 1) << 23), kMxfp4Values, out);
+}
+
+void dequantize(const Iq4XsBlock& b, float* out) {
+    const float d = f16_to_f32(b.d);
+    for (int j = 0; j < 8; ++j) {
+        const int s = (b.scales_lo[j / 2] >> (j % 2 * 4) & 0x0F) | (b.scales_hi >> (j * 2) & 3) << 4;
+        dequantize_codes(b.qs[j], d * static_cast<float>(s - 32), kIq4Values, out + j * 32);
+    }
+}
+
+// 32 numbers of 5 bits; the upper one is apart.
+template <typename F>
+inline void dequantize_fives(const uint8_t* high, const uint8_t* qs, float* __restrict out, F value) {
     uint32_t qh = 0;
-    std::memcpy(&qh, b.qh, sizeof(qh));
+    std::memcpy(&qh, high, sizeof(qh));
     static constexpr uint32_t kBit[16] = {1u << 0, 1u << 1, 1u << 2,  1u << 3,  1u << 4,  1u << 5,  1u << 6,  1u << 7,
                                           1u << 8, 1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 13, 1u << 14, 1u << 15};
-    for (int j = 0; j < 16; ++j) { // the high bit takes away 16 if it is not set
-        out[j] = d * static_cast<float>((b.qs[j] & 0x0F) - ((qh & kBit[j]) != 0 ? 0 : 16));
-        out[j + 16] = d * static_cast<float>((b.qs[j] >> 4) - ((qh >> 16 & kBit[j]) != 0 ? 0 : 16));
+    for (int j = 0; j < 16; ++j) {
+        out[j] = value((qs[j] & 0x0F) + ((qh & kBit[j]) != 0 ? 16 : 0));
+        out[j + 16] = value((qs[j] >> 4) + ((qh >> 16 & kBit[j]) != 0 ? 16 : 0));
     }
+}
+
+void dequantize(const Q5_0Block& b, float* __restrict out) {
+    const float d = f16_to_f32(b.scale);
+    dequantize_fives(b.qh, b.qs, out, [&](int q) { return d * static_cast<float>(q - 16); });
+}
+
+void dequantize(const Q5_1Block& b, float* __restrict out) {
+    const float d = f16_to_f32(b.scale);
+    const float m = f16_to_f32(b.min);
+    dequantize_fives(b.qh, b.qs, out, [&](int q) { return d * static_cast<float>(q) + m; });
 }
 
 // Q4_K and Q5_K; `high` gives the bits above the lower four.
@@ -166,7 +207,15 @@ void dequantize_row(TensorType type, const void* src, uint64_t n, float* out) {
     case TensorType::Q4_0: dequantize_blocks<Q4Block>(src, n, 32, out); break;
     case TensorType::Q4_1: dequantize_blocks<Q4_1Block>(src, n, 32, out); break;
     case TensorType::Q5_0: dequantize_blocks<Q5_0Block>(src, n, 32, out); break;
+    case TensorType::Q5_1: dequantize_blocks<Q5_1Block>(src, n, 32, out); break;
     case TensorType::Q8_0: dequantize_blocks<Q8Block>(src, n, 32, out); break;
+    case TensorType::MXFP4: dequantize_blocks<Mxfp4Block>(src, n, 32, out); break;
+    case TensorType::IQ4_NL:
+        for (const auto* b = static_cast<const Q4Block*>(src); n != 0; n -= 32, ++b, out += 32) {
+            dequantize_codes(b->qs, f16_to_f32(b->scale), kIq4Values, out);
+        }
+        break;
+    case TensorType::IQ4_XS: dequantize_blocks<Iq4XsBlock>(src, n, 256, out); break;
     case TensorType::Q4_K: dequantize_blocks<Q4KBlock>(src, n, 256, out); break;
     case TensorType::Q5_K: dequantize_blocks<Q5KBlock>(src, n, 256, out); break;
     case TensorType::Q6_K: dequantize_blocks<Q6KBlock>(src, n, 256, out); break;

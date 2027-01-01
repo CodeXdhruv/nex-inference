@@ -40,6 +40,7 @@ std::vector<uint8_t> weights(TensorType type, uint64_t cols, uint64_t rows, Fill
     std::vector<uint8_t> w(tensor_total_bytes(type, cols, rows));
     const size_t block = type_info(static_cast<uint32_t>(type))->bytes;
     const bool q8 = type == TensorType::Q8_0;
+    const bool mins = type == TensorType::Q4_1 || type == TensorType::Q5_1;
     for (size_t i = 0; i < w.size(); ++i) {
         const uint8_t low = q8 ? 0x80 : 0x00;
         const uint8_t high = q8 ? 0x7F : 0xFF;
@@ -48,7 +49,11 @@ std::vector<uint8_t> weights(TensorType type, uint64_t cols, uint64_t rows, Fill
     }
     for (size_t b = 0; b < w.size(); b += block) {
         const uint16_t scales[2] = {f32_to_f16(uniform(-0.01f, 0.01f)), f32_to_f16(uniform(-0.1f, 0.1f))};
-        std::memcpy(&w[b], scales, type == TensorType::Q4_1 ? 4 : 2); // the second one is a minimum
+        if (type == TensorType::MXFP4) {
+            w[b] = static_cast<uint8_t>(118 + rng() % 8); // an exponent
+        } else {
+            std::memcpy(&w[b], scales, mins ? 4 : 2);
+        }
     }
     return w;
 }
@@ -107,11 +112,15 @@ void check_products(const BackendOps& ops, TensorType type, int cols, int rows, 
     check(one.get(), kTokens);
 
     const size_t bytes = ops.pack_bytes(&w);
-    CHECK(bytes == (static_cast<size_t>(rows) + 7) / 8 * 8 * blocks * type_info(static_cast<uint32_t>(type))->bytes);
+    const size_t full = tensor_total_bytes(type, w.cols, (w.rows + 7) / 8 * 8);
+    CHECK(bytes >= full && static_cast<double>(bytes) <= 1.06 * static_cast<double>(full));
     std::vector<uint8_t> memory(bytes + 128, 0xAB);
     uint8_t* packed = memory.data() + (64 - reinterpret_cast<uintptr_t>(memory.data()) % 64);
     ops.pack(&w, packed);
     CHECK(std::all_of(packed + bytes, memory.data() + memory.size(), [](uint8_t b) { return b == 0xAB; }));
+    std::vector<uint8_t> again(bytes, 0xCD); // every byte is set
+    ops.pack(&w, again.data());
+    CHECK(std::equal(again.begin(), again.end(), packed));
 
     Guarded unpacked(stride * kTokens);
     ops.matmul_packed(&w, nullptr, x.data(), blocks, kTokens, unpacked.get(), stride, 0, rows);
@@ -342,23 +351,55 @@ void check_gelu(const BackendOps& ops) {
     }
 }
 
+// Single weights of blocks made by hand.
+void check_values() {
+    float f[256];
+    Q5_1Block q5{f32_to_f16(0.5f), f32_to_f16(-3.0f), {0x02, 0, 0, 0x80}, {}};
+    q5.qs[1] = 0x07;  // weights 1 and 17
+    q5.qs[15] = 0xF0; // weights 15 and 31
+    dequantize_row(TensorType::Q5_1, &q5, 32, f);
+    CHECK(sizeof(q5) == 24 && f[0] == -3.0f && f[1] == 0.5f * 23 - 3.0f && f[17] == -3.0f && f[31] == 0.5f * 31 - 3.0f);
+
+    Q4Block nl{f32_to_f16(2.0f), {0xF0, 0x87}};
+    dequantize_row(TensorType::IQ4_NL, &nl, 32, f);
+    CHECK(f[0] == -254.0f && f[16] == 226.0f && f[1] == -20.0f && f[17] == 2.0f && f[31] == -254.0f);
+
+    Mxfp4Block mx{127, {0xF7, 0x3C}};
+    dequantize_row(TensorType::MXFP4, &mx, 32, f);
+    CHECK(sizeof(mx) == 17 && f[0] == 6.0f && f[16] == -6.0f && f[1] == -2.0f && f[17] == 1.5f && f[2] == 0.0f);
+    for (int e : {0, 1, 2, 255}) {
+        mx.exponent = static_cast<uint8_t>(e);
+        dequantize_row(TensorType::MXFP4, &mx, 32, f);
+        CHECK(f[0] == std::ldexp(12.0f, e - 128) && f[17] == std::ldexp(3.0f, e - 128));
+    }
+
+    Iq4XsBlock xs{f32_to_f16(0.25f), 0x8001, {0x10, 0, 0, 0xF0}, {}};
+    xs.qs[7][15] = 0x0F; // weights 15 and 31 of the last block, which has the scale 47 - 32
+    dequantize_row(TensorType::IQ4_XS, &xs, 256, f);
+    CHECK(sizeof(xs) == 136 && f[0] == 0.25f * -16 * -127 && f[32] == 0.25f * -31 * -127 && f[64] == 0.25f * -32 * -127);
+    CHECK(f[224 + 15] == 0.25f * 15 * 113 && f[224 + 31] == 0.25f * 15 * -127);
+}
+
 } // namespace
 
 int main() {
+    check_values();
     const BackendOps* avx2 = avx2_backend();
     if (avx2 == nullptr || avx2->supported() == 0) {
         std::puts("test_plain_kernels: SKIPPED (no AVX2)");
         return 0;
     }
-    for (TensorType type : {TensorType::Q8_0, TensorType::Q5_0, TensorType::Q4_0, TensorType::Q4_1}) {
-        for (int cols : {32, 96, 1056}) {
+    for (TensorType type : {TensorType::Q8_0, TensorType::Q5_0, TensorType::Q5_1, TensorType::Q4_0, TensorType::Q4_1,
+                            TensorType::IQ4_NL, TensorType::IQ4_XS, TensorType::MXFP4}) {
+        const int block = static_cast<int>(type_info(static_cast<uint32_t>(type))->block);
+        for (int cols : {block, 3 * block, 1024 + block, 9 * 1024}) {
             for (int rows : {1, 8, 45, 70}) {
-                check_products(*avx2, type, cols, rows, Fill::Random, Fill::Random);
+                check_products(*avx2, type, cols, cols < 9000 ? rows : 9, Fill::Random, Fill::Random);
             }
         }
         for (Fill w : {Fill::Lowest, Fill::Highest, Fill::Mixed}) {
             for (Fill x : {Fill::Lowest, Fill::Highest, Fill::Mixed}) {
-                check_products(*avx2, type, 288, 33, w, x);
+                check_products(*avx2, type, 9 * block, 33, w, x);
             }
         }
     }

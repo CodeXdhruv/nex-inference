@@ -13,9 +13,9 @@ struct PackedKernel {
                    size_t out_stride, int row0, int row1);
 };
 
-// `packed` may be nullptr, for the same result.
-const PackedKernel* packed_kernel_k(TensorType type); // types with blocks of 256, nullptr for others
-const PackedKernel* packed_kernel_plain();            // types with blocks of 32
+// `packed` may be nullptr, for the same result, if Tensor::split is not set.
+const PackedKernel* packed_kernel_k(TensorType type);     // types with blocks of 256, nullptr for others
+const PackedKernel* packed_kernel_plain(const Tensor* w); // types with blocks of 32
 
 // BackendOps::slack and limits.
 void packed_slack(const Q8Act* x, uint64_t cols, Slack* out);
