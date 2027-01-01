@@ -87,11 +87,11 @@ struct File {
 
     // Normally distributed values with the given spread around `mean`. Dimensions are in file order: [cols, rows].
     void random(const std::string& name, std::vector<uint64_t> dims, float spread, float mean = 0.0f) {
-        std::normal_distribution<float> normal(mean, spread);
+        std::normal_distribution<float> normal; // would refuse a spread of 0
         Tensor t;
         uint64_t n = 1;
         for (uint64_t d : dims) n *= d;
-        for (uint64_t i = 0; i < n; ++i) put(t.data, normal(rng));
+        for (uint64_t i = 0; i < n; ++i) put(t.data, normal(rng) * spread + mean);
         t.dims = std::move(dims);
         tensors[name] = std::move(t);
     }
