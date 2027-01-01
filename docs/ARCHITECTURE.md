@@ -102,9 +102,13 @@ and the methods of strings and lists. `tests/test_jinja.cpp` compares it with wh
 not trusted: nesting, steps, memory and output are limited, and it sees nothing but the messages and the clock.
 
 Some templates refuse system messages, or lose them without a word, or want content in parts. `chat_prompt` notices this and tries again with
-the messages rewritten: the system message goes in front of the next one of the user. If the template cannot be used at all, the format of the
-family it belongs to is used (ChatML, Llama 3, Gemma, Mistral, Phi, Zephyr), and `eng_last_error` says so. If the tokenizer adds BOS,
-the one of the template is left out.
+the messages rewritten: the system message goes in front of the next one of the user. If the tokenizer adds BOS, the one of the template is
+left out.
+
+If there is no template or it cannot be used at all, the format of the family is used, and `eng_last_error` says so. `kFormats` in
+`src/text/chat.cpp` has a row for each: the marks it is known by, which are tokens of the vocabulary or words of the template, and the parts
+of a small template. What a vocabulary does not tell is how a family changed without new tokens: Qwen 3.5 gets the format of its small models,
+which reason only on request, and Gemma 4 that of its small ones, which have no empty reasoning in front of the answer.
 
 An answer goes into the history with its reasoning in `<think>` tags. The template gets it as `reasoning_content` and decides
 whether the model should see it again.

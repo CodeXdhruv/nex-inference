@@ -138,10 +138,6 @@ eng_status eng_chat_format(const eng_model* m, const eng_message* messages, size
             }
             size += std::strlen(messages[i].content);
         }
-        if (m->impl.chat_template.empty()) {
-            set_error("the model file has no chat template");
-            return ENG_UNSUPPORTED;
-        }
 
         eng::text::Arena arena((size_t{64} << 20) + 16 * size);
         const eng::Tokenizer& tokenizer = m->impl.tokenizer;
@@ -149,6 +145,11 @@ eng_status eng_chat_format(const eng_model* m, const eng_message* messages, size
         const std::string eos = tokenizer.decode_token(tokenizer.eos_id());
         eng::text::ChatInput in;
         in.source = m->impl.chat_template;
+        in.arch = m->impl.arch->name;
+        in.vocabulary = &tokenizer;
+        in.has_token = [](const void* vocabulary, std::string_view text) {
+            return static_cast<const eng::Tokenizer*>(vocabulary)->find(text) != eng::Tokenizer::kNone;
+        };
         in.messages = eng::text::make_list(arena);
         for (size_t i = 0; i < n; ++i) {
             push(arena, *in.messages.list, eng::text::make_message(arena, messages[i].role, messages[i].content));

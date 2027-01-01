@@ -7,44 +7,102 @@ namespace eng::text {
 
 namespace {
 
-// Formats of well-known families, for files whose template cannot be used. The first one whose mark is in the
-// template of the file counts. `pre` is a system message that has not been written yet.
-struct Format {
-    const char* mark;
-    const char* mark2; // needed too, unless nullptr
-    const char* source;
-};
-
-#define ENG_FOR "{% for m in messages %}"
-#define ENG_END "{% endfor %}{% if add_generation_prompt %}"
-// For models without system messages: put them in front of the next message of the user.
-#define ENG_FOR_NO_SYSTEM                                                                                             \
-    "{% set ns = namespace(pre='') %}" ENG_FOR "{% if m.role == 'system' %}{% set ns.pre = ns.pre + m.content|trim + '\n\n' %}{% else %}"
-#define ENG_END_NO_SYSTEM "{% if m.role == 'user' %}{% set ns.pre = '' %}{% endif %}{% endif %}" ENG_END
-
-constexpr Format kFormats[] = {
-    {"<|im_sep|>", nullptr, // Phi 4
-     ENG_FOR "<|im_start|>{{ m.role }}<|im_sep|>{{ m.content }}<|im_end|>" ENG_END "<|im_start|>assistant<|im_sep|>{% endif %}"},
-    {"<|im_start|>", nullptr, // ChatML
-     ENG_FOR "{{ '<|im_start|>' + m.role + '\n' + m.content + '<|im_end|>\n' }}" ENG_END "{{ '<|im_start|>assistant\n' }}{% endif %}"},
-    {"<|start_header_id|>", nullptr, // Llama 3
-     ENG_FOR "{{ '<|start_header_id|>' + m.role + '<|end_header_id|>\n\n' + m.content|trim + '<|eot_id|>' }}" ENG_END
-             "{{ '<|start_header_id|>assistant<|end_header_id|>\n\n' }}{% endif %}"},
-    {"<start_of_turn>", nullptr, // Gemma
-     ENG_FOR_NO_SYSTEM "{{ '<start_of_turn>' + ('model' if m.role == 'assistant' else 'user') + '\n' + "
-                       "(ns.pre if m.role == 'user' else '') + m.content|trim + '<end_of_turn>\n' }}" ENG_END_NO_SYSTEM
-                       "{{ '<start_of_turn>model\n' }}{% endif %}"},
-    {"[INST]", nullptr, // Mistral, Llama 2
-     ENG_FOR_NO_SYSTEM "{% if m.role == 'assistant' %}{{ ' ' + m.content|trim + eos_token }}{% else %}"
-                       "{{ '[INST] ' + ns.pre + m.content + ' [/INST]' }}{% endif %}" ENG_END_NO_SYSTEM "{% endif %}"},
-    {"<|assistant|>", "<|end|>", // Phi 3
-     ENG_FOR "{{ '<|' + m.role + '|>\n' + m.content + '<|end|>\n' }}" ENG_END "{{ '<|assistant|>\n' }}{% endif %}"},
-    {"<|assistant|>", "<|user|>", // Zephyr
-     ENG_FOR "{{ '<|' + m.role + '|>\n' + m.content + eos_token + '\n' }}" ENG_END "{{ '<|assistant|>\n' }}{% endif %}"},
-};
+// Formats of families, for files without a template or with one that cannot be used. The first row whose marks are
+// all there counts: in the vocabulary, or in the template. Each row has five parts, pieces of a Jinja template:
+//   marks | what comes first | start of a turn | rest of it | what else starts an answer
+// An empty turn is that of the row above. r is the role and c the content; d, if set, is the system message for
+// conversations that have none.
+#define ENG_BOS "{{ bos_token }}"
+#define ENG_MODEL "{{ r|replace('assistant', 'model') }}"
+constexpr char kFormats[] =
+    // Phi 4
+    "<|im_start|> <|im_sep|>\0" "\0" "<|im_start|>{{ r }}<|im_sep|>\0" "{{ c }}<|im_end|>\0" "\0"
+    // Qwen 3.5, as its small models have it: they do not reason unless asked
+    "<|im_start|> <tts_text_bos>\0" "\0" "<|im_start|>{{ r }}\n\0" "{{ c|trim }}<|im_end|>\n\0"
+    "<think>\n{% if thinking is not true +%}\n</think>\n\n{% endif %}\0"
+    // LFM 3
+    "<|im_start|> <|startoftext|> <tool_call>\0" ENG_BOS "\0" "\0"
+    "{% if r == 'assistant' %}<think></think>{% endif %}{{ c }}<|im_end|>\n\0" "<think>{% if thinking is false %}</think>{% endif %}\0"
+    // LFM 2
+    "<|im_start|> <|startoftext|>\0" ENG_BOS "\0" "\0" "{{ c }}<|im_end|>\n\0" "\0"
+    // Qwen 3
+    "<|im_start|> <think>\0" "\0" "\0" "\0" "{% if thinking is false %}<think>\n\n</think>\n\n{% endif %}\0"
+    // Qwen 2.5
+    "<|im_start|> <|quad_start|>\0" "{% set d = 'You are Qwen, created by Alibaba Cloud. You are a helpful assistant.' %}\0" "\0" "\0" "\0"
+    // ChatML
+    "<|im_start|>\0" "\0" "\0" "\0" "\0"
+    // Llama 3.1 and later
+    "<|start_header_id|> <|eom_id|>\0" ENG_BOS "{% set d = '' %}\0" "<|start_header_id|>{{ r }}<|end_header_id|>\n\n\0"
+    "{% if loop.first %}Cutting Knowledge Date: December 2023\nToday Date: {{ strftime_now('%d %b %Y') }}\n\n{% endif %}{{ c|trim }}<|eot_id|>\0" "\0"
+    // Llama 3
+    "<|start_header_id|>\0" ENG_BOS "\0" "\0" "{{ c|trim }}<|eot_id|>\0" "\0"
+    // Llama 4
+    "<|header_start|>\0" ENG_BOS "\0" "<|header_start|>{{ r }}<|header_end|>\n\n\0" "{{ c|trim if r == 'system' else c }}<|eot|>\0" "\0"
+    // Gemma 4
+    "<|turn>\0" ENG_BOS "{% if thinking is true %}{% set d = '' %}{% endif %}\0" "<|turn>" ENG_MODEL "\n\0"
+    "{% if thinking is true and r == 'system' %}<|think|>\n{% endif %}{{ c|trim }}<turn|>\n\0" "\0"
+    // Gemma 1 to 3. Who refuses system messages gets them with those of the user.
+    "<start_of_turn>\0" ENG_BOS "\0" "<start_of_turn>" ENG_MODEL "\n\0"
+    "{% if r == 'system' %}{{ raise_exception() }}{% endif %}{{ c|trim }}<end_of_turn>\n\0" "\0"
+    // gpt-oss
+    "<|start|> <|channel|>\0" "{% set d = '' %}\0" "<|start|>{{ r }}\0"
+    "{% if r == 'system' %}<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: "
+    "{{ strftime_now('%Y-%m-%d') }}\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message."
+    "{% if c %}<|end|><|start|>developer<|message|># Instructions\n\n{{ c }}\n\n{% endif %}"
+    "{% else %}{% if r == 'assistant' %}<|channel|>final{% endif %}<|message|>{{ c }}{% endif %}<|end|>\0" "\0"
+    // Mistral since 2025
+    "[INST] [SYSTEM_PROMPT]\0" ENG_BOS "\0" "{##}\0"
+    "{% if r == 'user' %}[INST]{{ c }}[/INST]{% elif r == 'system' %}[SYSTEM_PROMPT]{{ c }}[/SYSTEM_PROMPT]{% else %}{{ c + eos_token }}{% endif %}\0" "\0"
+    // Mistral before, with a SentencePiece vocabulary and without
+    "[INST] <0x0A>\0" ENG_BOS "{% set s = ' ' %}\0" "\0"
+    "{% if r == 'user' %}[INST]{{ s }}{% if loop.last and messages[0].role == 'system' %}{{ messages[0].content + '\n\n' }}{% endif %}{{ c }}[/INST]"
+    "{% elif r == 'assistant' %}{{ s ~ c|trim ~ eos_token }}{% endif %}\0" "\0"
+    "[INST]\0" ENG_BOS "\0" "\0" "\0" "\0"
+    // Phi 4 mini, Phi 3
+    "<|assistant|> <|end|> <|/tool|>\0" "\0" "<|{{ r }}|>\0" "{{ c }}<|end|>\0" "\0"
+    "<|assistant|> <|end|>\0" "\0" "<|{{ r }}|>\n\0" "{{ c }}<|end|>\n\0" "\0"
+    // GLM 4.7 Flash, GLM 4
+    "<sop> deepseek2\0" "[gMASK]<sop>\0" "<|{{ r }}|>\0" "{% if r == 'assistant' %}</think>{% endif %}{{ c }}\0"
+    "{% if thinking is false %}</think>{% else %}<think>{% endif %}\0"
+    "<sop>\0" "[gMASK]<sop>\0" "\0" "\n{{ c }}\0" "\0"
+    // Zephyr; the last mark is never a token
+    "<|assistant|> <|user|> eos_token\0" "\0" "<|{{ r }}|>\n\0" "{{ c + eos_token }}\n\0" "\0"
+    // DeepSeek R1, V3
+    "<｜User｜> <think>\0" ENG_BOS "\0" "{{ {'user': '<｜User｜>', 'assistant': '<｜Assistant｜>'}[r] }}\0"
+    "{{ c }}{% if r == 'assistant' %}{{ eos_token }}{% endif %}\0" "<think>\n\0"
+    "<｜User｜>\0" ENG_BOS "\0" "\0" "\0" "\0"
+    // Granite
+    "<|start_of_role|>\0" "\0" "<|start_of_role|>{{ r }}<|end_of_role|>\0" "{{ c }}<|end_of_text|>\n\0" "";
 
 bool has(std::string_view s, std::string_view part) {
     return s.find(part) != s.npos;
+}
+
+// The format of the family that `in` belongs to, as a template; empty if there is none.
+std::string family_format(const ChatInput& in) {
+    std::string_view part[5];
+    for (std::string_view rows(kFormats, sizeof(kFormats)); !rows.empty();) {
+        for (size_t i = 0; i < 5; ++i) {
+            const std::string_view text = rows.substr(0, rows.find('\0'));
+            rows.remove_prefix(text.size() + 1);
+            if (!text.empty() || (i != 2 && i != 3)) {
+                part[i] = text;
+            }
+        }
+        bool fits = true;
+        for (std::string_view marks = part[0]; fits && !marks.empty();) {
+            const std::string_view mark = marks.substr(0, marks.find(' '));
+            fits = !in.source.empty() ? has(in.source, mark) : mark == in.arch || in.has_token(in.vocabulary, mark);
+            marks.remove_prefix(std::min(marks.size(), mark.size() + 1));
+        }
+        if (fits) {
+            return join({part[1],
+                         "{% if d is defined and messages[0].role != 'system' %}{% set messages = [{'role': 'system', 'content': d}] + messages %}{% endif %}"
+                         "{% for m in messages %}{% set r = m.role %}{% set c = m.content %}",
+                         part[2], part[3], "{% endfor %}{% if add_generation_prompt %}{% set r = 'assistant' %}", part[2], part[4], "{% endif %}"});
+        }
+    }
+    return {};
 }
 
 bool render(Arena& arena, const ChatInput& in, std::string_view source, const Value& messages, std::string& out,
@@ -157,29 +215,32 @@ bool chat_prompt(Arena& arena, const ChatInput& in, std::string& out, std::strin
     try {
         std::string first; // the result to use if none is complete
         bool found = false;
-        err.clear();
-        for (int attempt = 0; attempt < 4 && !found; ++attempt) {
-            const Value messages = attempt == 0 ? in.messages : adapt(arena, in.messages, (attempt & 1) != 0, (attempt & 2) != 0);
-            std::string why;
-            if (render(arena, in, in.source, messages, out, why)) {
-                found = complete(in.source, in.messages, out);
-                if (!found && first.empty()) {
-                    first = out;
+        const auto use = [&](std::string_view source) {
+            for (int attempt = 0; attempt < 4 && !found; ++attempt) {
+                const Value messages = attempt == 0 ? in.messages : adapt(arena, in.messages, (attempt & 1) != 0, (attempt & 2) != 0);
+                std::string why;
+                if (render(arena, in, source, messages, out, why)) {
+                    found = complete(source, in.messages, out);
+                    if (!found && first.empty()) {
+                        first = out;
+                    }
+                } else if (err.empty()) {
+                    err = why;
                 }
-            } else if (err.empty()) {
-                err = why;
             }
+        };
+        err.clear();
+        if (!in.source.empty()) {
+            use(in.source);
+        } else {
+            err = "the model file has no chat template";
         }
         if (found) {
             err.clear();
-        }
-        for (const Format& f : kFormats) {
-            if (!found && has(in.source, f.mark) && (f.mark2 == nullptr || has(in.source, f.mark2))) {
-                std::string why;
-                const std::string source = (has(in.source, "bos_token") ? "{{ bos_token }}" : "") + std::string(f.source);
-                found = render(arena, in, arena.copy(source), in.messages, out, why);
-                break;
-            }
+        } else if (const std::string source = family_format(in); !source.empty()) {
+            use(arena.copy(source));
+        } else if (in.source.empty()) {
+            err += ", and its vocabulary fits none of the known formats";
         }
         if (!found && !first.empty()) {
             out = first;
