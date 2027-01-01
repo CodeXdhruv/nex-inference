@@ -52,13 +52,13 @@ constexpr Arch kArchs[] = {
     Arch{"bailingmoe2", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).with(&Arch::untied).experts(G::FromFile, S::Added, false),
     Arch{"chatglm", W::Pre, R::Pairs, A::Silu}.with(&Arch::fused_glu),
-    Arch{"codeshell", W::Pre, R::Halves, A::Gelu}.with(&Arch::plain_mlp).with(&Arch::untied),
-    Arch{"cohere2", W::Parallel, R::Pairs, A::Silu}
+    Arch{"codeshell", W::Pre, R::Halves, A::Gelu}.with(&Arch::layer_norm).with(&Arch::plain_mlp).with(&Arch::untied),
+    Arch{"cohere2", W::Parallel, R::Pairs, A::Silu}.with(&Arch::layer_norm)
         .window(4, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers).with(&Arch::logits, kKey),
-    Arch{"cohere2moe", W::Parallel, R::Pairs, A::Silu}
+    Arch{"cohere2moe", W::Parallel, R::Pairs, A::Silu}.with(&Arch::layer_norm).with(&Arch::maybe_rms)
         .window(4, Arch::kFromFile, WindowRope::Same).with(&Arch::window_full_first)
         .no_positions(NoRope::FullLayersButLeading).with(&Arch::logits, kKey).experts(G::Sigmoid, S::Averaged, false),
-    Arch{"command-r", W::Parallel, R::Pairs, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::logits, kKey),
+    Arch{"command-r", W::Parallel, R::Pairs, A::Silu}.with(&Arch::layer_norm).qk(QkNorm::HeadOptional).with(&Arch::logits, kKey),
     Arch{"deepseek", W::Pre, R::Pairs, A::Silu}.experts(G::Softmax, S::Added, false),
     Arch{"deepseek2", W::Pre, R::Pairs, A::Silu} // V2, V3 and GLM 4.7 Flash
         .mixer(OtherMixer::Latent).with(&Arch::yarn_scores).with(&Arch::yarn_only_scores)
@@ -74,7 +74,7 @@ constexpr Arch kArchs[] = {
     Arch{"exaone-moe", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(4, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers)
         .with(&Arch::untied).experts(G::FromFile, S::Added, false),
-    Arch{"falcon", W::Parallel, R::Halves, A::Gelu}.with(&Arch::plain_mlp),
+    Arch{"falcon", W::Parallel, R::Halves, A::Gelu}.with(&Arch::layer_norm).with(&Arch::plain_mlp),
     Arch{"flint", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::Pattern).with(&Arch::sinks)
         .experts(G::FromFile, S::Added, false),
@@ -84,9 +84,9 @@ constexpr Arch kArchs[] = {
         .with(&Arch::freqs_full_only).experts(G::Softmax, S::Beside, true),
     Arch{"glm4", W::Sandwich, R::Pairs, A::Silu}.with(&Arch::fused_glu),
     Arch{"glm4moe", W::PreAlias, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).experts(G::Sigmoid, S::Added, false),
-    Arch{"gpt2", W::Pre, R::Halves, A::Gelu}
+    Arch{"gpt2", W::Pre, R::Halves, A::Gelu}.with(&Arch::layer_norm)
         .with(&Arch::plain_mlp).with(&Arch::learned_positions).no_positions(NoRope::Always),
-    Arch{"gptneox", W::Parallel, R::Halves, A::Gelu}
+    Arch{"gptneox", W::Parallel, R::Halves, A::Gelu}.with(&Arch::layer_norm)
         .with(&Arch::plain_mlp).with(&Arch::maybe_parallel).with(&Arch::untied),
     Arch{"gpt-oss", W::PreAlias, R::Halves, A::ClampedSwiglu}
         .window(2, Arch::kFromFile, WindowRope::Same).with(&Arch::sinks).with(&Arch::untied).experts(G::Softmax, S::None, true),
@@ -101,7 +101,7 @@ constexpr Arch kArchs[] = {
     Arch{"hunyuan-moe", W::Pre, R::Halves, A::Silu}.qk(QkNorm::HeadPost).experts(G::Softmax, S::Added, true),
     Arch{"hy_v3", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Head).experts(G::Sigmoid, S::Added, false),
     Arch{"internlm2", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
-    Arch{"jais2", W::Pre, R::Halves, A::Relu2}.with(&Arch::plain_mlp),
+    Arch{"jais2", W::Pre, R::Halves, A::Relu2}.with(&Arch::layer_norm).with(&Arch::plain_mlp),
     Arch{"kolibri1", W::Sandwich, R::Halves, A::Silu}
         .qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::FullLayers)
         .with(&Arch::untied).experts(G::FromFile, S::Added, false).with(&Arch::favour_logits),
@@ -136,11 +136,11 @@ constexpr Arch kArchs[] = {
         .qk(QkNorm::Full).with(&Arch::untied).experts(G::FromFile, S::None, true),
     Arch{"mistral4", W::Pre, R::Pairs, A::Silu}
         .mixer(OtherMixer::Latent).with(&Arch::yarn_scores).experts(G::Softmax, S::Added, false),
-    Arch{"nemotron", W::Pre, R::Halves, A::Relu2}.with(&Arch::plain_mlp).with(&Arch::untied),
+    Arch{"nemotron", W::Pre, R::Halves, A::Relu2}.with(&Arch::layer_norm).with(&Arch::plain_mlp).with(&Arch::untied),
     Arch{"olmoe", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Full).with(&Arch::untied).experts(G::Softmax, S::None, false),
-    Arch{"orion", W::Pre, R::Halves, A::Silu}.with(&Arch::untied),
+    Arch{"orion", W::Pre, R::Halves, A::Silu}.with(&Arch::layer_norm).with(&Arch::untied),
     Arch{"pangu-embedded", W::Pre, R::Halves, A::Silu},
-    Arch{"phi2", W::Parallel, R::Halves, A::Gelu}.with(&Arch::plain_mlp).with(&Arch::untied),
+    Arch{"phi2", W::Parallel, R::Halves, A::Gelu}.with(&Arch::layer_norm).with(&Arch::plain_mlp).with(&Arch::untied),
     Arch{"phimoe", W::Pre, R::Halves, A::Silu}.with(&Arch::untied).experts(G::Softmax, S::None, true),
     Arch{"qwen2vl", W::Pre, R::Halves, A::Silu},
     Arch{"qwen3vl", W::Pre, R::HalvesSections, A::Silu}.qk(QkNorm::Head),
@@ -152,10 +152,10 @@ constexpr Arch kArchs[] = {
         .window(4, 0, WindowRope::Same).with(&Arch::window_full_first).no_positions(NoRope::FullLayers)
         .experts(G::FromFile, S::None, true).with(&Arch::early_router),
     Arch{"spark2_5", W::Pre, R::Halves, A::Gelu}.window(1, Arch::kFromFile, WindowRope::Same).with(&Arch::gated),
-    Arch{"stablelm", W::Pre, R::Halves, A::Silu}.qk(QkNorm::HeadOptional).with(&Arch::may_share_norm).with(&Arch::untied),
-    Arch{"starcoder", W::Pre, R::Halves, A::Gelu}
+    Arch{"stablelm", W::Pre, R::Halves, A::Silu}.with(&Arch::layer_norm).qk(QkNorm::HeadOptional).with(&Arch::may_share_norm).with(&Arch::untied),
+    Arch{"starcoder", W::Pre, R::Halves, A::Gelu}.with(&Arch::layer_norm)
         .with(&Arch::plain_mlp).with(&Arch::learned_positions).no_positions(NoRope::Always),
-    Arch{"starcoder2", W::Pre, R::Halves, A::Gelu}.with(&Arch::plain_mlp),
+    Arch{"starcoder2", W::Pre, R::Halves, A::Gelu}.with(&Arch::layer_norm).with(&Arch::plain_mlp),
     Arch{"step35", W::Pre, R::Halves, A::Silu}
         .qk(QkNorm::HeadOptional).window(1, Arch::kFromFile, WindowRope::Base10k).with(&Arch::full_turns_half)
         .with(&Arch::freqs_full_only).with(&Arch::gated).with(&Arch::untied).experts(G::Sigmoid, S::Added, false),

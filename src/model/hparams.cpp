@@ -225,11 +225,13 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
             hp.recurrent[i] = interval == 0 || (i + 1) % interval != 0;
         }
     }
-    const bool rms = f.has_key("attention.layer_norm_rms_epsilon");
-    if (!rms && !f.has_key("attention.layer_norm_epsilon")) {
-        f.fail("missing metadata key: attention.layer_norm_rms_epsilon");
+    const char* rms_key = "attention.layer_norm_rms_epsilon";
+    const bool rms = !arch.layer_norm || (arch.maybe_rms && f.has_key(rms_key));
+    const char* eps_key = rms ? rms_key : "attention.layer_norm_epsilon";
+    if (!f.has_key(eps_key)) {
+        f.fail({"missing metadata key: ", eps_key});
     }
-    f.set_norm(!rms, f.f32(rms ? "attention.layer_norm_rms_epsilon" : "attention.layer_norm_epsilon", 0.0f));
+    f.set_norm(!rms, f.f32(eps_key, 0.0f));
 
     const uint32_t per_head = hp.n_embd / hp.n_heads[0];
     hp.head_dim[0] = f.u32("attention.key_length", per_head);

@@ -1,0 +1,67 @@
+// Metadata as the converters of real models write it, which is not always what one would expect.
+#include "tiny_model.h"
+
+#include "model/model.h"
+#include "runtime/executor.h"
+
+#include <cmath>
+#include <cstdio>
+
+#define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
+
+using namespace eng;
+
+namespace {
+
+// The logits after every token, without any rounding.
+std::vector<float> logits(const tiny::File& f) {
+    Model m;
+    std::string err;
+    if (!m.load(f.write().c_str(), err)) std::fprintf(stderr, "%s\n", err.c_str());
+    CHECK(err.empty());
+    Executor exec;
+    ExecParams p;
+    p.float_input = true;
+    p.kv = KvType::F32;
+    CHECK(exec.init(m, p, err));
+    std::vector<uint32_t> ids;
+    for (uint32_t i = 0; i < 40; ++i) ids.push_back((i * i * 7 + i * 3) % tiny::kVocab);
+    CHECK(exec.eval(ids.data(), ids.size(), Logits::All));
+    return {exec.logits(0), exec.logits(0) + ids.size() * tiny::kVocab};
+}
+
+void refused(const tiny::File& f, const char* part) {
+    Model m;
+    std::string err;
+    if (m.load(f.write().c_str(), err) || err.find(part) == std::string::npos) {
+        std::fprintf(stderr, "message \"%s\" does not mention \"%s\"\n", err.c_str(), part);
+        CHECK(false);
+    }
+}
+
+// The converter of Nemotron writes the epsilon of its LayerNorm under both names.
+void test_norm_kind() {
+    tiny::File f = tiny::transformer("nemotron", 2);
+    for (const char* b : {"blk.0.", "blk.1."}) f.tensors.erase(b + std::string("ffn_gate.weight"));
+    const std::string rms = "nemotron.attention.layer_norm_rms_epsilon";
+    f.f32("nemotron.attention.layer_norm_epsilon", 0.01f);
+    const std::vector<float> both = logits(f);
+    f.meta.erase(rms);
+    CHECK(logits(f) == both);
+    f.meta.erase("nemotron.attention.layer_norm_epsilon");
+    f.f32(rms, 0.01f);
+    refused(f, "missing metadata key: attention.layer_norm_epsilon");
+
+    f = tiny::transformer("llama", 1);
+    f.meta.erase("llama.attention.layer_norm_rms_epsilon");
+    f.f32("llama.attention.layer_norm_epsilon", 0.01f);
+    refused(f, "missing metadata key: attention.layer_norm_rms_epsilon");
+}
+
+} // namespace
+
+int main() {
+    test_norm_kind();
+    std::puts("test_arch: PASS");
+    return 0;
+}

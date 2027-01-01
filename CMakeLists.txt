@@ -192,6 +192,11 @@ target_link_libraries(test_model PRIVATE eng)
 target_include_directories(test_model PRIVATE src)
 add_test(NAME test_model COMMAND test_model)
 
+add_executable(test_arch tests/test_arch.cpp)
+target_link_libraries(test_arch PRIVATE eng)
+target_include_directories(test_arch PRIVATE src)
+add_test(NAME test_arch COMMAND test_arch)
+
 add_executable(test_moe tests/test_moe.cpp)
 target_link_libraries(test_moe PRIVATE eng)
 target_include_directories(test_moe PRIVATE src)
