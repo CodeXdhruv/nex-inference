@@ -136,6 +136,27 @@ void test_answers(uint16_t port) {
     CHECK(choice(body_of(chunks), "text", nullptr) == choice(body_of(plain), "text", nullptr));
 }
 
+// A client that has closed its sending side, like nc -N, still gets its answer. Before it may come what asks whether it is there.
+void test_half_closed(uint16_t port) {
+    const std::string want = choice(body_of(ask(port, chat("\"max_tokens\": 40"))), "message", "content");
+    for (const char* stream : {"false", "true"}) {
+        for (const bool at_once : {false, true}) {
+            Client c(port);
+            c.send(chat(std::string("\"max_tokens\": 40, \"stream\": ") + stream));
+            if (!at_once) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ::shutdown(c.fd, SHUT_WR);
+            std::string reply = c.rest();
+            while (status_of(reply) == 100) {
+                reply = body_of(reply);
+            }
+            CHECK(status_of(reply) == 200);
+            CHECK(stream[0] == 't' ? reply.find("[DONE]") != std::string::npos : choice(body_of(reply), "message", "content") == want);
+        }
+    }
+}
+
 void test_clients(uint16_t port) {
     // Two that never finish their request, and one that does not read its answer, delay nobody.
     Client silent(port);
@@ -238,6 +259,7 @@ int main() {
         std::string err;
         CHECK(server.start(err) && server.port() != 0);
         test_answers(server.port());
+        test_half_closed(server.port());
         test_clients(server.port());
         // Stopping waits neither for the end of an answer nor for a slow client.
         Client slow(server.port());

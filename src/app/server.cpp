@@ -34,6 +34,7 @@ using Clock = std::chrono::steady_clock;
 
 constexpr auto kLookForHangup = std::chrono::milliseconds(200);
 constexpr int kLingerMs = 2000;
+constexpr char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
 
 bool wait_for(int fd, short events, Clock::time_point until) {
     for (;;) {
@@ -53,10 +54,12 @@ struct Socket {
     int fd;
     int timeout_ms;
     bool alive = true;
+    bool silent = true; // nothing has been sent since the request was complete
 
     ~Socket() { ::close(fd); }
 
     void send(std::string_view data) {
+        silent = false;
         while (alive && !data.empty()) {
             alive = wait_for(fd, POLLOUT, Clock::now() + std::chrono::milliseconds(timeout_ms));
             const ssize_t n = alive ? ::send(fd, data.data(), data.size(), MSG_DONTWAIT) : 0;
@@ -68,15 +71,22 @@ struct Socket {
         }
     }
 
-    // Whether the client has closed its side. That shows only behind what it has sent after its request, which
-    // nobody will read.
-    bool hung_up() const {
+    // Whether the client is gone. First it has to have closed its sending side, which shows only behind what it has
+    // sent after its request and nobody will read. But it may still wait for the answer: who does not refuses whatever
+    // is sent to it, and for that any client takes a 100 Continue before the answer.
+    bool hung_up() {
         char rest[4096];
         ssize_t n = 1;
         for (int i = 0; i < 64 && n > 0; ++i) {
             n = ::recv(fd, rest, sizeof(rest), MSG_DONTWAIT);
         }
-        return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
+        if (n != 0) {
+            return n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR;
+        }
+        if (silent) {
+            send(kContinue);
+        }
+        return ::send(fd, "", 0, MSG_DONTWAIT) < 0;
     }
 
     void reply(int status, const std::string& json) {
@@ -353,9 +363,10 @@ struct Server::Impl {
             }
             complete = reader.add({buf, static_cast<size_t>(n)});
             if (!complete && reader.wants_continue()) {
-                socket.send("HTTP/1.1 100 Continue\r\n\r\n");
+                socket.send(kContinue);
             }
         }
+        socket.silent = true;
         if (reader.status() != 0) {
             const char* why = reader.status() == 411 ? "a Content-Length is needed" : "the request is malformed or too large";
             socket.reply(reader.status(), error_json(reader.status(), why));
