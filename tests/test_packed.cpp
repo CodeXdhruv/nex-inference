@@ -301,6 +301,10 @@ int main() {
         const Tensor uneven{nullptr, type, 300, 8};
         CHECK(ops->pack_bytes(&uneven) == 0);
     }
+    for (TensorType type : {TensorType::F32, TensorType::F16, TensorType::BF16}) { // no copy that nobody reads
+        const Tensor floats{nullptr, type, 256, 64};
+        CHECK(ops->pack_bytes(&floats) == 0);
+    }
     test_f16(*ops, TensorType::F16);
     test_f16(*ops, TensorType::BF16);
     std::puts("test_packed: PASS");

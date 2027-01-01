@@ -999,7 +999,7 @@ void packed_limits(const Tensor* w, const void* packed, const Q8Act* x, const Sl
 }
 
 const PackedKernel* packed_kernel_plain(const Tensor* w) {
-    return w->split ? &kSplit : &kKernel;
+    return is_float(w->type) ? nullptr : w->split ? &kSplit : &kKernel;
 }
 
 } // namespace eng
