@@ -154,6 +154,21 @@ void test_layouts_agree() {
     for (size_t i = 0; i < a.size(); ++i) CHECK(std::fabs(a[i] - b[i]) < 1e-5f);
 }
 
+// Ollama's converter swaps the real sizes of a head with those of the stored vector.
+void test_glm_of_ollama() {
+    for (tiny::File f : {split(), unsplit()}) {
+        f.u32("deepseek2.expert_gating_func", 2);
+        const std::vector<float> want = run(f, {});
+        f.rename("deepseek2", "glm4moelite");
+        f.u32("glm4moelite.attention.key_length", kFixed + kRot);
+        f.u32("glm4moelite.attention.value_length", kValue);
+        f.u32("glm4moelite.attention.key_length_mla", kRank + kRot);
+        f.u32("glm4moelite.attention.value_length_mla", kRank);
+        f.u32("glm4moelite.attention.head_count_kv", kHeads);
+        CHECK(run(f, {}) == want);
+    }
+}
+
 void test_bad_files() {
     const auto refused = [](const tiny::File& good, const char* part, const std::function<void(tiny::File&)>& change) {
         tiny::File f = good;
@@ -200,6 +215,7 @@ void test_bad_files() {
 int main() {
     test_same_bits();
     test_layouts_agree();
+    test_glm_of_ollama();
     test_bad_files();
     std::puts("test_latent_attention: PASS");
     return 0;

@@ -86,6 +86,9 @@ enum class WindowRope : uint8_t {
     Base10k, // base 10000 (or rope.freq_base_swa) without a scaling factor
 };
 
+// How a tokenizer splits words that Ollama's converter does not know.
+enum class SplitsLike : uint8_t { FileSays, Tekken, Gpt4o, Gemma4 };
+
 // A multiplier: a constant, or metadata with a default for files that lack the key.
 struct Multiplier {
     enum Kind : uint8_t { One, SqrtEmbd, Key } kind = One;
@@ -157,7 +160,8 @@ struct Arch {
     bool untied = false;           // output.weight is required
     bool yarn_keys = false;        // reads YaRN betas from the file
     bool may_lack_keys = false;    // the first files of Ollama leave out what most sizes of the model have in common
-    bool tekken = false;           // the tokenizer splits words like this, also if the file names a general rule
+    SplitsLike splits_like = SplitsLike::FileSays; // the tokenizer, also if the file names a general rule
+    bool yarn_unsaid = false;      // a scaling factor without a type is one of YaRN
     bool yarn_scores = false;      // YaRN also scales attention scores; yarn_log_multiplier is a tenth of what it says
     bool yarn_only_scores = false; // then, with yarn_log_multiplier, nothing else
     bool log_temperature = false;  // attention.temperature_scale
@@ -189,12 +193,14 @@ struct Arch {
         a.norm_expert_weights = norm_weights;
         return a;
     }
+    constexpr Arch splits(SplitsLike s) const { Arch a = *this; a.splits_like = s; return a; }
     constexpr Arch with(bool Arch::*flag) const { Arch a = *this; a.*flag = true; return a; }
     constexpr Arch with(Multiplier Arch::*m, Multiplier v) const { Arch a = *this; a.*m = v; return a; }
     constexpr Arch with(uint32_t Arch::*n, uint32_t v) const { Arch a = *this; a.*n = v; return a; }
 };
 
-// nullptr when the architecture is not in the table.
+// nullptr when the architecture is not in the table. Knows the names of Ollama's converter too; keys in the file
+// start with the name in the file.
 const Arch* find_arch(const std::string& name);
 std::string arch_names(); // comma-separated, for messages
 

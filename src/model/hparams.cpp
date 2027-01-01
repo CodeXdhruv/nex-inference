@@ -69,7 +69,7 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
     full.base = f.f32("rope.freq_base", lacking ? f.f32("rope.global.freq_base", 1e6f) : 10000.0f);
     full.original_ctx = f.u32("rope.scaling.original_context_length", hp.max_ctx);
 
-    const std::string type = f.str("rope.scaling.type", "linear");
+    const std::string type = f.str("rope.scaling.type", arch.yarn_unsaid ? "yarn" : "linear");
     float factor = f.f32("rope.scaling.factor", f.f32("rope.scale_linear", lacking && hp.max_ctx >= 131072 ? 8.0f : 0.0f));
     if (type == "none" || factor == 0.0f) {
         factor = 1.0f;

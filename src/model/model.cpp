@@ -81,7 +81,8 @@ bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
     }
     const GgufTensorInfo* embd = arch->may_lack_keys ? gguf.get_tensor("token_embd.weight") : nullptr;
     const uint64_t rows = embd != nullptr && embd->dims.size() == 2 ? embd->dims[1] : UINT64_MAX; // may be one less than tokens
-    if (!tokenizer.load_from_gguf(gguf, err, arch->tekken, rows)) {
+    constexpr const char* pre[] = {"", "tekken", "gpt-4o", "gemma4"};
+    if (!tokenizer.load_from_gguf(gguf, err, pre[static_cast<int>(arch->splits_like)], rows)) {
         return false;
     }
     if (const GgufValue* t = gguf.get_kv("tokenizer.chat_template"); t != nullptr) {

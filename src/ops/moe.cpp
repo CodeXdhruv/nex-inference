@@ -442,7 +442,8 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
         x.down = f.weight("ffn_down_exps", ff, embd * count, e * embd, embd);
         x.load_shape(f, i, "swiglu_clamp_exp");
     }
-    m->output_scale = f.floats("ffn_down_exps.scale", count, Loader::Optional);
+    const char* scales = "ffn_gate_inp.per_expert_scale"; // in files of Ollama
+    m->output_scale = f.floats(f.has_tensor(scales) ? scales : "ffn_down_exps.scale", count, Loader::Optional);
     if (m->output_scale != nullptr && m->experts[0].down.bias != nullptr) {
         f.fail("ffn_down_exps has a scale and a bias, which is not supported");
     }

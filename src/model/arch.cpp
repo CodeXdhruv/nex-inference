@@ -19,7 +19,7 @@ constexpr M kKey{M::Key, 1.0f, M::Nothing};
 constexpr Arch kArchs[] = {
     Arch{"llama", W::Pre, R::Pairs, A::Silu}.experts(G::Softmax, S::None, true),
     Arch{"mistral3", W::Pre, R::Pairs, A::Silu}
-        .with(&Arch::yarn_keys).with(&Arch::log_temperature).with(&Arch::tekken).experts(G::Softmax, S::None, true),
+        .with(&Arch::yarn_keys).with(&Arch::log_temperature).splits(SplitsLike::Tekken).experts(G::Softmax, S::None, true),
     Arch{"qwen2", W::Pre, R::Halves, A::Silu},
     Arch{"qwen3", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Head),
     Arch{"gemma", W::Pre, R::Halves, A::Gelu}.with(&Arch::embed, kSqrtEmbd),
@@ -82,7 +82,7 @@ constexpr Arch kArchs[] = {
     Arch{"gemma4", W::Sandwich, R::Halves, A::Gelu}
         .with(&Arch::embed, kSqrtEmbd).qk(QkNorm::Head).window(1, Arch::kFromFile, WindowRope::Base10k).caps(0.0f, 30.0f)
         .with(&Arch::unscaled).with(&Arch::norm_values).with(&Arch::keys_as_values).with(&Arch::shares_kv)
-        .with(&Arch::freqs_full_only).experts(G::Softmax, S::Beside, true),
+        .with(&Arch::freqs_full_only).experts(G::Softmax, S::Beside, true).splits(SplitsLike::Gemma4),
     Arch{"glm4", W::Sandwich, R::PairsOrBlocks, A::Silu}.with(&Arch::fused_glu),
     Arch{"glm4moe", W::PreAlias, R::HalvesBlocks, A::Silu}.qk(QkNorm::HeadOptional).experts(G::Sigmoid, S::Added, false),
     Arch{"gpt2", W::Pre, R::Halves, A::Gelu}.with(&Arch::layer_norm)
@@ -90,7 +90,8 @@ constexpr Arch kArchs[] = {
     Arch{"gptneox", W::Parallel, R::Halves, A::Gelu}.with(&Arch::layer_norm)
         .with(&Arch::plain_mlp).with(&Arch::maybe_parallel).with(&Arch::untied),
     Arch{"gpt-oss", W::PreAlias, R::Halves, A::ClampedSwiglu}
-        .window(2, Arch::kFromFile, WindowRope::Same).with(&Arch::sinks).with(&Arch::untied).experts(G::Softmax, S::None, true),
+        .window(2, Arch::kFromFile, WindowRope::Same).with(&Arch::sinks).with(&Arch::untied).with(&Arch::yarn_unsaid).splits(SplitsLike::Gpt4o)
+        .experts(G::Softmax, S::None, true),
     Arch{"granite_swa", W::Pre, R::Pairs, A::Silu}
         .with(&Arch::embed, kKey).with(&Arch::residual, kKey).with(&Arch::logits, kKey).with(&Arch::logits_divide)
         .with(&Arch::scale_from_key).window(1, Arch::kFromFile, WindowRope::Same).no_positions(NoRope::Pattern)
@@ -162,11 +163,18 @@ constexpr Arch kArchs[] = {
     Arch{"xverse", W::Pre, R::Pairs, A::Silu}.with(&Arch::untied),
 };
 
+// What Ollama's converter calls architectures that have another name everywhere else.
+constexpr char kOllamaNames[][2][12] = {{"gptoss", "gpt-oss"}, {"olmo3", "olmo2"}, {"qwen25vl", "qwen2vl"}, {"glm4moelite", "deepseek2"}};
+
 } // namespace
 
 const Arch* find_arch(const std::string& name) {
+    std::string_view usual = name;
+    for (const auto& [ollama, other] : kOllamaNames) {
+        usual = name == ollama ? other : usual;
+    }
     for (const Arch& a : kArchs) {
-        if (name == a.name) {
+        if (usual == a.name) {
             return &a;
         }
     }

@@ -49,6 +49,12 @@ constexpr char kEndNames[] =
     "<|eot_id|> <|eot|> <|im_end|> <|end|> <|return|> <|call|> <|flush|> <|calls|> <end_of_turn> <|endoftext|> </s> <|eom_id|> <EOT> _<EOT> [EOT] [EOS] "
     "<|end_of_text|> <end_of_utterance> <eos> <turn|> <|tool_response> <｜end▁of▁sentence｜> [e~[ <|ifm|im_end|>";
 
+// nullptr if the value is no array with elements of one of these types.
+const GgufArray* array_of(const GgufValue* v, GgufType one, GgufType other) {
+    const GgufArray* a = v == nullptr ? nullptr : std::get_if<GgufArray>(&v->data);
+    return a != nullptr && (a->elem_type == one || a->elem_type == other) ? a : nullptr;
+}
+
 std::string_view until_nul(std::string_view s) {
     return s.substr(0, s.find('\0'));
 }
@@ -197,6 +203,11 @@ void Tokenizer::set_roles(const TokenizerData& data) {
         for_words("<|user|> <|observation|>", end_name);
     }
     end(eos_id_);
+    for (size_t i = 0; data.ends != nullptr && i < data.ends->size(); i += sizeof(uint32_t)) {
+        uint32_t id = 0;
+        std::memcpy(&id, &(*data.ends)[i], sizeof(id));
+        end(valid(id));
+    }
 
     // Tokens that would be wrong in the lists above for some models.
     for_words("<|channel|> <|message|> <|start|> <|constrain|>", [&](std::string_view name) {
@@ -242,7 +253,7 @@ void Tokenizer::set_strip(const TokenizerData& data) {
     }
 }
 
-bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, bool tekken, uint64_t max_tokens) {
+bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, std::string_view pre, uint64_t max_tokens) {
     TokenizerData d;
     d.max_tokens = max_tokens;
     const auto key = [](const char* name) { return std::string("tokenizer.ggml.") + name; };
@@ -261,11 +272,7 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, bool tekk
         out = b == nullptr ? out : *b;
         return v == nullptr || b != nullptr;
     };
-    const auto array = [&](const char* name, std::initializer_list<GgufType> types) {
-        const GgufValue* v = gguf.get_kv(key(name));
-        const GgufArray* a = v == nullptr ? nullptr : std::get_if<GgufArray>(&v->data);
-        return a != nullptr && std::find(types.begin(), types.end(), a->elem_type) != types.end() ? a : nullptr;
-    };
+    const auto array = [&](const char* name, GgufType one, GgufType other) { return array_of(gguf.get_kv(key(name)), one, other); };
     const auto has = [&](const char* name) { return gguf.get_kv(key(name)) != nullptr; };
 
     d.model.clear();
@@ -273,11 +280,14 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, bool tekk
     if (!text(key("model"), d.model) || d.model.empty()) {
         return bad("model");
     }
+    if (pre == "gemma4" && d.model == "llama") { // Ollama's converter took it for SentencePiece
+        d.model = pre;
+    }
     if (!text(key("pre"), d.pre)) {
         return bad("pre");
     }
-    if (tekken && (d.pre.empty() || d.pre == "default" || d.pre == "llama-bpe")) {
-        d.pre = "tekken";
+    if (!pre.empty() && (d.pre.empty() || d.pre == "default" || d.pre == "llama-bpe")) {
+        d.pre = pre;
     }
     if (!text(key("metaspace.prepend_scheme"), scheme)) {
         return bad("metaspace.prepend_scheme");
@@ -294,23 +304,23 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, bool tekk
         }
     }
 
-    const GgufArray* tokens = array("tokens", {GgufType::String});
+    const GgufArray* tokens = array("tokens", GgufType::String, GgufType::String);
     if (tokens == nullptr) {
         return bad("tokens");
     }
     d.tokens = &tokens->strings;
-    if (const GgufArray* a = array("merges", {GgufType::String}); a != nullptr) {
+    if (const GgufArray* a = array("merges", GgufType::String, GgufType::String); a != nullptr) {
         d.merges = &a->strings;
     } else if (has("merges")) {
         return bad("merges");
     }
-    if (const GgufArray* a = array("token_type", {GgufType::I32, GgufType::U32}); a != nullptr) {
+    if (const GgufArray* a = array("token_type", GgufType::I32, GgufType::U32); a != nullptr) {
         d.types.resize(a->raw.size() / sizeof(int32_t));
         std::copy_n(a->raw.data(), d.types.size() * sizeof(int32_t), reinterpret_cast<uint8_t*>(d.types.data()));
     } else if (has("token_type")) {
         return bad("token_type");
     }
-    if (const GgufArray* a = array("scores", {GgufType::F32, GgufType::I32}); a != nullptr) {
+    if (const GgufArray* a = array("scores", GgufType::F32, GgufType::I32); a != nullptr) {
         d.scores.resize(a->raw.size() / sizeof(float));
         std::copy_n(a->raw.data(), d.scores.size() * sizeof(float), reinterpret_cast<uint8_t*>(d.scores.data()));
         for (float& score : d.scores) {
@@ -343,6 +353,9 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, bool tekk
     for (size_t r = 0; r < d.roles.size(); ++r) {
         id(kRoles[r].key, d.roles[r]);
         id(kRoles[r].old_key, d.roles[r]);
+    }
+    if (const GgufArray* a = array("eos_token_ids", GgufType::I32, GgufType::U32); a != nullptr) { // of Ollama
+        d.ends = &a->raw;
     }
     return build(d, err);
 }

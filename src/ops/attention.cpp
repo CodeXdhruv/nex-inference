@@ -61,7 +61,7 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
             f.tensor("attn_v.weight", embd, v_dim, Loader::Optional);
         }
     }
-    a->out = f.weight("attn_output", out_dim, embd);
+    a->out = f.weight(f.has_tensor("attn_out.weight") ? "attn_out" : "attn_output", out_dim, embd); // Ollama's gpt-oss
     if (arch.ignores_out_bias) {
         a->out.bias = nullptr;
     }
@@ -90,7 +90,7 @@ std::unique_ptr<Mixer> load_attention(Loader& f, const Arch& arch, const Hparams
         a->gate = f.weight("attn_gate", embd, per_head ? hp.n_heads[i] : out_dim);
         a->softplus_gate = arch.softplus_gate;
     }
-    a->sinks = f.floats("attn_sinks.weight", hp.n_heads[i], arch.sinks ? Loader::Required : Loader::Optional);
+    a->sinks = f.floats(f.has_tensor("attn_sinks") ? "attn_sinks" : "attn_sinks.weight", hp.n_heads[i], arch.sinks ? Loader::Required : Loader::Optional);
     a->window = kind == 1 ? hp.window : 0;
     a->window_kind = arch.window_chunks ? WindowKind::Chunks : WindowKind::Sliding;
     a->rope = hp.has_rope[i] != 0 ? static_cast<int>(kind) : -1;

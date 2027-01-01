@@ -426,6 +426,55 @@ void test_chunks() {
     }
 }
 
+std::vector<float> logits_of(const tiny::File& f) {
+    Model m;
+    load(m, f);
+    Executor exec;
+    init(exec, m, {});
+    return all_logits(exec, some_tokens(40));
+}
+
+// gpt-oss as Ollama has it: other names for the output of attention, the second norm and the sinks. That the scaling is
+// YaRN and the tokenizer that of GPT-4o goes without saying.
+void test_gpt_oss_of_ollama() {
+    tiny::File f = biased_experts();
+    f.str("tokenizer.ggml.pre", "gpt-4o");
+    f.str("gpt-oss.rope.scaling.type", "yarn");
+    f.f32("gpt-oss.rope.scaling.factor", 32.0f);
+    f.u32("gpt-oss.rope.scaling.original_context_length", 16);
+    f.random("blk.0.attn_output.bias", {kEmbd}, 0.1f);
+    tiny::File other = f;
+    other.rename("gpt-oss", "gptoss");
+    other.meta.erase("gptoss.rope.scaling.type");
+    other.str("tokenizer.ggml.pre", "default");
+    for (uint32_t i = 0; i < 3; ++i) {
+        other.rename_tensor(blk(i, "attn_output.weight"), blk(i, "attn_out.weight"));
+        other.rename_tensor(blk(i, "post_attention_norm.weight"), blk(i, "ffn_norm.weight"));
+        other.rename_tensor(blk(i, "attn_sinks.weight"), blk(i, "attn_sinks"));
+    }
+    other.rename_tensor("blk.0.attn_output.bias", "blk.0.attn_out.bias");
+    CHECK(logits_of(other) == logits_of(f));
+    Model m[2];
+    load(m[0], f);
+    load(m[1], other);
+    for (const char* text : {"a1234", "it's  a\n\nb"}) CHECK(m[0].tokenizer.encode(text) == m[1].tokenizer.encode(text));
+}
+
+// Gemma 4 as Ollama had it at first: it said the tokenizer is SentencePiece, and the scales of experts sit with the router.
+void test_gemma4_of_ollama() {
+    tiny::File f = gemma4();
+    f.str("tokenizer.ggml.model", "gemma4");
+    tiny::File other = f;
+    other.str("tokenizer.ggml.model", "llama");
+    other.rename_tensor("blk.1.ffn_down_exps.scale", "blk.1.ffn_gate_inp.per_expert_scale");
+    CHECK(logits_of(other) == logits_of(f));
+    Model m[2];
+    load(m[0], f);
+    load(m[1], other);
+    CHECK(!m[1].tokenizer.is_spm());
+    for (const char* text : {"abth", "a  b\n\n"}) CHECK(m[0].tokenizer.encode(text) == m[1].tokenizer.encode(text));
+}
+
 void test_bad_files() {
     using Change = std::function<void(tiny::File&)>;
     const auto refused = [](const tiny::File& good, const char* part, const Change& change) {
@@ -528,6 +577,8 @@ int main() {
     test_choice();
     test_shared_kv();
     test_chunks();
+    test_gpt_oss_of_ollama();
+    test_gemma4_of_ollama();
     test_bad_files();
     std::puts("test_moe: PASS");
     return 0;

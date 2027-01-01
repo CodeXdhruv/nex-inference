@@ -429,6 +429,9 @@ void test_refused() {
     CHECK(load([&](tiny::File& f) { f.str(k + "pre", "tekken"); }, t) && t.add_bos());
     CHECK(load([&](tiny::File& f) { f.str(k + "pre", "tekken"); f.boolean(k + "add_bos_token", false); }, t) && !t.add_bos());
     CHECK(load([&](tiny::File& f) { f.u32(k + "eot_token_id", 90); f.u32(k + "eom_token_id", 1000); }, t) && t.is_end(90) && t.is_end(95));
+    // Ollama lists all tokens that end an answer. Those that do not exist are ignored.
+    CHECK(load([&](tiny::File& f) { f.i32s(k + "eos_token_ids", {95, 90, 1000, -1}); }, t) && t.is_end(90) && t.is_end(95) && !t.is_end(91));
+    CHECK(load([&](tiny::File& f) { f.u32(k + "eos_token_ids", 90); }, t) && !t.is_end(90));
     std::vector<int32_t> types(tiny::kVocab, Normal);
     types[95] = Control;
     CHECK(load([&](tiny::File& f) { f.i32s(k + "token_type", types); }, t) && t.encode("<|special95|>") == Ids{95} && t.encode("<|special94|>").size() == 13);

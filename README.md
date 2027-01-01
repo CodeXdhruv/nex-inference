@@ -87,7 +87,8 @@ A model family is one row of the table in [src/model/arch.cpp](src/model/arch.cp
 - models that replace some of the attention layers with short convolutions (LFM 2 and 3) or gated delta nets (Qwen 3.5).
 
 Checked token by token against llama.cpp with real models: `llama`, `qwen2`, `qwen3`, `qwen35`, `gemma3`, `lfm3`. The others were
-compared with llama.cpp on small models with random weights only. Text only: the image and audio parts of a model are not used.
+compared with llama.cpp on small models with random weights only. The names that Ollama's converter gives to OLMo 3, Qwen 2.5 VL,
+GLM 4.7 Flash, gpt-oss and their tensors are understood as well, but not those of GLM-OCR. Text only: the image and audio parts of a model are not used.
 
 Weights can be F32, F16, Q4_0, Q4_1, Q5_0, Q8_0, Q4_K, Q5_K and Q6_K, in any mixture.
 

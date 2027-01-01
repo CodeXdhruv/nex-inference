@@ -151,10 +151,14 @@ std::unique_ptr<Mixer> load_latent_attention(Loader& f, const Hparams& hp, uint3
     const uint64_t embd = hp.n_embd;
     const uint64_t heads = hp.n_heads[i];
     // Files whose head sizes are those of the stored vector give the real ones apart.
-    const uint32_t key = f.u32("attention.key_length_mla", hp.head_dim[0]);
-    const uint32_t value = f.u32("attention.value_length_mla", hp.value_dim[0]);
+    uint32_t key = f.u32("attention.key_length_mla", hp.head_dim[0]);
+    uint32_t value = f.u32("attention.value_length_mla", hp.value_dim[0]);
     const uint32_t rank = f.u32("attention.kv_lora_rank");
     const uint32_t rot = hp.rope[0].n_rot;
+    if (key == rank + rot && value == rank) { // Ollama's converter has it the other way round
+        key = hp.head_dim[0];
+        value = hp.value_dim[0];
+    }
     if (f.ok() && (key <= rot || key > kMaxSize || value == 0 || value > kMaxSize || rank == 0 || rank > kMaxSize)) {
         f.fail("invalid sizes for latent attention");
     }

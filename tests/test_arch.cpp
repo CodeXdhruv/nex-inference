@@ -179,6 +179,42 @@ void test_gemma3_of_ollama() {
     refused(f, "token_embd.weight");
 }
 
+// What Ollama's converter calls OLMo 3, and a pattern of windows with a bool for each layer.
+void test_olmo3_of_ollama() {
+    tiny::File f = tiny::transformer("olmo2", 5);
+    f.u32("olmo2.attention.sliding_window", 5);
+    f.str("olmo2.rope.scaling.type", "yarn");
+    f.f32("olmo2.rope.scaling.factor", 8.0f);
+    f.u32("olmo2.rope.scaling.original_context_length", 16);
+    for (uint32_t i = 0; i < 5; ++i) {
+        const std::string b = "blk." + std::to_string(i) + ".";
+        f.rename_tensor(b + "attn_norm.weight", b + "post_attention_norm.weight");
+        f.rename_tensor(b + "ffn_norm.weight", b + "post_ffw_norm.weight");
+        f.random(b + "attn_q_norm.weight", {tiny::kHeads * tiny::kHeadDim}, 0.2f, 1.0f);
+        f.random(b + "attn_k_norm.weight", {tiny::kKvHeads * tiny::kHeadDim}, 0.2f, 1.0f);
+    }
+    tiny::File other = f;
+    other.rename("olmo2", "olmo3");
+    other.i32s("olmo3.attention.sliding_window_pattern", {1, 1, 1, 0, 1});
+    CHECK(logits(other) == logits(f));
+}
+
+// Qwen 2.5 VL: the M-RoPE sections have another name and change nothing for text, and the image part is in the same file.
+void test_qwen25vl_of_ollama() {
+    tiny::File f = tiny::transformer("qwen2vl", 2);
+    f.i32s("qwen2vl.rope.dimension_sections", {4, 4, 4, 0});
+    tiny::File other = f;
+    other.rename("qwen2vl", "qwen25vl");
+    other.meta.erase("qwen25vl.rope.dimension_sections");
+    other.i32s("qwen25vl.rope.mrope_section", {4, 4, 4});
+    other.u32("qwen25vl.vision.block_count", 32);
+    other.random("v.blk.0.attn_q.weight", {8, 8}, 1.0f);
+    other.random("mm.0.weight", {8, 8}, 1.0f);
+    CHECK(logits(other) == logits(f));
+    other.rename("qwen25vl", "qwen25omni");
+    refused(other, "qwen25omni");
+}
+
 // Files that would load but not do what they are for, or fail with a message that helps nobody.
 void test_refusals() {
     const auto with = [](const std::function<void(tiny::File&)>& change) {
@@ -212,6 +248,8 @@ int main() {
     test_mistral3_of_ollama();
     test_lfm2_of_ollama();
     test_gemma3_of_ollama();
+    test_olmo3_of_ollama();
+    test_qwen25vl_of_ollama();
     std::puts("test_arch: PASS");
     return 0;
 }

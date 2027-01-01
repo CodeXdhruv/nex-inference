@@ -85,6 +85,18 @@ struct File {
         meta[key] = e;
     }
 
+    // Gives the architecture another name.
+    void rename(const std::string& from, const std::string& to) {
+        std::map<std::string, std::vector<uint8_t>> all;
+        for (const auto& [key, value] : meta) all[key.compare(0, from.size() + 1, from + ".") == 0 ? to + key.substr(from.size()) : key] = value;
+        meta = std::move(all);
+        str("general.architecture", to);
+    }
+    void rename_tensor(const std::string& from, const std::string& to) {
+        tensors[to] = tensors.at(from);
+        tensors.erase(from);
+    }
+
     // Normally distributed values with the given spread around `mean`. Dimensions are in file order: [cols, rows].
     void random(const std::string& name, std::vector<uint64_t> dims, float spread, float mean = 0.0f) {
         std::normal_distribution<float> normal; // would refuse a spread of 0

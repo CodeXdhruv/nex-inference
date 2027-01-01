@@ -49,7 +49,7 @@ Layer load_layer(Loader& f, const Arch& arch, const Hparams& hp, uint32_t i) {
         l.ffn_norm = f.norm("ffn_norm", hp.n_embd);
         break;
     case Wiring::PreAlias:
-        l.ffn_norm = f.norm("post_attention_norm", hp.n_embd);
+        l.ffn_norm = f.norm(f.has_tensor("ffn_norm.weight") ? "ffn_norm" : "post_attention_norm", hp.n_embd);
         break;
     case Wiring::Sandwich:
         l.ffn_norm = f.norm("ffn_norm", hp.n_embd);
