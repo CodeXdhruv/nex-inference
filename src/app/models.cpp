@@ -97,8 +97,8 @@ void describe(FoundModel& m) {
         } else if (type < sizeof(sizes)) {
             const uint64_t v = number(sizes[type]);
             if (key == "general.file_type") {
-                // The numbers from 0 to 38.
-                const char* name = "F32\0F16\0Q4_0\0Q4_1\0?\0?\0?\0Q8_0\0Q5_0\0Q5_1\0Q2_K\0Q3_K_S\0Q3_K_M\0Q3_K_L\0Q4_K_S\0Q4_K_M\0Q5_K_S\0"
+                // The numbers from 0 to 38. Ollama's converter writes 4 for MXFP4, which llama.cpp no longer uses for anything.
+                const char* name = "F32\0F16\0Q4_0\0Q4_1\0MXFP4\0?\0?\0Q8_0\0Q5_0\0Q5_1\0Q2_K\0Q3_K_S\0Q3_K_M\0Q3_K_L\0Q4_K_S\0Q4_K_M\0Q5_K_S\0"
                                    "Q5_K_M\0Q6_K\0IQ2_XXS\0IQ2_XS\0Q2_K_S\0IQ3_XS\0IQ3_XXS\0IQ1_S\0IQ4_NL\0IQ3_S\0IQ3_M\0IQ2_S\0IQ2_M\0"
                                    "IQ4_XS\0IQ1_M\0BF16\0?\0?\0?\0TQ1_0\0TQ2_0\0MXFP4";
                 for (uint64_t i = v; i > 0 && v <= 38; --i) {
