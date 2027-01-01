@@ -354,8 +354,8 @@ void test_bad_files() {
         f.random("output_norm.weight", {64}, 1.0f);
         f.quantize("output_norm.weight");
     });
-    refused("unsupported type BF16 (supported: F32", [](tiny::File& f) { f.tensors["output.weight"].type = 30; });
-    refused("unsupported type IQ4_NL", [](tiny::File& f) { f.tensors["output.weight"].type = 20; });
+    refused("unsupported type IQ2_XXS (supported: F32", [](tiny::File& f) { f.tensors["output.weight"].type = 16; });
+    refused("unsupported type TQ1_0", [](tiny::File& f) { f.tensors["output.weight"].type = 34; });
     refused("unsupported architecture", [](tiny::File& f) { f.str("general.architecture", "nonesuch"); });
     refused("expert_count", shape("blk.0.ffn_gate_inp.weight", {64, 8}));
 

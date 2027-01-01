@@ -11,6 +11,7 @@ namespace {
 constexpr TypeInfo kTypes[] = {
     {TensorType::F32, 1, 4},
     {TensorType::F16, 1, 2},
+    {TensorType::BF16, 1, 2},
     {TensorType::Q4_0, 32, sizeof(Q4Block)},
     {TensorType::Q4_1, 32, sizeof(Q4_1Block)},
     {TensorType::Q5_0, 32, sizeof(Q5_0Block)},
@@ -155,6 +156,11 @@ void dequantize_row(TensorType type, const void* src, uint64_t n, float* out) {
     case TensorType::F16:
         for (uint64_t i = 0; i < n; ++i) {
             out[i] = f16_to_f32(static_cast<const uint16_t*>(src)[i]);
+        }
+        break;
+    case TensorType::BF16:
+        for (uint64_t i = 0; i < n; ++i) {
+            out[i] = bits_to_f32(static_cast<uint32_t>(static_cast<const uint16_t*>(src)[i]) << 16);
         }
         break;
     case TensorType::Q4_0: dequantize_blocks<Q4Block>(src, n, 32, out); break;

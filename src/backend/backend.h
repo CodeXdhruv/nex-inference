@@ -15,8 +15,13 @@ enum class TensorType : uint32_t {
     Q4_K = 12,
     Q5_K = 13,
     Q6_K = 14,
+    BF16 = 30, // the upper half of a float32
 };
 
+// Types that are multiplied with floats and not with activations rounded to int8.
+constexpr bool is_float(TensorType t) {
+    return t == TensorType::F32 || t == TensorType::F16 || t == TensorType::BF16;
+}
 
 // Returns the byte size of one row of `cols` elements of `type`, or 0 on invalid/overflow.
 size_t tensor_row_bytes(TensorType type, uint64_t cols);
@@ -198,7 +203,7 @@ struct BackendOps {
     void (*limits)(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride,
                    int n, float* out, size_t out_stride, int row0, int row1) = nullptr;
 
-    // Rows [row0, row1) of an F16 matrix times n inputs that are x_stride floats apart, with the results of
+    // Rows [row0, row1) of an F16 or BF16 matrix times n inputs that are x_stride floats apart, with the results of
     // matmul to the bit. out[t * out_stride] receives row0 of input t.
     void (*matmul_f16)(const Tensor* w, const float* x, size_t x_stride, int n, float* out, size_t out_stride,
                        int row0, int row1) = nullptr;

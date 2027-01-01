@@ -554,8 +554,7 @@ void neon_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
     const uint64_t cols = w->cols;
 
     switch (w->type) {
-    case TensorType::F16:
-    case TensorType::Q5_K:
+    default: // no kernel of its own
         scalar_backend()->matmul(w, x, out, row0, row1);
         break;
 

@@ -1,4 +1,4 @@
-// Repacked K-quants and batched F16 products against plain sums in double precision.
+// Repacked K-quants and batched F16 and BF16 products against plain sums in double precision.
 #include "backend/backend.h"
 #include "model/loader.h"
 #include "tiny_model.h"
@@ -150,6 +150,14 @@ void test_extremes(const BackendOps& ops, TensorType type) {
     }
 }
 
+void test_bf16_values() {
+    const uint16_t w[] = {0x3F80, 0xC040, 0x0000, 0x8000, 0x7F80, 0x0001, 0x4049};
+    float f[7];
+    dequantize_row(TensorType::BF16, w, 7, f);
+    CHECK(f[0] == 1.0f && f[1] == -3.0f && f[2] == 0.0f && std::signbit(f[3]) && std::isinf(f[4]) && f[5] == std::ldexp(1.0f, -133));
+    CHECK(f[6] == 3.140625f && tensor_row_bytes(TensorType::BF16, 7) == 14);
+}
+
 void test_q5_k_values() {
     Q5KBlock b{};
     b.d = f32_to_f16(0.5f);
@@ -170,7 +178,7 @@ void test_q5_k_values() {
     CHECK(f[5 * 32 + 31] == 0.5f * 31 - 4.0f);
 }
 
-void test_f16(const BackendOps& ops) {
+void test_f16(const BackendOps& ops, TensorType type) {
     constexpr int rows = 70;
     for (int cols : {5, 48, 61}) {
         const size_t stride = static_cast<size_t>(cols) + 2;
@@ -178,9 +186,16 @@ void test_f16(const BackendOps& ops) {
         std::normal_distribution<float> normal;
         std::vector<uint16_t> w(static_cast<size_t>(cols * rows));
         std::vector<float> x(stride * n);
-        for (uint16_t& v : w) v = f32_to_f16(normal(rng));
+        for (uint16_t& v : w) {
+            const float f = normal(rng);
+            if (type == TensorType::F16) {
+                v = f32_to_f16(f);
+            } else {
+                std::memcpy(&v, reinterpret_cast<const char*>(&f) + 2, 2); // the upper half, on little-endian machines
+            }
+        }
         for (float& v : x) v = normal(rng);
-        const Tensor t{w.data(), TensorType::F16, static_cast<uint64_t>(cols), rows};
+        const Tensor t{w.data(), type, static_cast<uint64_t>(cols), rows};
         std::vector<float> out(n * rows);
         ops.matmul_f16(&t, x.data(), stride, n, out.data(), rows, 0, 32);
         ops.matmul_f16(&t, x.data(), stride, n, out.data() + 32, rows, 32, rows);
@@ -188,6 +203,9 @@ void test_f16(const BackendOps& ops) {
             float one[rows];
             ops.matmul(&t, &x[static_cast<size_t>(i) * stride], one, 0, rows);
             CHECK(std::memcmp(one, &out[static_cast<size_t>(i * rows)], sizeof(one)) == 0);
+            float plain[rows];
+            scalar_backend()->matmul(&t, &x[static_cast<size_t>(i) * stride], plain, 0, rows);
+            for (int r = 0; r < rows; ++r) CHECK(std::fabs(one[r] - plain[r]) < 1e-5f);
         }
     }
 }
@@ -232,6 +250,7 @@ void test_limit() {
 } // namespace
 
 int main() {
+    test_bf16_values();
     test_q5_k_values();
     test_limit();
     const BackendOps* ops = avx2_backend();
@@ -248,7 +267,8 @@ int main() {
         const Tensor uneven{nullptr, type, 300, 8};
         CHECK(ops->pack_bytes(&uneven) == 0);
     }
-    test_f16(*ops);
+    test_f16(*ops, TensorType::F16);
+    test_f16(*ops, TensorType::BF16);
     std::puts("test_packed: PASS");
     return 0;
 }

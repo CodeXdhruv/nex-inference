@@ -19,14 +19,6 @@ namespace eng {
 
 namespace {
 
-inline float load_f16(uint16_t h) {
-#if defined(__F16C__)
-    return _cvtsh_ss(h);
-#else
-    return f16_to_f32(h);
-#endif
-}
-
 inline __m256 load_f16x8(const uint16_t* p) {
 #if defined(__F16C__)
     return _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
@@ -131,11 +123,21 @@ int avx2_supported() {
 #endif
 }
 
+// Numbers of 16 bits, F16 or BF16.
+inline __m256 load_half8(const uint16_t* p, bool bf16) {
+    if (bf16) {
+        const __m256i v = _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
+        return _mm256_castsi256_ps(_mm256_slli_epi32(v, 16));
+    }
+    return load_f16x8(p);
+}
+
 // Rows [row0, row1) times T inputs. Each weight is converted once for all of them. Every input is summed in
 // the same way whatever T is, so the results are the same too.
 template <int T>
 void f16_rows(const Tensor* w, const float* x, size_t x_stride, float* out, size_t out_stride, int row0, int row1) {
     const size_t cols = static_cast<size_t>(w->cols);
+    const bool bf16 = w->type == TensorType::BF16;
     for (int r = row0; r < row1; ++r) {
         const auto* row = reinterpret_cast<const uint16_t*>(w->row(static_cast<uint64_t>(r)));
         __m256 acc0[T];
@@ -146,8 +148,8 @@ void f16_rows(const Tensor* w, const float* x, size_t x_stride, float* out, size
         }
         size_t c = 0;
         for (; c + 16 <= cols; c += 16) {
-            const __m256 w0 = load_f16x8(row + c);
-            const __m256 w1 = load_f16x8(row + c + 8);
+            const __m256 w0 = load_half8(row + c, bf16);
+            const __m256 w1 = load_half8(row + c + 8, bf16);
 #pragma GCC unroll 4
             for (int t = 0; t < T; ++t) {
                 const float* xt = x + static_cast<size_t>(t) * x_stride + c;
@@ -155,10 +157,12 @@ void f16_rows(const Tensor* w, const float* x, size_t x_stride, float* out, size
                 acc1[t] = fmadd_f32(w1, _mm256_loadu_ps(xt + 8), acc1[t]);
             }
         }
+        float rest[16];
+        dequantize_row(w->type, row + c, cols - c, rest);
         for (int t = 0; t < T; ++t) {
             float sum = hsum_f32(_mm256_add_ps(acc0[t], acc1[t]));
             for (size_t i = c; i < cols; ++i) {
-                sum += load_f16(row[i]) * x[static_cast<size_t>(t) * x_stride + i];
+                sum += rest[i - c] * x[static_cast<size_t>(t) * x_stride + i];
             }
             out[static_cast<size_t>(t) * out_stride + static_cast<size_t>(r)] = sum;
         }
@@ -187,7 +191,7 @@ void avx2_matmul_f16(const Tensor* w, const float* x, size_t x_stride, int n, fl
 // kernels of their own here, but are converted piece by piece.
 void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1) {
     const float* xf = static_cast<const float*>(x);
-    if (w->type == TensorType::F16) {
+    if (w->type == TensorType::F16 || w->type == TensorType::BF16) {
         f16_rows<1>(w, xf, 0, out, 0, row0, row1);
         return;
     }

@@ -84,7 +84,7 @@ public:
 
     // Whether products with w read Input::q (otherwise Input::f).
     bool takes_int8(const Weight& w) const {
-        return c_.int8 && w.t.type != TensorType::F32 && w.t.type != TensorType::F16;
+        return c_.int8 && !is_float(w.t.type);
     }
 
     // Rows [row0, row1) of w times every token of `in`, plus the bias. out[t * stride] receives row0 of token t.
