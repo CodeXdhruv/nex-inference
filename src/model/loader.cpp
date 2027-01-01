@@ -178,7 +178,8 @@ Tensor Loader::take(const char* base, const char* suffix, uint64_t cols, uint64_
 
     const TypeInfo* type = type_info(info->type);
     if (type == nullptr) {
-        fail({"tensor ", name, " has unsupported type ", ggml_type_name(info->type)});
+        fail({"tensor ", name, " has unsupported type ", ggml_type_name(info->type),
+              " (supported: F32, F16, Q4_0, Q4_1, Q5_0, Q8_0, Q4_K, Q5_K, Q6_K)"});
         return {};
     }
     // parse_gguf has checked that the data lies inside the file and that this product does not overflow.
