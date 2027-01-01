@@ -39,7 +39,7 @@ says so when a limit cut it short. Small models may then repeat themselves until
 
 Some files have no chat template, above all those that Ollama converted. They get the format that their special tokens stand for, and nex says
 so: Llama 3 and 4, Qwen 2.5 to 3.5 and other ChatML models, Gemma 1 to 4, gpt-oss, Mistral, Phi 3 and 4, GLM 4, DeepSeek, Granite, LFM 2 and 3.
-The long system message that Mistral and Granite use if there is no other is then missing.
+The standard system messages of Mistral, Granite and OLMo 3, for conversations without one, are then missing.
 
 The exit status is 0 after an answer, 1 if something failed, 2 if the command line makes no sense, and 130 after Ctrl-C.
 
