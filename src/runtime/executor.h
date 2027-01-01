@@ -28,7 +28,7 @@ enum class Logits { None, Last, All };
 // Runs a model over one sequence. Prefill and decode are the same code with different batch sizes.
 class Executor {
 public:
-    bool init(const Model& model, const ExecParams& params, std::string& err);
+    [[gnu::cold]] bool init(const Model& model, const ExecParams& params, std::string& err);
 
     // Appends n tokens to the sequence, in batches. Returns false, with nothing done, if a token is not in
     // the vocabulary or the context would overflow. Does not allocate, except for Logits::All with more
