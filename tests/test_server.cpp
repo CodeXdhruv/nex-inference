@@ -248,6 +248,17 @@ void test_endless(ServerOptions o) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     {
+        // Gone, after it was asked to send its body.
+        Client gone(server.port());
+        const std::string request = chat("\"stream\": false");
+        const size_t body = request.find("\r\n\r\n") + 4;
+        gone.send(request.substr(0, body - 2) + "Expect: 100-continue\r\n\r\n");
+        char answer[25]; // all of it, or closing the connection would say more
+        CHECK(::recv(gone.fd, answer, sizeof(answer), MSG_WAITALL) == 25);
+        gone.send(request.substr(body));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    {
         // Those that wait for an answer keep their place.
         ServerOptions two = o;
         two.max_connections = 2;
