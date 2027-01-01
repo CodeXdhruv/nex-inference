@@ -158,6 +158,7 @@ void test_same_name() {
     t.file("y/same.gguf", gguf("qwen2", 15) + "more");
     t.file("x/copy.gguf", gguf("llama", 15));
     t.file("y/copy.gguf", gguf("llama", 15));
+    t.file("empty.gguf", "");
     CHECK(::setenv("NEX_MODELS_DIR", t.root.c_str(), 1) == 0);
     FoundModel m;
     std::string err;
@@ -165,7 +166,8 @@ void test_same_name() {
     expect(err, "\"same\" could be " + t.root + "/x/same.gguf, " + t.root + "/y/same.gguf");
     CHECK(!resolve_model("sam", m, err) && err.find("/y/same.gguf") != err.npos && err.find(" same-2") != err.npos);
     CHECK(resolve_model("same-2", m, err) && resolve_model("copy", m, err) && m.shares_name);
-    CHECK(!resolve_model("", m, err));
+    CHECK(!resolve_model("", m, err) && !resolve_model(t.root + "/empty.gguf", m, err) && err.find("empty file") != err.npos);
+    CHECK(!resolve_model(t.root, m, err) && err.find("is a directory") != err.npos);
 }
 
 // Every scan adds to what nex list shows, and forgets only files that are gone from the directory it looks at.

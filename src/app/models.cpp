@@ -266,7 +266,14 @@ bool resolve_model(const std::string& name, FoundModel& out, std::string& err) {
         out = *fits[0];
         return true;
     }
-    err = fits.empty() ? "no model \"" + name + "\", see nex list" : "\"" + name + "\" could be";
+    struct stat st{};
+    if (!fits.empty()) {
+        err = "\"" + name + "\" could be";
+    } else if (::stat(name.c_str(), &st) == 0) {
+        err = name + (S_ISDIR(st.st_mode) ? " is a directory" : S_ISREG(st.st_mode) ? " is an empty file" : " is not a file");
+    } else {
+        err = "no model \"" + name + "\", see nex list";
+    }
     for (const FoundModel* m : fits) {
         err += (m == fits[0] ? " " : ", ") + (m->shares_name ? m->path : m->name);
     }
