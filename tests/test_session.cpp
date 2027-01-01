@@ -688,6 +688,29 @@ void test_c_api() {
     eng_model_free(m);
 }
 
+// A file without a template: the tokens in it say which format it wants.
+void test_chat_without_template() {
+    const auto format = [](const char* token, eng_status want) {
+        tiny::File f = tiny::transformer("llama", 1);
+        std::vector<std::string> tokens;
+        for (uint32_t i = 0; i < tiny::kVocab; ++i) tokens.push_back(i < 94 ? std::string(1, static_cast<char>('!' + i)) : i == 94 ? token : "</s>");
+        f.strings("tokenizer.ggml.tokens", tokens);
+        eng_model* m = nullptr;
+        CHECK(eng_model_load(f.write().c_str(), &m) == ENG_OK);
+        const eng_message messages[] = {{"system", "S"}, {"user", "U"}};
+        char* out = nullptr;
+        CHECK(eng_chat_format(m, messages, 2, ENG_CHAT_ADD_ASSISTANT, &out) == want && (out != nullptr) == (want == ENG_OK));
+        CHECK(std::string(eng_last_error()).find("no chat template") != std::string::npos);
+        const std::string prompt = out != nullptr ? out : "";
+        eng_string_free(out);
+        eng_model_free(m);
+        return prompt;
+    };
+    CHECK(format("<|im_start|>", ENG_OK) == "<|im_start|>system\nS<|im_end|>\n<|im_start|>user\nU<|im_end|>\n<|im_start|>assistant\n");
+    CHECK(format("<|turn>", ENG_OK) == "<|turn><|turn>system\nS<turn|>\n<|turn>user\nU<turn|>\n<|turn>model\n"); // it is BOS here as well
+    format("<|other|>", ENG_UNSUPPORTED);
+}
+
 } // namespace
 
 int main() {
@@ -695,6 +718,7 @@ int main() {
     CHECK(mkdtemp(dir.data()) != nullptr);
     setenv("TMPDIR", dir.c_str(), 1);
 
+    test_chat_without_template();
     test_finish_reasons();
     test_stop_strings();
     test_drafting_is_lossless();
