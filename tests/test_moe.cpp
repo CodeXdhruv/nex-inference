@@ -439,6 +439,9 @@ std::vector<float> logits_of(const tiny::File& f) {
 void test_gpt_oss_of_ollama() {
     tiny::File f = biased_experts();
     f.str("tokenizer.ggml.pre", "gpt-4o");
+    std::vector<std::string> tokens;
+    for (uint32_t i = 0; i < tiny::kVocab; ++i) tokens.push_back(i == 93 ? "th" : i > 93 ? "<|" + std::to_string(i) + "|>" : std::string(1, static_cast<char>('!' + i)));
+    f.strings("tokenizer.ggml.tokens", tokens);
     f.str("gpt-oss.rope.scaling.type", "yarn");
     f.f32("gpt-oss.rope.scaling.factor", 32.0f);
     f.u32("gpt-oss.rope.scaling.original_context_length", 16);
@@ -457,7 +460,8 @@ void test_gpt_oss_of_ollama() {
     Model m[2];
     load(m[0], f);
     load(m[1], other);
-    for (const char* text : {"a1234", "it's  a\n\nb"}) CHECK(m[0].tokenizer.encode(text) == m[1].tokenizer.encode(text));
+    for (const char* text : {"a1234", "it's  a\n\nb", "x'th"}) CHECK(m[0].tokenizer.encode(text) == m[1].tokenizer.encode(text));
+    CHECK(m[1].tokenizer.encode("x'th").size() == 4); // the rule default leaves the th whole
 }
 
 // Gemma 4 as Ollama had it at first: it said the tokenizer is SentencePiece, and the scales of experts sit with the router.
