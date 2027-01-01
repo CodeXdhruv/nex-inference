@@ -26,6 +26,42 @@ const char *status_field_name(eng_status status) {
     }
 }
 
+// NewStringUTF and GetStringUTFChars use an encoding of their own for characters beyond U+FFFF, such as emoji, and
+// Android aborts on bytes that do not fit it. So Java converts. If that fails, an exception is pending.
+jstring to_java(JNIEnv *env, const std::string &utf8) {
+    const jsize size = static_cast<jsize>(utf8.size());
+    jstring result = nullptr;
+    jbyteArray bytes = env->NewByteArray(size);
+    jclass cls = bytes ? env->FindClass("java/lang/String") : nullptr;
+    jmethodID ctor = cls ? env->GetMethodID(cls, "<init>", "([BLjava/lang/String;)V") : nullptr;
+    jstring name = ctor ? env->NewStringUTF("UTF-8") : nullptr;
+    if (name) {
+        env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte *>(utf8.data()));
+        result = static_cast<jstring>(env->NewObject(cls, ctor, bytes, name));
+    }
+    env->DeleteLocalRef(name);
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(bytes);
+    return result;
+}
+
+std::string to_utf8(JNIEnv *env, jstring text) {
+    std::string result;
+    jclass cls = env->GetObjectClass(text);
+    jmethodID get_bytes = env->GetMethodID(cls, "getBytes", "(Ljava/lang/String;)[B");
+    jstring name = get_bytes ? env->NewStringUTF("UTF-8") : nullptr;
+    auto bytes = static_cast<jbyteArray>(name ? env->CallObjectMethod(text, get_bytes, name) : nullptr);
+    if (bytes && !env->ExceptionCheck()) {
+        const jsize size = env->GetArrayLength(bytes);
+        result.resize(static_cast<size_t>(size));
+        env->GetByteArrayRegion(bytes, 0, size, reinterpret_cast<jbyte *>(&result[0]));
+    }
+    env->DeleteLocalRef(bytes);
+    env->DeleteLocalRef(name);
+    env->DeleteLocalRef(cls);
+    return result;
+}
+
 void throw_runtime_exception(JNIEnv *env, const char *message) {
     if (env->ExceptionCheck()) {
         return;
@@ -66,7 +102,7 @@ void throw_nex_exception(JNIEnv *env, eng_status status, const char *message) {
     }
 
     jclass exc_cls = env->FindClass("ai/nex/engine/NexException");
-    jstring jmsg = env->NewStringUTF(err);
+    jstring jmsg = exc_cls ? to_java(env, err) : nullptr;
     if (exc_cls && jmsg) {
         jmethodID ctor = env->GetMethodID(
             exc_cls, "<init>", "(Lai/nex/engine/NexStatus;Ljava/lang/String;)V");
@@ -129,7 +165,7 @@ struct StreamCtx {
             failed = true;
             return false;
         }
-        jstring jtext = env->NewStringUTF(chunk.c_str());
+        jstring jtext = to_java(env, chunk);
         if (!jtext) {
             failed = true;
             return false;
@@ -266,14 +302,13 @@ Java_ai_nex_engine_NexNative_modelLoad(JNIEnv *env, jobject /*thiz*/, jstring pa
             throw_nex_exception(env, ENG_BAD_ARG, "path is null");
             return 0;
         }
-        const char *c_path = env->GetStringUTFChars(path, nullptr);
-        if (!c_path) {
+        const std::string c_path = to_utf8(env, path);
+        if (env->ExceptionCheck()) {
             return 0;
         }
 
         eng_model *model = nullptr;
-        const eng_status status = eng_model_load(c_path, &model);
-        env->ReleaseStringUTFChars(path, c_path);
+        const eng_status status = eng_model_load(c_path.c_str(), &model);
 
         if (status != ENG_OK || !model) {
             throw_nex_exception(env, status == ENG_OK ? ENG_BAD_MODEL : status, nullptr);
@@ -343,14 +378,13 @@ Java_ai_nex_engine_NexNative_generate(
             return static_cast<jint>(ENG_BAD_ARG);
         }
 
-        const char *c_prompt = env->GetStringUTFChars(prompt, nullptr);
-        if (!c_prompt) {
+        const std::string c_prompt = to_utf8(env, prompt);
+        if (env->ExceptionCheck()) {
             return static_cast<jint>(ENG_NO_MEMORY);
         }
 
         StreamCtx ctx{env, callback, on_token, {}, false};
-        const eng_status status = eng_generate(session, c_prompt, token_callback_trampoline, &ctx);
-        env->ReleaseStringUTFChars(prompt, c_prompt);
+        const eng_status status = eng_generate(session, c_prompt.c_str(), token_callback_trampoline, &ctx);
 
         if (status == ENG_OK && !ctx.failed) {
             ctx.flush();
@@ -400,7 +434,7 @@ JNIEXPORT jstring JNICALL
 Java_ai_nex_engine_NexNative_lastError(JNIEnv *env, jobject /*thiz*/) {
     try {
         const char *err = eng_last_error();
-        return env->NewStringUTF(err ? err : "");
+        return to_java(env, err ? err : "");
     } catch (...) {
         return env->NewStringUTF("");
     }
