@@ -69,17 +69,10 @@ int RequestReader::read_head(std::string_view head) {
         const std::string_view name = field.substr(0, colon);
         const std::string_view value = trim(field.substr(colon + 1));
         if (same_word(name, "content-length")) {
-            size_t n = 0;
-            if (value.empty() || value.size() > 18 || has_length) {
+            if (value.empty() || value.size() > 18 || has_length || value.find_first_not_of("0123456789") != value.npos) {
                 return 400;
             }
-            for (const char c : value) {
-                if (c < '0' || c > '9') {
-                    return 400;
-                }
-                n = n * 10 + static_cast<size_t>(c - '0');
-            }
-            length_ = n;
+            length_ = std::strtoull(value.data(), nullptr, 10); // at least a line break follows
             has_length = true;
         } else if (same_word(name, "transfer-encoding")) {
             if (chunked_ || !same_word(value, "chunked")) {

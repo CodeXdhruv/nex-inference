@@ -94,6 +94,8 @@ struct Socket {
         send(join({http_head(status, "application/json", &size), json}));
     }
 
+    void refuse(int status, std::string_view why) { reply(status, error_json(status, why)); }
+
     // Closing with unread input would make the system throw away what was just sent.
     void linger() {
         ::shutdown(fd, SHUT_WR);
@@ -253,7 +255,7 @@ struct Server::Impl {
             defaults.seed = std::random_device{}();
         }
         if (!read_api_request(http.body, chat, defaults, request, err)) {
-            return socket.reply(400, error_json(400, err));
+            return socket.refuse(400, err);
         }
         std::string prompt = request.prompt;
         if (chat) {
@@ -263,7 +265,7 @@ struct Server::Impl {
             }
             char* text = nullptr;
             if (eng_chat_format(model, messages.data(), messages.size(), request.chat_flags, &text) != ENG_OK) {
-                return socket.reply(400, error_json(400, eng_last_error()));
+                return socket.refuse(400, eng_last_error());
             }
             prompt = text;
             eng_string_free(text);
@@ -330,19 +332,19 @@ struct Server::Impl {
     }
 
     void route(Socket& socket, const HttpRequest& http) {
-        const bool get = http.method == "GET";
-        const bool post = http.method == "POST";
         const bool chat = http.path == "/v1/chat/completions";
-        if (chat || http.path == "/v1/completions") {
-            return post ? answer(socket, http, chat) : socket.reply(405, error_json(405, "use POST"));
+        const bool writes = chat || http.path == "/v1/completions";
+        const bool health = http.path == "/health";
+        if (!writes && !health && http.path != "/v1/models") {
+            return socket.refuse(404, "there is nothing at " + http.path);
         }
-        if (http.path == "/health") {
-            return get ? socket.reply(200, "{\"status\": \"ok\"}") : socket.reply(405, error_json(405, "use GET"));
+        if (http.method != (writes ? "POST" : "GET")) {
+            return socket.refuse(405, writes ? "use POST" : "use GET");
         }
-        if (http.path == "/v1/models") {
-            return get ? socket.reply(200, models_json(options.model_name)) : socket.reply(405, error_json(405, "use GET"));
+        if (writes) {
+            return answer(socket, http, chat);
         }
-        socket.reply(404, error_json(404, "there is nothing at " + http.path));
+        socket.reply(200, health ? "{\"status\": \"ok\"}" : models_json(options.model_name));
     }
 
     void serve(Socket& socket) {
@@ -356,7 +358,7 @@ struct Server::Impl {
             const bool ready = wait_for(fd, POLLIN, until);
             const ssize_t n = ready ? ::recv(fd, buf, sizeof(buf), 0) : 0;
             if (!ready) {
-                socket.reply(408, error_json(408, "the request took too long to arrive"));
+                socket.refuse(408, "the request took too long to arrive");
                 return socket.linger();
             }
             if (n <= 0) {
@@ -371,7 +373,7 @@ struct Server::Impl {
         forget(fd, false);
         if (reader.status() != 0) {
             const char* why = reader.status() == 411 ? "a Content-Length is needed" : "the request is malformed or too large";
-            socket.reply(reader.status(), error_json(reader.status(), why));
+            socket.refuse(reader.status(), why);
         } else {
             route(socket, reader.request);
         }
@@ -443,7 +445,7 @@ struct Server::Impl {
                 }
             }
             Socket socket{fd, 0};
-            socket.reply(503, error_json(503, "too many connections"));
+            socket.refuse(503, "too many connections");
             socket.linger();
         }
     }
