@@ -297,7 +297,7 @@ void Moe::forward(Pass& p, const Input& in) const {
             const int row1 = std::min(finish - first, e.up.rows());
             first += (e.up.rows() + kRowAlign - 1) / kRowAlign * kRowAlign;
             if (row0 < row1) {
-                const bool int8 = p.takes_int8(e.up) && (!e.gate || p.takes_int8(e.gate));
+                const bool int8 = p.takes_int8(e.up) || (e.gate && p.takes_int8(e.gate)); // the two may have different types
                 const bool floats = !p.takes_int8(e.up) || (e.gate && !p.takes_int8(e.gate));
                 const bool own = g->expert != &shared;
                 const Input x = gather(own ? expert_in : in, shares + g->first, g->count, weigh_input && own, floats ? gf : nullptr, int8 ? gq : nullptr);

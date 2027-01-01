@@ -215,7 +215,15 @@ void test_same_bits() {
     quantize_all(q8_gemma);
     tiny::File q8_llama4 = llama4();
     quantize_all(q8_llama4);
-    for (const tiny::File& f : {moe_model(), gated_shared_expert(), biased_experts(), gemma4(), llama4(), wide_values(), q8, q8_gemma, q8_llama4}) {
+    // One of the two matrices that read the input of an expert takes it as int8, the other as floats.
+    tiny::File mixed = gated_shared_expert();
+    tiny::File mixed_llama4 = llama4();
+    for (uint32_t i = 1; i < 3; ++i) {
+        mixed.quantize(blk(i, i == 1 ? "ffn_up_exps.weight" : "ffn_gate_exps.weight"));
+        mixed.quantize(blk(i, "ffn_up_shexp.weight"));
+        mixed_llama4.quantize(blk(i, "ffn_up_exps.weight"));
+    }
+    for (const tiny::File& f : {moe_model(), gated_shared_expert(), biased_experts(), gemma4(), llama4(), wide_values(), q8, q8_gemma, q8_llama4, mixed, mixed_llama4}) {
         Model m;
         load(m, f);
         for (KvType kv : {KvType::F16, KvType::Q8}) {
