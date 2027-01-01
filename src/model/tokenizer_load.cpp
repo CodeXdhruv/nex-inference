@@ -12,8 +12,6 @@ namespace eng {
 
 namespace {
 
-constexpr uint32_t kNone = Tokenizer::kNone;
-
 // Calls f for every word of a list separated by spaces.
 template <typename F>
 void for_words(std::string_view list, F&& f) {

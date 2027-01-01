@@ -93,13 +93,6 @@ inline __m256i dot_s8_s8_32_i32(__m256i vw, __m256i vx) {
     return _mm256_madd_epi16(_mm256_set1_epi16(1), prod);
 }
 
-inline int32_t dot_s8_s8_16(__m128i vw, __m128i vx) {
-    const __m128i ax = _mm_sign_epi8(vw, vw);
-    const __m128i sy = _mm_sign_epi8(vx, vw);
-    const __m128i prod = _mm_maddubs_epi16(ax, sy);
-    return hsum_i32_128(_mm_madd_epi16(_mm_set1_epi16(1), prod));
-}
-
 inline __m256i load_q4_u8_32(const uint8_t* qs, __m128i mask0f) {
     const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(qs));
     const __m128i lo = _mm_and_si128(bytes, mask0f);
