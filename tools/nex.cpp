@@ -446,7 +446,8 @@ int info_command(const Options& o) {
     constexpr const char* rest[][2] = {{"layers", ".block_count"}, {"embedding", ".embedding_length"}, {"heads", ".attention.head_count"},
                                        {"kv heads", ".attention.head_count_kv"}, {"experts", ".expert_count"}, {"context", ".context_length"},
                                        {"tokenizer", "tokenizer.ggml.model"}, {"splits like", "tokenizer.ggml.pre"}, {"temperature", "general.sampling.temp"},
-                                       {"top-k", "general.sampling.top_k"}, {"top-p", "general.sampling.top_p"}, {"min-p", "general.sampling.min_p"}};
+                                       {"top-k", "general.sampling.top_k"}, {"top-p", "general.sampling.top_p"}, {"min-p", "general.sampling.min_p"},
+                                       {"repeat penalty", "general.sampling.penalty_repeat"}};
     for (const auto& [name, key] : rest) {
         line(name, text(key[0] == '.' ? arch + key : key));
     }
