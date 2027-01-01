@@ -9,6 +9,7 @@ namespace eng {
 namespace {
 
 constexpr uint32_t kNone = StringTable::kNone;
+constexpr size_t kMaxLength = 512; // longer ones are not looked for: every place of a text may be compared with one
 
 bool is_ascii_space(char c) {
     return c == ' ' || (c >= '\t' && c <= '\r');
@@ -19,7 +20,7 @@ bool is_ascii_space(char c) {
 void SpecialTokens::init(const StringTable& strings, const std::vector<uint8_t>& attrs) {
     tokens_.clear();
     for (uint32_t id = 0; id < attrs.size(); ++id) {
-        if ((attrs[id] & (kControl | kUserDefined | kUnknown)) != 0) {
+        if ((attrs[id] & (kControl | kUserDefined | kUnknown)) != 0 && strings[id].size() <= kMaxLength) {
             tokens_.push_back({id, kNone});
         }
     }
@@ -71,6 +72,9 @@ std::vector<SpecialTokens::Part> SpecialTokens::split(const StringTable& strings
             }
             const auto next = static_cast<uint8_t>(text[pos + depth]);
             const auto byte = [&](uint32_t i) { return static_cast<uint8_t>(strings[tokens_[i].id][depth]); };
+            if (byte(by_text_[lo]) == next && byte(by_text_[hi - 1]) == next) {
+                continue; // and so do all between them
+            }
             const auto begin = by_text_.begin();
             const auto from = std::lower_bound(begin + lo, begin + hi, next, [&](uint32_t i, uint8_t b) { return byte(i) < b; });
             const auto to = std::upper_bound(from, begin + hi, next, [&](uint8_t b, uint32_t i) { return b < byte(i); });

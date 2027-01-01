@@ -452,7 +452,13 @@ void test_refused() {
 
 // Vocabularies and texts made to take long or to use much memory.
 void test_hostile() {
-    const Tokenizer t = Vocab::bytes("spark2_5").build();
+    Vocab v = Vocab::bytes("spark2_5");
+    const uint32_t longest = v.add(std::string(512, 'b'), Control);
+    v.add(std::string(513, 'c'), Control);
+    const Tokenizer t = v.build();
+    CHECK(t.encode(std::string(512, 'b')) == Ids{longest});
+    CHECK(t.encode(std::string(513, 'c')).size() == 513); // too long to be looked for at every place
+
     const auto start = std::chrono::steady_clock::now();
     CHECK(t.encode(std::string(400000, '\n')).size() == 400000);
     Vocab halves = Vocab::bytes("jais-2");
