@@ -302,13 +302,15 @@ bool scan_models(const std::string& dir, size_t& found, std::string& err) {
     for (const FoundModel& m : f.models) {
         list += m.path + "\n";
     }
+    int why = 0;
     for (size_t i = file.find('/', 1); i != file.npos; i = file.find('/', i + 1)) {
-        ::mkdir(file.substr(0, i).c_str(), 0755);
+        const bool failed = ::mkdir(file.substr(0, i).c_str(), 0755) != 0 && errno != EEXIST;
+        why = failed && why == 0 ? errno : why; // the first error is the reason
     }
     std::FILE* out = std::fopen(file.c_str(), "w");
     const bool written = out != nullptr && std::fwrite(list.data(), 1, list.size(), out) == list.size();
     if ((out != nullptr && std::fclose(out) != 0) || !written) {
-        err = text::join({"cannot write ", file, ": ", std::strerror(errno)});
+        err = text::join({"cannot write ", file, ": ", std::strerror(why != 0 ? why : errno)});
         return false;
     }
     found = f.models.size();
