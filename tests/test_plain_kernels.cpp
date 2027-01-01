@@ -1,4 +1,4 @@
-// AVX2 kernels against exact or scalar results: Q8_0, Q5_0 and Q4_0 products, attention, softmax, GELU.
+// AVX2 kernels against exact or scalar results: products of weights in blocks of 32, attention, softmax, GELU.
 // Each kernel must also give the same bits however the work is cut.
 #include "backend/backend.h"
 
@@ -47,8 +47,8 @@ std::vector<uint8_t> weights(TensorType type, uint64_t cols, uint64_t rows, Fill
         w[i] = fill == Fill::Random ? static_cast<uint8_t>(rng()) : top ? high : low;
     }
     for (size_t b = 0; b < w.size(); b += block) {
-        const uint16_t scale = f32_to_f16(uniform(-0.01f, 0.01f));
-        std::memcpy(&w[b], &scale, sizeof(scale));
+        const uint16_t scales[2] = {f32_to_f16(uniform(-0.01f, 0.01f)), f32_to_f16(uniform(-0.1f, 0.1f))};
+        std::memcpy(&w[b], scales, type == TensorType::Q4_1 ? 4 : 2); // the second one is a minimum
     }
     return w;
 }
@@ -113,11 +113,15 @@ void check_products(const BackendOps& ops, TensorType type, int cols, int rows, 
     ops.pack(&w, packed);
     CHECK(std::all_of(packed + bytes, memory.data() + memory.size(), [](uint8_t b) { return b == 0xAB; }));
 
+    Guarded unpacked(stride * kTokens);
+    ops.matmul_packed(&w, nullptr, x.data(), blocks, kTokens, unpacked.get(), stride, 0, rows);
+    unpacked.check();
     for (size_t t = 0; t < kTokens; ++t) {
+        CHECK(same_bits(unpacked.get() + t * stride, one.get() + t * stride, static_cast<size_t>(rows)));
         ops.matmul_packed(&w, packed, x.data() + t * blocks, blocks, 1, one.get() + t * stride, stride, 0, rows);
+        CHECK(same_bits(unpacked.get() + t * stride, one.get() + t * stride, static_cast<size_t>(rows)));
     }
     one.check();
-    check(one.get(), kTokens);
     for (int n = 2; n <= kTokens; ++n) {
         Guarded many(stride * static_cast<size_t>(n));
         for (int r = 0; r < rows; r += n % 2 == 0 ? 32 : 64) {
@@ -346,7 +350,7 @@ int main() {
         std::puts("test_plain_kernels: SKIPPED (no AVX2)");
         return 0;
     }
-    for (TensorType type : {TensorType::Q8_0, TensorType::Q5_0, TensorType::Q4_0}) {
+    for (TensorType type : {TensorType::Q8_0, TensorType::Q5_0, TensorType::Q4_0, TensorType::Q4_1}) {
         for (int cols : {32, 96, 1056}) {
             for (int rows : {1, 8, 45, 70}) {
                 check_products(*avx2, type, cols, rows, Fill::Random, Fill::Random);
