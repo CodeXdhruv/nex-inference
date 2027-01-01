@@ -97,7 +97,7 @@ New chip: add a backend folder. New OS: add a platform folder. New transformer: 
 New kind of layer: add a file in `src/ops/` that implements `Mixer` or `Ffn` and its loader (`src/model/layer.h`).
 
 ### Chat templates
-`src/text/` has an interpreter for the part of Jinja that templates use: `if`, `for`, `set`, `macro`, `filter`, `namespace`, filters, tests, slices,
+`src/text/` has an interpreter for the part of Jinja that templates use: `if`, `for`, `set`, `macro`, `namespace`, filters, tests, slices,
 and the methods of strings and lists. `tests/test_jinja.cpp` compares it with what Python prints. A template comes with the model file, so it is
 not trusted: nesting, steps, memory and output are limited, and it sees nothing but the messages and the clock.
 

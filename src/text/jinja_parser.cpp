@@ -366,14 +366,6 @@ private:
             tag_end();
             return n;
         }
-        if (name == "filter") {
-            Node* capture = make(Op::Capture);
-            Node* n = make(Op::Print, filters(capture, true));
-            tag_end();
-            capture->body = statements({"endfilter"});
-            tag_end();
-            return n;
-        }
         if (name == "macro") {
             Node* n = named(Op::Macro, expect(Kind::Name, "expected the name of the macro").text);
             expect("(");
@@ -600,11 +592,9 @@ private:
         return n;
     }
 
-    // `named_first`: the first filter has no "|" before its name.
-    Node* filters(Node* n, bool named_first = false) {
+    Node* filters(Node* n) {
         for (;;) {
-            if (named_first || skip("|")) {
-                named_first = false;
+            if (skip("|")) {
                 n = named(Op::Filter, expect(Kind::Name, "expected the name of a filter").text, n);
                 if (skip("(")) {
                     n->list = arguments(false);
