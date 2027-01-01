@@ -56,7 +56,8 @@ endif()
 
 # Release builds use -Os for what runs once or between answers and -O2 for the rest, which -O3 makes larger but not faster.
 # Two files of kernels keep -O3: packed_plain.cpp loses 9 % of its speed without it, neon.cpp was not measured.
-if(NOT MSVC)
+# Xcode projects cannot have options for one file and one configuration.
+if(NOT MSVC AND NOT XCODE)
     string(REPLACE "-O3" "-O2" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
     file(GLOB rarely_used CONFIGURE_DEPENDS src/api/*.cpp src/app/*.cpp src/model/*.cpp
         src/platform/*/*.cpp src/text/*.cpp)
