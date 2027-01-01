@@ -634,6 +634,7 @@ void test_c_api() {
     CHECK(refused([](eng_params& q) { q.n_stop = 1; }));
     CHECK(refused([](eng_params& q) { q.struct_size = 4; }));
     CHECK(!refused([](eng_params& q) { q.n_ctx = tiny::kMaxCtx; })); // what it already is
+    CHECK(refused([](eng_params& q) { q.struct_size = offsetof(eng_params, stop) + 3; })); // half a pointer
     CHECK(eng_session_set_params(nullptr, &p) == ENG_BAD_ARG && eng_session_set_params(s, nullptr) == ENG_BAD_ARG);
 
     eng_cancel(s);

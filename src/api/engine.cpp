@@ -42,7 +42,7 @@ void clear_error() {
 bool read_params(const eng_params& in, eng_params& out) {
     constexpr size_t oldest = offsetof(eng_params, min_p);
     const size_t size = in.struct_size == 0 ? oldest : in.struct_size;
-    if (size < oldest) {
+    if (size < oldest || size % alignof(eng_params) != 0) { // no version of the struct ends inside a pointer
         set_error("invalid eng_params struct_size");
         return false;
     }
