@@ -380,6 +380,7 @@ void avx2_matmul(const Tensor* w, const void* x, float* out, int row0, int row1)
 // Keys are interleaved in tiles of eight rows: columns 0..7 of each row, then columns 8..15, and so on.
 constexpr int kTile = 8;
 constexpr int kBlockFloats = 4096; // half of the L1 cache
+constexpr size_t kAhead = 1024;    // bytes to prefetch: with few queries most of the time is spent on reading
 
 // Reads or writes the first min(n, 8) values.
 inline __m256i first_lanes(int n) {
@@ -433,6 +434,9 @@ struct KvBlock {
             const uint8_t* row[T];
             for (int i = 0; i < T; ++i) {
                 row[i] = rows + static_cast<size_t>(std::min(first + i, n - 1)) * stride;
+                for (size_t line = 0; line < stride; line += 64) {
+                    _mm_prefetch(reinterpret_cast<const char*>(row[i] + kAhead + line), _MM_HINT_T0);
+                }
                 scale[first + i] = 1.0f;
                 std::memcpy(&scale[first + i], row[i], header);
             }
