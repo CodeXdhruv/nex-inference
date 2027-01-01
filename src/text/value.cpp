@@ -26,7 +26,7 @@ void fail(std::initializer_list<std::string_view> parts) {
 }
 
 void fail(const char* message) {
-    fail({message});
+    throw Error{message};
 }
 
 struct alignas(16) Arena::Block {
