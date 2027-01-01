@@ -45,6 +45,8 @@ struct Model {
     Weight output; // may be token_embd
     std::vector<Layer> layers;
 
+    ~Model();
+
     // backend: nullptr picks the best one for this machine.
     bool load(const char* path, std::string& err, const BackendOps* backend = nullptr);
 };

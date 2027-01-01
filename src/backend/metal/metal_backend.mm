@@ -306,34 +306,6 @@ struct MetalContext {
     id<MTLBuffer> x_buf = nil;
     id<MTLBuffer> out_buf = nil;
 
-    ~MetalContext() {
-#if !__has_feature(objc_arc)
-        {
-            std::lock_guard<std::mutex> lock(cache_mu);
-            for (auto& kv : weight_cache) {
-                [kv.second release];
-            }
-            weight_cache.clear();
-        }
-        {
-            std::lock_guard<std::mutex> lock(scratch_mu);
-            [x_buf release];
-            [out_buf release];
-            x_buf = nil;
-            out_buf = nil;
-        }
-        [matvec_f32_pipeline release];
-        [matvec_q8_0_pipeline release];
-        [matvec_q4_0_pipeline release];
-        [matvec_q4_k_pipeline release];
-        [matvec_q6_k_pipeline release];
-        [rms_norm_pipeline release];
-        [silu_mul_pipeline release];
-        [queue release];
-        [device release];
-#endif
-    }
-
     id<MTLBuffer> get_or_create_weight_buffer(const void* ptr, size_t bytes) {
         if (!ptr || bytes == 0 || !device) {
             return nil;
@@ -358,6 +330,20 @@ struct MetalContext {
             weight_cache.emplace(ptr, buf);
         }
         return buf;
+    }
+
+    void forget(const void* data, size_t size) {
+        std::lock_guard<std::mutex> lock(cache_mu);
+        for (auto it = weight_cache.begin(); it != weight_cache.end();) {
+            if (reinterpret_cast<uintptr_t>(it->first) - reinterpret_cast<uintptr_t>(data) >= size) {
+                ++it;
+                continue;
+            }
+#if !__has_feature(objc_arc)
+            [it->second release];
+#endif
+            it = weight_cache.erase(it);
+        }
     }
 
     bool ensure_scratch_locked(size_t x_bytes, size_t out_bytes) {
@@ -451,8 +437,8 @@ struct MetalContext {
 };
 
 MetalContext& metal_context() {
-    static MetalContext ctx;
-    return ctx;
+    static MetalContext* ctx = new MetalContext; // never deleted: a model may be freed while the program ends
+    return *ctx;
 }
 
 int metal_supported() {
@@ -766,6 +752,10 @@ const BackendOps* metal_backend() {
         return t;
     }();
     return &ops;
+}
+
+void metal_forget(const void* data, size_t size) {
+    metal_context().forget(data, size);
 }
 
 } // namespace eng

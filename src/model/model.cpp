@@ -37,6 +37,12 @@ SamplingHints read_sampling(const GgufFile& gguf) {
 
 } // namespace
 
+Model::~Model() {
+#if defined(ENG_ENABLE_METAL)
+    metal_forget(file.data, file.size);
+#endif
+}
+
 bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
     GgufFile gguf;
     if (!platform::map_file_readonly(path, file, err) || !parse_gguf(file.data, file.size, gguf, err)) {

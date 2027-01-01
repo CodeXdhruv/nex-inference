@@ -252,5 +252,7 @@ const BackendOps* avx2_backend();
 
 // Optional Apple Metal GPU backend (returns nullptr when ENG_ENABLE_METAL is OFF).
 const BackendOps* metal_backend();
+// Metal keeps copies of weights by their address. Call this before other data can appear in [data, data + size).
+void metal_forget(const void* data, size_t size);
 
 } // namespace eng
