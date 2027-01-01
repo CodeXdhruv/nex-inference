@@ -97,6 +97,7 @@ void test_answers(uint16_t port) {
     CHECK(status_of(ask(port, post("/v1/chat/completions", "{"))) == 400);
     CHECK(status_of(ask(port, "nonsense\r\n\r\n")) == 400);
     CHECK(status_of(ask(port, "POST /v1/completions HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n")) == 413);
+    CHECK(ask(port, "POST /v1/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").find("Content-Length is needed") != std::string::npos);
 
     const std::string whole = ask(port, chat("\"max_tokens\": 30"));
     CHECK(status_of(whole) == 200);
