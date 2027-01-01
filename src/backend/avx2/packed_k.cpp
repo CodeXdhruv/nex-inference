@@ -312,11 +312,13 @@ void multiply(const typename F::Group* g, size_t n_super, const Q8Act* x, size_t
     const auto at = [&](int t, int b) -> const Q8Act& { return x[static_cast<size_t>(t) * x_stride + static_cast<size_t>(b)]; };
     const auto sum = [&](int t, int b) -> const Sum& { return sums[static_cast<size_t>(t) * kBlocks + static_cast<size_t>(b)]; };
     __m256 total[T];
+#pragma GCC unroll 4
     for (int t = 0; t < T; ++t) {
         total[t] = first ? _mm256_setzero_ps() : _mm256_maskload_ps(out + static_cast<size_t>(t) * out_stride, mask);
     }
     for (size_t i = 0; i < n_super; ++i, ++g, x += 8, sums += 8) {
         __m256 acc[T];
+#pragma GCC unroll 4
         for (int t = 0; t < T; ++t) {
             acc[t] = _mm256_setzero_ps();
         }
@@ -349,12 +351,14 @@ void multiply(const typename F::Group* g, size_t n_super, const Q8Act* x, size_t
                     });
                 }
             });
+#pragma GCC unroll 4
             for (int t = 0; t < T; ++t) {
                 acc[t] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dot32[t]), _mm256_set1_ps(at(t, b).scale), acc[t]);
             }
             if constexpr (F::kMins) {
                 const __m128i m = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(g->mins[b]));
                 const __m256 min = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(m)), load_f16x8(g->dmin));
+#pragma GCC unroll 4
                 for (int t = 0; t < T; ++t) {
                     total[t] = _mm256_fnmadd_ps(min, _mm256_set1_ps(sum(t, b).scaled), total[t]);
                 }
@@ -366,10 +370,12 @@ void multiply(const typename F::Group* g, size_t n_super, const Q8Act* x, size_t
         } else {
             d = _mm256_load_ps(g->d);
         }
+#pragma GCC unroll 4
         for (int t = 0; t < T; ++t) {
             total[t] = _mm256_fmadd_ps(acc[t], d, total[t]);
         }
     }
+#pragma GCC unroll 4
     for (int t = 0; t < T; ++t) {
         _mm256_maskstore_ps(out + static_cast<size_t>(t) * out_stride, mask, total[t]);
     }

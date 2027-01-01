@@ -53,15 +53,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     endif()
 endif()
 
-# Release builds use -O3 for the kernels, -Os for what runs once or between answers, and -O2 for the rest, which -O3 makes
-# larger but not faster.
+# Release builds use -Os for what runs once or between answers and -O2 for the rest, which -O3 makes larger but not faster.
+# Two files of kernels keep -O3: packed_plain.cpp loses 9 % of its speed without it, neon.cpp was not measured.
 if(NOT MSVC)
     string(REPLACE "-O3" "-O2" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
-    file(GLOB kernels CONFIGURE_DEPENDS src/backend/*.cpp src/backend/*/*.cpp)
     file(GLOB rarely_used CONFIGURE_DEPENDS src/api/*.cpp src/app/*.cpp src/model/*.cpp src/text/*.cpp)
     list(REMOVE_ITEM rarely_used ${CMAKE_CURRENT_SOURCE_DIR}/src/model/tokenizer.cpp)
     list(APPEND rarely_used src/runtime/prefix_cache.cpp src/runtime/session.cpp tools/nex.cpp tools/nex_server.cpp)
-    set_property(SOURCE ${kernels} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
+    set_property(SOURCE src/backend/avx2/packed_plain.cpp src/backend/neon/neon.cpp
+        APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
     set_property(SOURCE ${rarely_used} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
 endif()
 

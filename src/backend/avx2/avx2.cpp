@@ -344,6 +344,7 @@ void f16_rows(const Tensor* w, const float* x, size_t x_stride, float* out, size
         const auto* row = reinterpret_cast<const uint16_t*>(w->row(static_cast<uint64_t>(r)));
         __m256 acc0[T];
         __m256 acc1[T];
+#pragma GCC unroll 4
         for (int t = 0; t < T; ++t) {
             acc0[t] = acc1[t] = _mm256_setzero_ps();
         }
@@ -351,6 +352,7 @@ void f16_rows(const Tensor* w, const float* x, size_t x_stride, float* out, size
         for (; c + 16 <= cols; c += 16) {
             const __m256 w0 = load_f16x8(row + c);
             const __m256 w1 = load_f16x8(row + c + 8);
+#pragma GCC unroll 4
             for (int t = 0; t < T; ++t) {
                 const float* xt = x + static_cast<size_t>(t) * x_stride + c;
                 acc0[t] = fmadd_f32(w0, _mm256_loadu_ps(xt), acc0[t]);
@@ -469,7 +471,7 @@ struct KvBlock {
 
     // Converts n rows. The last one is repeated to fill up its tile.
     template <KvType type>
-    void convert(const uint8_t* rows, size_t stride, int dim, int n) {
+    [[gnu::noinline]] void convert(const uint8_t* rows, size_t stride, int dim, int n) {
         constexpr int header = type == KvType::Q8 ? 4 : 0;
         constexpr int value = type == KvType::F16 ? 2 : type == KvType::Q8 ? 1 : 4;
         float* out = x;
@@ -536,8 +538,9 @@ struct KvBlock {
 // Dot products of q with eight rows. Each row is summed in the same order whatever its place in the tile.
 inline __m256 dot_tile(const float* q, const float* tile, int dim) {
     __m256 a[kTile];
-    for (__m256& v : a) {
-        v = _mm256_setzero_ps();
+#pragma GCC unroll 8
+    for (int i = 0; i < kTile; ++i) {
+        a[i] = _mm256_setzero_ps();
     }
     const auto add = [&](__m256 qd) {
 #pragma GCC unroll 8
@@ -584,6 +587,7 @@ void avx2_kv_score(const KvRows* k, const KvQuery* queries, int count, float sca
 template <int N>
 inline void mix_chunks(const KvBlock& block, const float* weights, int row0, int row1, int c, float* out, int dim) {
     __m256 sum[N];
+#pragma GCC unroll 8
     for (int i = 0; i < N; ++i) {
         sum[i] = load_part(out + 8 * (c + i), dim - 8 * (c + i));
     }
@@ -597,6 +601,7 @@ inline void mix_chunks(const KvBlock& block, const float* weights, int row0, int
             }
         }
     }
+#pragma GCC unroll 8
     for (int i = 0; i < N; ++i) {
         store_part(out + 8 * (c + i), sum[i], dim - 8 * (c + i));
     }

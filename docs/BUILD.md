@@ -21,7 +21,7 @@ The library is `eng`. The programs are `nex`, `nex_server`, and for work on the 
 | `nex_eval FILE IDS` | log-probabilities for given token ids, as JSON |
 | `nex_eval FILE --bench` | speed, as JSON |
 
-Release builds use `-O3` for the kernels, `-Os` for loading, text and the programs, and `-O2` for the rest. The linker drops what a program does
+Release builds use `-O2`, but `-Os` for loading, text and the programs, and `-O3` for two files of kernels that need it. The linker drops what a program does
 not use.
 
 ## Tests
