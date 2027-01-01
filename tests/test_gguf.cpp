@@ -23,12 +23,12 @@ void append_str(std::vector<uint8_t>& buf, const std::string& s) {
     buf.insert(buf.end(), s.begin(), s.end());
 }
 
-std::vector<uint8_t> build_valid_gguf() {
+std::vector<uint8_t> build_valid_gguf(bool second_tensor = false) {
     std::vector<uint8_t> buf;
-    // Header: magic, version=3, tensor_count=1, kv_count=2
+    // Header: magic, version=3, tensor_count, kv_count=2
     buf.insert(buf.end(), {'G', 'G', 'U', 'F'});
     append_u32(buf, 3);
-    append_u64(buf, 1);
+    append_u64(buf, second_tensor ? 2 : 1);
     append_u64(buf, 2);
 
     // KV 0: general.architecture = "llama"
@@ -47,6 +47,13 @@ std::vector<uint8_t> build_valid_gguf() {
     append_u64(buf, 4);
     append_u32(buf, 0);
     append_u64(buf, 0);
+    if (second_tensor) { // the same bytes again
+        append_str(buf, "v");
+        append_u32(buf, 1);
+        append_u64(buf, 4);
+        append_u32(buf, 0);
+        append_u64(buf, 0);
+    }
 
     // Pad to 32-byte alignment
     while (buf.size() % 32 != 0) buf.push_back(0);
@@ -124,6 +131,15 @@ int main() {
         append_u64(buf, UINT64_MAX);
         eng::GgufFile g;
         CHECK(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+    }
+
+    // 7. Tensors that share their bytes
+    {
+        auto buf = build_valid_gguf(true);
+        eng::GgufFile g;
+        CHECK(!eng::parse_gguf(buf.data(), buf.size(), g, err) && err.find("overlap") != err.npos);
+        buf.insert(buf.end(), 16, 0); // room for both, which is all that counts
+        CHECK(eng::parse_gguf(buf.data(), buf.size(), g, err));
     }
 
     std::puts("test_gguf: PASS");

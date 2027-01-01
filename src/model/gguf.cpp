@@ -469,6 +469,7 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
     out.data_offset = pos + pad;
 
     uint64_t data_size = static_cast<uint64_t>(size) - out.data_offset;
+    uint64_t unclaimed = data_size; // tensors share no bytes, or a small file could describe a huge model
     for (const GgufTensorInfo& t : out.tensors) {
         if (t.offset > data_size) {
             err = "tensor offset exceeds file size: " + t.name;
@@ -489,6 +490,11 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
                 err = "tensor data out of bounds: " + t.name;
                 return false;
             }
+            if (total_bytes > unclaimed) {
+                err = "tensors overlap: " + t.name;
+                return false;
+            }
+            unclaimed -= total_bytes;
         }
     }
 
