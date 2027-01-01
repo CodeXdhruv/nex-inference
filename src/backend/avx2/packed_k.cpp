@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace eng {
@@ -106,6 +107,7 @@ inline __m256i by_byte(__m256i v) {
 //   kFlush    steps whose products fit into 16 bits when added up. A step adds two products of a weight and
 //             an activation (-128 .. 127) to every 16-bit lane.
 //   scales    the factor of the lanes after a flush
+//   kLow      bytes that Group lacks of 256 columns; weights() gets them from a place of their own
 
 // 8 scales and minimums per row, and weights 0 .. 2^Bits - 1.
 template <int Bits>
@@ -118,6 +120,7 @@ struct MinFormat {
         uint8_t qs[8][4 * kRows * Bits];
     };
     static constexpr bool kMins = true;
+    static constexpr size_t kLow = 0;
 
     static __m256i scales(const Group& g, int b, int) {
         const __m256i spread = _mm256_setr_epi8(0, -1, 0, -1, 1, -1, 1, -1, 2, -1, 2, -1, 3, -1, 3, -1,
@@ -210,6 +213,7 @@ struct Q6K {
         uint8_t qs[8][4 * kRows * 6];
     };
     static constexpr bool kMins = false;
+    static constexpr size_t kLow = 0;
     static constexpr int kFlush = 4;
 
     static __m256i weights(const uint8_t* q, int s) {
@@ -236,7 +240,8 @@ struct Q6K {
         return _mm256_xor_si256(or8(low, shl<4>(high)), _mm256_set1_epi8(0x3F));
     }
 
-    static __m256i scales(const Group& g, int b, int half) {
+    template <typename G>
+    static __m256i scales(const G& g, int b, int half) {
         const __m256i v = _mm256_cvtepi8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(g.scales[b])));
         return half == 0 ? _mm256_unpacklo_epi16(v, v) : _mm256_unpackhi_epi16(v, v);
     }
@@ -251,6 +256,22 @@ struct Q6K {
             std::memcpy(&d[r], rows[r] + offsetof(Block, d), sizeof(d[r]));
         }
         _mm256_store_ps(g.d, _mm256_xor_ps(load_f16x8(d), _mm256_set1_ps(-0.0f)));
+    }
+};
+
+// Q6_K with Tensor::split: a Group has only the upper 4 bits of every v, and the lower 2 are stored apart.
+struct Q6KSplit : Q6K {
+    struct Group {
+        float d[kRows];
+        int8_t scales[8][2 * kRows];
+        uint8_t qs[8][4 * kRows * 4];
+    };
+    static constexpr size_t kLow = 2 * 8 * 32;
+
+    static __m256i weights(const uint8_t* q, const uint8_t* low, int s) {
+        const __m256i v = load(q + s / 2 * 32); // as in Q4_K, but moved up by 2 bits
+        const __m256i two = mask8(_mm256_srli_epi16(load(low + s / 4 * 32), s % 4 * 2), 0x03);
+        return or8(mask8(s % 2 == 0 ? shl<2>(v) : shr<2>(v), 0x3C), two);
     }
 };
 
@@ -308,7 +329,8 @@ void sum_activations(const Q8Act* x, size_t blocks, Sum* out) {
 // Some columns of a few groups of rows, and the tokens they are multiplied with.
 struct Piece {
     const uint8_t* g;
-    size_t next;    // bytes from one group to the next
+    const uint8_t* low; // see Q6KSplit
+    size_t next;        // bytes from one group to the next
     size_t n_super; // blocks of 256 columns
     const Q8Act* x;
     size_t x_stride;
@@ -324,6 +346,7 @@ struct Piece {
 template <typename F, int G, int T>
 void multiply(const Piece& p) {
     const uint8_t* g = p.g;
+    const uint8_t* low = p.low;
     const Q8Act* x = p.x;
     const Sum* sums = p.sums;
     const auto at = [&](int t, int b) -> const Q8Act& { return x[static_cast<size_t>(t) * p.x_stride + static_cast<size_t>(b)]; };
@@ -339,20 +362,27 @@ void multiply(const Piece& p) {
     masks[G - 1] = p.mask;
     __m256 total[G][T];
     all([&](auto k, auto t) { total[k][t] = p.first ? _mm256_setzero_ps() : _mm256_maskload_ps(to(k, t), masks[k]); });
-    for (size_t i = 0; i < p.n_super; ++i, g += sizeof(typename F::Group), x += 8, sums += 8) {
+    for (size_t i = 0; i < p.n_super; ++i, g += sizeof(typename F::Group), low += F::kLow, x += 8, sums += 8) {
         __m256 acc[G][T];
         all([&](auto k, auto t) { acc[k][t] = _mm256_setzero_ps(); });
         for (int b = 0; b < 8; ++b) {
             if constexpr (T == 1) {
                 constexpr size_t kPart = sizeof(typename F::Group) / 8;
                 prefetch(g + kAhead + kPart * static_cast<size_t>(b), kPart);
+                prefetch(low + kAhead + F::kLow / 8 * static_cast<size_t>(b), F::kLow / 8);
             }
             __m256i dot16[G][T];
             __m256i dot32[G][T];
             repeat<kSteps>([&](auto s) {
                 constexpr int part = s / F::kFlush;
                 __m256i w[G];
-                repeat<G>([&](auto k) { w[k] = F::weights(group(k).qs[b], s); });
+                repeat<G>([&](auto k) {
+                    if constexpr (F::kLow != 0) {
+                        w[k] = F::weights(group(k).qs[b], low + static_cast<size_t>(k) * p.next + F::kLow / 8 * static_cast<size_t>(b), s);
+                    } else {
+                        w[k] = F::weights(group(k).qs[b], s);
+                    }
+                });
                 repeat<T>([&](auto t) {
                     const __m256i four = broadcast4(at(t, b).qs + 4 * s);
                     repeat<G>([&](auto k) {
@@ -432,21 +462,63 @@ void pack_rows(const Tensor* w, uint64_t r, size_t first, size_t n, void* dst) {
     }
 }
 
+SplitRows split_rows(const Tensor* w, const void* packed, int row) {
+    const size_t n_super = static_cast<size_t>(w->cols / 256);
+    return SplitRows(w, packed, row, n_super * sizeof(Q6KSplit::Group), n_super * Q6KSplit::kLow);
+}
+
+void pack_split(const Tensor* w, void* dst) {
+    for (uint64_t r = 0; r < w->rows; r += kRows) {
+        const SplitRows to = split_rows(w, dst, static_cast<int>(r));
+        auto* upper = reinterpret_cast<Q6KSplit::Group*>(to.upper);
+        uint8_t* lower = to.lower;
+        __m256 most = _mm256_setzero_ps();
+        for (size_t i = 0; i < static_cast<size_t>(w->cols / 256); ++i) {
+            alignas(32) Q6K::Group whole;
+            pack_rows<Q6K>(w, r, i, 1, &whole);
+            std::memcpy(&upper[i], &whole, offsetof(Q6K::Group, qs));
+            for (int b = 0; b < 8; ++b, lower += 64) {
+                __m256i high[kSteps];
+                __m256i low[2] = {};
+                __m256i squares = _mm256_setzero_si256(); // of 2 * two - 3
+                for (int s = 0; s < kSteps; ++s) {
+                    const __m256i v = Q6K::weights(whole.qs[b], s);
+                    const __m256i two = mask8(v, 0x03);
+                    high[s] = mask8(shr<2>(v), 0x0F);
+                    low[s / 4] = or8(low[s / 4], _mm256_slli_epi16(two, s % 4 * 2));
+                    const __m256i e = _mm256_abs_epi8(_mm256_sub_epi8(_mm256_add_epi8(two, two), _mm256_set1_epi8(3)));
+                    squares = _mm256_add_epi32(squares, _mm256_madd_epi16(_mm256_maddubs_epi16(e, e), _mm256_set1_epi16(1)));
+                }
+                Q4K::store(upper[i].qs[b], high);
+                save(lower, low[0]);
+                save(lower + 32, low[1]);
+                most = _mm256_max_ps(most, _mm256_mul_ps(_mm256_cvtepi32_ps(squares), _mm256_set1_ps(1.0f / 9.0f)));
+            }
+            const __m256 d = _mm256_load_ps(whole.d); // no limit for rows where it is not finite
+            const __m256 odd = _mm256_cmp_ps(_mm256_sub_ps(d, d), _mm256_setzero_ps(), _CMP_NEQ_UQ);
+            most = _mm256_blendv_ps(most, _mm256_set1_ps(std::numeric_limits<float>::infinity()), odd);
+        }
+        _mm256_store_ps(to.left_out, most);
+    }
+}
+
 // What differs between the formats, so that the rest exists only once.
 struct Format {
     size_t group_bytes;
     void (*pack_rows)(const Tensor* w, uint64_t r, size_t first, size_t n, void* dst);
     void (*sum)(const Q8Act* x, size_t blocks, Sum* out);
     void (*one)(const Piece& p);  // one group and one token
-    void (*tile)(const Piece& p); // kGroups and kTile
+    void (*tile)(const Piece& p); // kGroups and kTile, or nullptr
 };
 
 template <typename F>
 constexpr Format kFormat = {sizeof(typename F::Group), pack_rows<F>, sum_activations<F::kMins>, multiply<F, 1, 1>,
                             multiply<F, kGroups, kTile>};
+// Products with several tokens are rare, because only the output matrix is split.
+constexpr Format kSplit = {sizeof(Q6KSplit::Group), nullptr, sum_activations<false>, multiply<Q6KSplit, 1, 1>, nullptr};
 
-const Format& format(TensorType type) {
-    return type == TensorType::Q4_K ? kFormat<Q4K> : type == TensorType::Q5_K ? kFormat<Q5K> : kFormat<Q6K>;
+const Format& format(const Tensor* w, bool split) {
+    return split ? kSplit : w->type == TensorType::Q4_K ? kFormat<Q4K> : w->type == TensorType::Q5_K ? kFormat<Q5K> : kFormat<Q6K>;
 }
 
 // In a batch, each piece of a few rows stays in the L1 cache until kTokens tokens have used it. A single token goes
@@ -455,7 +527,7 @@ const Format& format(TensorType type) {
 void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out, size_t out_stride,
             int row0, int row1) {
     constexpr size_t kPiece = kBlocks / 8; // in blocks of 256 columns
-    const Format& f = format(w->type);
+    const Format& f = format(w, w->split && packed != nullptr);
     const size_t n_super = static_cast<size_t>(w->cols / 256);
     const size_t n_tokens = static_cast<size_t>(n);
     const size_t step = n_tokens == 1 ? kPiece * kTokens : kPiece;
@@ -465,7 +537,7 @@ void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride
     Piece p;
     p.x_stride = x_stride;
     p.out_stride = out_stride;
-    p.next = f.group_bytes * (packed != nullptr ? n_super : kPiece);
+    p.next = (packed != nullptr ? n_super : kPiece) * f.group_bytes;
 
     for (size_t t0 = 0; t0 < n_tokens; t0 += kTokens) {
         const size_t count = std::min(kTokens, n_tokens - t0);
@@ -475,34 +547,34 @@ void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride
                 f.sum(x + (t0 + t) * x_stride + c0 * 8, (c1 - c0) * 8, sums + t * kBlocks);
             }
             for (int r = row0, groups = 0; r < row1; r += groups * kRows) {
-                groups = count >= kTile && r + kRows < row1 ? kGroups : 1;
+                groups = count >= kTile && r + kRows < row1 && f.tile != nullptr ? kGroups : 1;
                 for (size_t c = c0; c < c1; c += piece) {
                     p.n_super = std::min(piece, c1 - c);
                     p.first = c == 0;
                     const uint8_t* g = repacked;
-                    if (packed != nullptr) {
-                        g = static_cast<const uint8_t*>(packed) + (static_cast<size_t>(r / kRows) * n_super + c) * f.group_bytes;
+                    p.low = repacked;
+                    if (f.tile == nullptr) {
+                        const SplitRows rows = split_rows(w, packed, r);
+                        g = rows.upper + c * f.group_bytes;
+                        p.low = rows.lower + c * Q6KSplit::kLow;
+                    } else if (packed != nullptr) {
+                        g = static_cast<const uint8_t*>(packed) + static_cast<size_t>(r / kRows) * p.next + c * f.group_bytes;
                     }
                     for (int k = 0; packed == nullptr && k < groups; ++k) {
                         f.pack_rows(w, static_cast<uint64_t>(r + k * kRows), c, p.n_super, repacked + static_cast<size_t>(k) * p.next);
                     }
-                    const auto run = [&](size_t t, int k, int some) {
-                        p.g = g + static_cast<size_t>(k) * p.next;
+                    for (size_t t = 0; t < count;) {
+                        const bool tile = groups == kGroups && t + kTile <= count;
                         p.x = x + (t0 + t) * x_stride + c * 8;
                         p.sums = sums + t * kBlocks + (c - c0) * 8;
-                        p.out = out + (t0 + t) * out_stride + (r - row0) + k * kRows;
-                        const int rows = row1 - r - (k + some - 1) * kRows;
-                        p.mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(rows), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
-                        (some == 1 ? f.one : f.tile)(p);
-                    };
-                    size_t t = 0;
-                    for (; groups == kGroups && t + kTile <= count; t += kTile) {
-                        run(t, 0, kGroups);
-                    }
-                    for (; t < count; ++t) {
-                        for (int k = 0; k < groups; ++k) {
-                            run(t, k, 1);
+                        for (int k = 0; k < groups; k += tile ? kGroups : 1) {
+                            p.g = g + static_cast<size_t>(k) * p.next;
+                            p.out = out + (t0 + t) * out_stride + (r - row0) + k * kRows;
+                            const int last = row1 - r - (tile ? kGroups - 1 : k) * kRows; // rows from the last group on
+                            p.mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(last), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+                            (tile ? f.tile : f.one)(p);
                         }
+                        t += tile ? kTile : 1;
                     }
                 }
             }
@@ -511,13 +583,20 @@ void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride
 }
 
 size_t bytes(const Tensor* w) {
-    static_assert((sizeof(Q4K::Group) | sizeof(Q5K::Group) | sizeof(Q6K::Group)) % 32 == 0, "vectors are loaded from aligned addresses");
+    static_assert((sizeof(Q4K::Group) | sizeof(Q5K::Group) | sizeof(Q6K::Group) | sizeof(Q6KSplit::Group)) % 32 == 0,
+                  "vectors are loaded from aligned addresses");
     static_assert(sizeof(Q6K::Group) >= sizeof(Q5K::Group));
-    return w->cols % 256 != 0 ? 0 : static_cast<size_t>((w->rows + kRows - 1) / kRows * (w->cols / 256)) * format(w->type).group_bytes;
+    const size_t n_super = static_cast<size_t>(w->cols / 256);
+    const size_t rows = w->split ? SplitRows::bytes(n_super * sizeof(Q6KSplit::Group), n_super * Q6KSplit::kLow)
+                                 : n_super * format(w, false).group_bytes;
+    return w->cols % 256 != 0 ? 0 : static_cast<size_t>((w->rows + kRows - 1) / kRows) * rows;
 }
 
 void pack(const Tensor* w, void* dst) {
-    const Format& f = format(w->type);
+    if (w->split) {
+        return pack_split(w, dst);
+    }
+    const Format& f = format(w, false);
     const size_t n_super = static_cast<size_t>(w->cols / 256);
     auto* to = static_cast<uint8_t*>(dst);
     for (uint64_t r = 0; r < w->rows; r += kRows, to += n_super * f.group_bytes) {
@@ -530,6 +609,58 @@ void pack(const Tensor* w, void* dst) {
 const PackedKernel* packed_kernel_k(TensorType type) {
     static constexpr PackedKernel kKernel = {bytes, pack, matmul};
     return type == TensorType::Q4_K || type == TensorType::Q5_K || type == TensorType::Q6_K ? &kKernel : nullptr;
+}
+
+// A weight is -(4 * high + 1.5 - 31) - e, where e is at most 1.5 in size and not known without the lower bits.
+void packed_limits_k(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride, int n,
+                     float* out, size_t out_stride, int row0, int row1) {
+    const size_t n_super = static_cast<size_t>(w->cols / 256);
+    for (int r = row0; r < row1; r += kRows) {
+        const SplitRows rows = split_rows(w, packed, r);
+        const __m256 left_out = _mm256_load_ps(rows.left_out);
+        for (size_t t = 0; t < static_cast<size_t>(n); ++t) {
+            const Q8Act* xs = x + t * x_stride;
+            const Slack* room = slack + t * x_stride;
+            const auto* g = reinterpret_cast<const Q6KSplit::Group*>(rows.upper);
+            __m256 total = _mm256_setzero_ps();
+            for (size_t i = 0; i < n_super; ++i, ++g) {
+                __m256 acc = _mm256_setzero_ps();
+                __m256 loose = _mm256_setzero_ps();
+                for (int b = 0; b < 8; ++b, ++xs, ++room) {
+                    constexpr size_t kPart = sizeof(*g) / 8;
+                    const size_t ahead = (i * 8 + static_cast<size_t>(b)) * kPart + kAhead;
+                    prefetch(rows.upper + ahead + (ahead < rows.rest ? 0 : rows.skip), kPart);
+                    // Of each half of the block, the sums of x in the lanes that the products have.
+                    __m256i sums = _mm256_maddubs_epi16(_mm256_set1_epi8(1), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(xs->qs)));
+                    sums = _mm256_add_epi16(sums, _mm256_shuffle_epi32(sums, 0x4E));
+                    sums = _mm256_add_epi16(sums, _mm256_shuffle_epi32(sums, 0xB1));
+                    __m256i twice = _mm256_setzero_si256();
+                    repeat<2>([&](auto half) {
+                        __m256i dot = _mm256_setzero_si256();
+                        repeat<4>([&](auto s) {
+                            constexpr int step = half * 4 + s;
+                            dot = add16(dot, _mm256_maddubs_epi16(Q4K::weights(g->qs[b], step), broadcast4(xs->qs + 4 * step)));
+                        });
+                        const __m256i scales = Q6K::scales(*g, b, half);
+                        const __m256i sum = _mm256_madd_epi16(_mm256_permute4x64_epi64(sums, half == 0 ? 0x00 : 0xAA), scales);
+                        twice = _mm256_add_epi32(twice, _mm256_slli_epi32(_mm256_madd_epi16(dot, scales), 3));
+                        twice = _mm256_sub_epi32(twice, _mm256_mullo_epi32(sum, _mm256_set1_epi32(59)));
+                    });
+                    acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(twice), _mm256_set1_ps(0.5f * xs->scale), acc);
+                    // The larger scale of both halves.
+                    __m256i most = _mm256_abs_epi16(_mm256_cvtepi8_epi16(_mm_load_si128(reinterpret_cast<const __m128i*>(g->scales[b]))));
+                    most = _mm256_max_epi16(most, _mm256_shuffle_epi32(most, 0x4E));
+                    most = _mm256_unpacklo_epi16(most, _mm256_setzero_si256());
+                    const __m256 v = _mm256_fmadd_ps(left_out, _mm256_set1_ps(room->slope), _mm256_set1_ps(room->fixed));
+                    loose = _mm256_fmadd_ps(_mm256_cvtepi32_ps(most), v, loose);
+                }
+                const __m256 d = _mm256_load_ps(g->d);
+                const __m256 size = _mm256_mul_ps(_mm256_andnot_ps(_mm256_set1_ps(-0.0f), d), _mm256_set1_ps(1.5f));
+                total = _mm256_fmadd_ps(loose, size, _mm256_fmadd_ps(acc, d, total));
+            }
+            out[t * out_stride + static_cast<size_t>(r - row0)] = highest(total);
+        }
+    }
 }
 
 } // namespace eng

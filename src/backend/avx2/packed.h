@@ -63,5 +63,7 @@ struct SplitRows {
 void packed_slack(const Q8Act* x, uint64_t cols, Slack* out);
 void packed_limits(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride, int n, float* out,
                    size_t out_stride, int row0, int row1);
+void packed_limits_k(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride, int n, float* out,
+                     size_t out_stride, int row0, int row1); // for Q6_K
 
 } // namespace eng

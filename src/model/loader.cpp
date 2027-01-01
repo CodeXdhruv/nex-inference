@@ -228,7 +228,7 @@ Weight Loader::weight(const char* name, uint64_t cols, uint64_t rows, uint64_t f
     }
     w.t.data = w.t.row(first);
     w.t.rows = count;
-    w.t.split = split && w.t.type == TensorType::Q8_0;
+    w.t.split = split && (w.t.type == TensorType::Q8_0 || w.t.type == TensorType::Q6_K);
     const bool expert = std::strstr(name, "_exps") != nullptr;
     const size_t bytes = backend_->pack_bytes != nullptr && (pack_experts_ || !expert) ? backend_->pack_bytes(&w.t) : 0;
     if (bytes != 0 && bytes <= may_pack_) {

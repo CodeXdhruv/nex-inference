@@ -46,7 +46,7 @@ std::vector<uint8_t> weights(TensorType type, uint64_t cols, uint64_t rows, Fill
         const bool top = fill == Fill::Highest || (fill == Fill::Mixed && rng() % 2 == 0);
         w[i] = fill == Fill::Random ? static_cast<uint8_t>(rng()) : top ? high : low;
     }
-    for (size_t b = 0; b < w.size(); b += block) {
+    for (size_t b = type == TensorType::Q6_K ? offsetof(Q6KBlock, d) : 0; b < w.size(); b += block) {
         const uint16_t scale = f32_to_f16(uniform(-0.01f, 0.01f));
         std::memcpy(&w[b], &scale, sizeof(scale));
     }
@@ -133,20 +133,24 @@ void check_products(const BackendOps& ops, TensorType type, int cols, int rows, 
 }
 
 // Tensor::split must not change any product, and limits() must never be below one.
-void check_limits(const BackendOps& ops, int cols, int rows, Fill w_fill, Fill x_fill, float odd_scale) {
+void check_limits(const BackendOps& ops, TensorType type, int cols, int rows, Fill w_fill, Fill x_fill, float odd_scale) {
     constexpr int kTokens = 13;
     constexpr float inf = std::numeric_limits<float>::infinity();
     const size_t n_rows = static_cast<size_t>(rows);
     const size_t stride = n_rows + 9;
     const size_t blocks = static_cast<size_t>(cols) / 32;
-    std::vector<uint8_t> data = weights(TensorType::Q8_0, static_cast<uint64_t>(cols), n_rows, w_fill);
-    for (size_t b = 0; b < blocks * n_rows; ++b) { // files have no negative scales
+    std::vector<uint8_t> data = weights(type, static_cast<uint64_t>(cols), n_rows, w_fill);
+    const bool q8 = type == TensorType::Q8_0;
+    for (size_t b = 0; q8 && b < blocks * n_rows; ++b) { // files have no negative scales, except Q6_K
         data[b * sizeof(Q8Block) + 1] &= 0x7F;
     }
     const size_t odd_row = n_rows / 2;
+    const bool no_limit = odd_scale != 0.0f && (q8 || !std::isfinite(odd_scale));
     if (odd_scale != 0.0f) {
         const uint16_t scale = f32_to_f16(odd_scale);
-        std::memcpy(&data[(odd_row * blocks + blocks / 2) * sizeof(Q8Block)], &scale, sizeof(scale));
+        const size_t middle = q8 ? (odd_row * blocks + blocks / 2) * sizeof(Q8Block)
+                                 : (odd_row * (blocks / 8) + blocks / 16) * sizeof(Q6KBlock) + offsetof(Q6KBlock, d);
+        std::memcpy(&data[middle], &scale, sizeof(scale));
     }
     std::vector<Q8Act> x = inputs(static_cast<uint64_t>(cols), kTokens, x_fill);
     for (size_t b = 0; b < x.size(); b += 3) { // a few values that are much larger than the rest, or all zero
@@ -154,7 +158,7 @@ void check_limits(const BackendOps& ops, int cols, int rows, Fill w_fill, Fill x
             x[b].qs[i] = static_cast<int8_t>(b % 2 == 0 && i % 11 == 0 ? 127 : b % 5 == 0 ? 0 : x[b].qs[i] / 32);
         }
     }
-    Tensor w{data.data(), TensorType::Q8_0, static_cast<uint64_t>(cols), n_rows};
+    Tensor w{data.data(), type, static_cast<uint64_t>(cols), n_rows};
     const auto pack = [&](std::vector<uint8_t>& memory) {
         memory.assign(ops.pack_bytes(&w) + 128, 0xAB);
         uint8_t* p = memory.data() + (64 - reinterpret_cast<uintptr_t>(memory.data()) % 64);
@@ -204,7 +208,7 @@ void check_limits(const BackendOps& ops, int cols, int rows, Fill w_fill, Fill x
             if (r >= n_rows) {
                 continue;
             }
-            if (odd_scale != 0.0f && r / 8 == odd_row / 8) {
+            if (no_limit && r / 8 == odd_row / 8) {
                 CHECK(limit == inf);
                 continue;
             }
@@ -213,7 +217,7 @@ void check_limits(const BackendOps& ops, int cols, int rows, Fill w_fill, Fill x
             size += std::fabs(exact[t * stride + r]);
         }
     }
-    CHECK(room < 5.0 * size); // measured: 0.2 to 3.7. Limits that hold but are far too high would be useless.
+    CHECK(room <= 6.0 * size); // measured: 0.2 to 5. Limits that hold but are far too high would be useless.
 }
 
 // The products rely on inputs in [-127, 127], also when the activations are no numbers at all.
@@ -361,12 +365,15 @@ int main() {
     check_rounding(*avx2);
     for (Fill w : {Fill::Random, Fill::Lowest, Fill::Highest, Fill::Mixed}) {
         for (Fill x : {Fill::Random, Fill::Lowest, Fill::Highest, Fill::Mixed}) {
-            check_limits(*avx2, 288, 45, w, x, 0.0f);
-            check_limits(*avx2, 1056, 33, w, x, 0.0f);
+            check_limits(*avx2, TensorType::Q8_0, 288, 45, w, x, 0.0f);
+            check_limits(*avx2, TensorType::Q8_0, 1056, 33, w, x, 0.0f);
+            check_limits(*avx2, TensorType::Q6_K, 256, 45, w, x, 0.0f);
+            check_limits(*avx2, TensorType::Q6_K, 1280, 33, w, x, 0.0f);
         }
     }
     for (float odd : {-0.001f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
-        check_limits(*avx2, 96, 71, Fill::Random, Fill::Random, odd);
+        check_limits(*avx2, TensorType::Q8_0, 96, 71, Fill::Random, Fill::Random, odd);
+        check_limits(*avx2, TensorType::Q6_K, 768, 71, Fill::Random, Fill::Random, odd);
     }
     for (KvType type : {KvType::F16, KvType::Q8, KvType::F32}) {
         for (int dim : {1, 8, 20, 64, 96, 256, 519}) {

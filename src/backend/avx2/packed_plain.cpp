@@ -596,6 +596,9 @@ void packed_slack(const Q8Act* x, uint64_t cols, Slack* out) {
 
 void packed_limits(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride, int n, float* out,
                    size_t out_stride, int row0, int row1) {
+    if (w->type == TensorType::Q6_K) {
+        return packed_limits_k(w, packed, x, slack, x_stride, n, out, out_stride, row0, row1);
+    }
     for (int r = row0; r < row1; r += kPanel) {
         for_tokens<4, 4>(n, [&](int t, int tokens, auto tile) {
             const size_t at = static_cast<size_t>(t);
