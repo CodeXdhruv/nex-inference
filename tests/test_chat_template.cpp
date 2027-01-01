@@ -86,6 +86,11 @@ void test_prompts() {
     expect("system ignored",
            prompt_of("{% for m in messages %}{% if m.role in ['user', 'assistant'] %}[{{ m.role }}]{{ m.content }}{% endif %}{% endfor %}", {kLong}),
            "[user]Be brief.\n\nHi[assistant]Hello![user]Bye");
+    // Without a next message of the user, the system message becomes one.
+    expect("only system",
+           prompt_of("{% for m in messages %}{% if m.role == 'user' %}[user]{{ m.content }}{% endif %}{% endfor %}{# system #}",
+                     {R"({"system": "Say hello."})"}),
+           "[user]Say hello.");
     // One that wants content in parts.
     expect("parts",
            prompt_of("{% for m in messages %}[{{ m.role }}]{% for p in m.content %}{% if p.type == 'text' %}{{ p.text }}{% endif %}"

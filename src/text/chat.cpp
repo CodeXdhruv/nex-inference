@@ -78,12 +78,16 @@ Value adapt(Arena& arena, const Value& messages, bool in_parts, bool merge_syste
             continue;
         }
         std::string text(content->str());
+        bool alone = false; // a system message that no message of the user follows
         if (merge_system) {
             if (role->str() == "system") {
-                system += text + "\n\n";
-                continue;
+                alone = i + 1 == messages.list->size;
+                if (!alone) {
+                    system += text + "\n\n";
+                    continue;
+                }
             }
-            if (role->str() == "user") {
+            if (alone || role->str() == "user") {
                 text = system + text;
                 system.clear();
             }
@@ -91,6 +95,9 @@ Value adapt(Arena& arena, const Value& messages, bool in_parts, bool merge_syste
         Value changed = make_list(arena, Type::Dict);
         for (uint32_t k = 0; k < m.list->size; k += 2) {
             set(arena, changed, m.list->at[k].str(), m.list->at[k + 1]);
+        }
+        if (alone) {
+            set(arena, changed, "role", Value::string("user"));
         }
         Value v = Value::string(arena.copy(text));
         if (in_parts) {
@@ -110,8 +117,12 @@ Value adapt(Arena& arena, const Value& messages, bool in_parts, bool merge_syste
 // and some drop system messages without ever mentioning them. Only the start is compared, as templates may
 // take switches like /no_think out of the text.
 bool complete(std::string_view source, const Value& messages, std::string_view prompt) {
+    const uint32_t n = messages.list->size;
+    const Value* last = n != 0 ? messages.list->at[n - 1].find("role") : nullptr;
     for (const std::string_view role : {"system", "user"}) {
-        for (uint32_t i = has(source, role) && role == "system" ? 0 : messages.list->size; i > 0; --i) {
+        // Who mentions system messages writes them, but perhaps only in front of a message of the user.
+        const bool trusted = role == "system" && has(source, role) && (last == nullptr || last->str() != role);
+        for (uint32_t i = trusted ? 0 : n; i > 0; --i) {
             const Value& m = messages.list->at[i - 1];
             const Value* content = m.find("content");
             if (const Value* r = m.find("role"); r != nullptr && r->str() == role && content != nullptr) {
