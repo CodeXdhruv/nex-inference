@@ -357,7 +357,7 @@ std::string Tokenizer::decode_token(uint32_t id, bool special) const {
             out += "0123456789abcdef"[static_cast<uint8_t>(b) >> 4];
             out += "0123456789abcdef"[b & 15];
         }
-        out.append(text).append("]");
+        out.append(text.size() <= 256 ? text : std::string_view()).append("]"); // once for each character
     }
     return out;
 }

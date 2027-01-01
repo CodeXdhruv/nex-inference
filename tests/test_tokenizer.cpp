@@ -453,9 +453,13 @@ void test_refused() {
 // Vocabularies and texts made to take long or to use much memory.
 void test_hostile() {
     Vocab v = Vocab::bytes("spark2_5");
+    std::string wide;
+    for (int i = 0; i < 3000; ++i) wide += "\u4E2D";
+    const uint32_t foreign = v.add(wide);
     const uint32_t longest = v.add(std::string(512, 'b'), Control);
     v.add(std::string(513, 'c'), Control);
     const Tokenizer t = v.build();
+    CHECK(t.decode_token(foreign).size() < 100000); // once had the whole token for each of its characters
     CHECK(t.encode(std::string(512, 'b')) == Ids{longest});
     CHECK(t.encode(std::string(513, 'c')).size() == 513); // too long to be looked for at every place
 
