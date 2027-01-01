@@ -253,6 +253,7 @@ int run_command(Options& o) {
     } else if (!read_all(stdin, prompt)) {
         return fail("cannot read the prompt");
     }
+    prompt.erase(std::remove(prompt.begin(), prompt.end(), '\0'), prompt.end()); // it would end the prompt
     while (words == 1 && !o.raw && !prompt.empty() && prompt.back() == '\n') { // the end of the last line of a file
         prompt.pop_back();
     }
@@ -285,8 +286,11 @@ bool read_line(std::string& out, bool prompts) {
         bool any = false;
         int c = 0;
         while ((c = std::getchar()) != EOF && c != '\n') {
-            out += static_cast<char>(c);
+            out.append(c != '\0' ? 1 : 0, static_cast<char>(c));
             any = true;
+        }
+        if (!out.empty() && out.back() == '\r') { // a file from Windows
+            out.pop_back();
         }
         if (c == EOF && !any) {
             return !out.empty();
