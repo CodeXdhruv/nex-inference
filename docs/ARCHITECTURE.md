@@ -12,7 +12,7 @@
 
 A layer calls only layers below it, with one exception: the code that loads a block sits next to the code that runs it, so
 ops use the loader of the model layer, and the state and thread pool of the runtime. Bindings use only the C API, and so do the
-programs, except for the JSON code, `nex info` and `nex bench`.
+programs, except for the JSON code, `nex list`, `nex info` and `nex bench`.
 
 ### Layout
     include/engine.h
