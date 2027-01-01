@@ -45,7 +45,7 @@ constexpr Flag kFlags[] = {
     {RepeatPenalty, kText, "repeat-penalty", "X", "make recent tokens less likely, 0.01 to 100, 1 = off"},
     {Seed, kText, "seed", "N", "make sampling repeatable"},
     {Stop, kText, "stop", "TEXT", "end the answer at this text; may be given several times"},
-    {Json, kChat, "json", nullptr, "answer with valid JSON only"},
+    {Json, kChat, "json", nullptr, "answer with valid JSON only; --stop has no effect then"},
     {System, kChat, "system", "TEXT", "system message"},
     {PromptFile, kRun, "prompt-file", "PATH", "read the prompt from a file, - = standard input"},
     {Raw, kChat, "raw", nullptr, "continue the text as it is, without the chat template"},

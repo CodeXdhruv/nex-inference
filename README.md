@@ -48,7 +48,7 @@ The exit status is 0 after an answer, 1 if something failed, 2 if the command li
 | `--system TEXT` | system message |
 | `--think`, `--no-think` | ask the model to reason first, or not to, if its template knows the difference |
 | `--show-thinking`, `--hide-thinking` | print the reasoning or not; default: only on a terminal, dimmed |
-| `--json` | the answer is valid JSON |
+| `--json` | the answer is valid JSON; `--stop` has no effect then |
 | `--draft N\|auto\|off` | guess tokens ahead from the text so far and check them together |
 | `--kv f16\|q8` | precision of the KV cache |
 | `--raw` | continue the text without the chat template |
