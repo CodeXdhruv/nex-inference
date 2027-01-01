@@ -264,6 +264,9 @@ bool read_api_request(std::string_view body, bool chat, const eng_params& defaul
 
     f.integer("max_tokens", -1, UINT32_MAX, p.max_tokens); // -1: no limit
     f.integer("max_completion_tokens", -1, UINT32_MAX, p.max_tokens);
+    if (p.max_tokens == 0) { // the engine would take it for no limit
+        f.wrong("max_tokens", "at least 1, or -1 for no limit");
+    }
     f.number("temperature", 0.0, 100.0, p.temperature);
     f.number("top_p", 0.0, 1.0, p.top_p);
     f.number("min_p", 0.0, 1.0, p.min_p);

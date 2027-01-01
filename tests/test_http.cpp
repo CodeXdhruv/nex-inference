@@ -114,7 +114,7 @@ void test_requests() {
     CHECK(error_of(R"({"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {}}]}]})").find("'content'") != std::string::npos);
     constexpr const char* bad[][2] = {
         {"temperature", "-1"}, {"temperature", "\"1\""}, {"temperature", "1e30"}, {"top_p", "1.5"}, {"max_tokens", "1.5"}, {"max_tokens", "1e99"},
-        {"max_tokens", "-5"}, {"top_k", "true"}, {"seed", "1e19"}, {"stream", "1"}, {"n", "2"}, {"logprobs", "true"}, {"logprobs", "3"}, {"stop", "5"},
+        {"max_tokens", "-5"}, {"max_tokens", "0"}, {"top_k", "true"}, {"seed", "1e19"}, {"stream", "1"}, {"n", "2"}, {"logprobs", "true"}, {"logprobs", "3"}, {"stop", "5"},
         {"stop", "[1]"}, {"response_format", "{\"type\": \"json_schema\"}"}, {"tools", "[{}]"}};
     for (const auto& [name, value] : bad) {
         const std::string body = std::string(R"({"messages": [{"role": "user", "content": "x"}], ")") + name + "\": " + value + "}";
