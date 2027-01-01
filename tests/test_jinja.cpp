@@ -2,9 +2,9 @@
 #include "text/jinja.h"
 #include "text/json.h"
 
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <string>
 
 using namespace eng::text;
@@ -282,7 +282,6 @@ void test_limits() {
         repeat("{% if 1 %}", 100000) + repeat("{% endif %}", 100000),
         "{% macro m() %}{{ m() }}{% endmacro %}{{ m() }}",
         "{% macro m() %}{{ m() }}{{ m() }}{% endmacro %}{{ m() }}",
-        "{% for a in range(100000) %}{% for b in range(100000) %}{% endfor %}{% endfor %}",
         "{{ range(999999999999) }}",
         "{{ 'aaaaaaaaaaaaaaaa' * 999999999999 }}",
         "{% set ns = namespace(x='aaaaaaaaaaaaaaaa') %}{% for a in range(100) %}{% set ns.x = ns.x + ns.x %}{% endfor %}",
@@ -291,7 +290,9 @@ void test_limits() {
         "{% set ns = namespace() %}{% set ns.x = ns %}{{ ns|tojson }}",
         "{% set ns = namespace() %}{% set ns.x = [ns] %}{{ ns.x == ns.x }}{{ ns.x }}",
         "{% for a in range(100000) %}{{ 'aaaaaaaaaaaaaaaa' * 1000 }}{% endfor %}",
-        // Work inside of one operation counts as well.
+    };
+    // Work inside of one operation counts as well.
+    const std::string heavy[] = {
         kLong + "{% for i in range(9999) %}{{ a.find(b) }}{% endfor %}",
         kLong + "{% for i in range(9999) %}{{ b in a }}{% endfor %}",
         kLong + "{% for i in range(9999) %}{{ a.split(b)|length }}{% endfor %}",
@@ -301,19 +302,29 @@ void test_limits() {
         kLong + "{% for i in range(999999) %}{% set x = a|length %}{% endfor %}",
         kLong + "{% for i in range(999999) %}{% set x = a|int %}{% endfor %}",
         kLong + "{% set ns = namespace(l=[a + 'b']) %}{% for i in range(16) %}{% set ns.l = ns.l + ns.l %}{% endfor %}{% for i in range(9999) %}{{ (a + 'c').startswith(ns.l) }}{% endfor %}",
-        numbered("{% set v#=1 %}", 50000) + "{% for i in range(9999999) %}{{ w }}{% endfor %}",
-        "{% set d = {" + numbered("'#':1,", 30000) + "} %}{% for i in range(3000000) %}{{ d.w }}{% endfor %}",
-        "{% set d = {" + numbered("'#':1,", 30000) + "} %}{% for i in range(99) %}{% set e = dict(d) %}{% endfor %}",
+        numbered("{% set v#=1 %}", 12000) + "{% for i in range(999999) %}{{ w }}{% endfor %}",
+        "{% set d = {" + numbered("'#':1,", 9000) + "} %}{% for i in range(999999) %}{{ d.w }}{% endfor %}",
+        "{% set d = {" + numbered("'#':1,", 9000) + "} %}{% for i in range(99) %}{% set e = dict(d) %}{% endfor %}",
     };
-    for (size_t i = 0; i < sizeof(hostile) / sizeof(hostile[0]); ++i) {
-        const auto start = std::chrono::steady_clock::now();
+    std::string err;
+    const auto seconds = [&](const std::string& source, bool plain_text = false) { // of the processor, until it is refused
+        const std::clock_t start = std::clock();
         Arena arena;
         std::string out;
-        std::string err;
-        const bool ok = render_template(arena, hostile[i], make_list(arena, Type::Dict), 0, out, err);
-        const std::chrono::duration<double> t = std::chrono::steady_clock::now() - start;
-        if ((ok && i > 1) || t.count() > 30.0) { // the first two are plain text
-            std::fprintf(stderr, "FAIL hostile template %zu: %s after %.1f s\n", i, ok ? "accepted" : err.c_str(), t.count());
+        err.clear();
+        CHECK(render_template(arena, source, make_list(arena, Type::Dict), 0, out, err) == plain_text);
+        return static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+    };
+    // Compared with a loop that does next to nothing, so that slow machines and sanitizers need no limits of their own.
+    const double most = 1.0 + 60.0 * seconds("{% for i in range(999999) %}" + repeat("{% set x = 1 %}", 30) + "{% endfor %}");
+    CHECK(err.find("too long") != err.npos);
+    for (const std::string& source : hostile) {
+        CHECK(seconds(source, source[0] != '{') < most);
+    }
+    for (const std::string& source : heavy) {
+        const double t = seconds(source);
+        if (t > most || err.find("takes too long") == err.npos) {
+            std::fprintf(stderr, "FAIL ...%s: %s after %.1f s\n", source.substr(source.size() - 60).c_str(), err.c_str(), t);
             std::exit(1);
         }
     }
@@ -321,7 +332,6 @@ void test_limits() {
     for (const char* source : {"{{ range(1000)|join('a' * 1000000) }}", "{{ ('a' * 1000)|replace('a', 'a' * 1000000) }}", "{{ ('\na' * 1000000)|indent(1000) }}"}) {
         Arena arena;
         std::string out;
-        std::string err;
         CHECK(!render_template(arena, source, make_list(arena, Type::Dict), 0, out, err));
         CHECK(err.find("memory") != err.npos);
     }

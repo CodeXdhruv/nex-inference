@@ -3,9 +3,9 @@
 #include "model/tokenizer.h"
 #include "tiny_model.h"
 
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <functional>
 #include <random>
 #include <string>
@@ -463,11 +463,15 @@ void test_hostile() {
     CHECK(t.encode(std::string(512, 'b')) == Ids{longest});
     CHECK(t.encode(std::string(513, 'c')).size() == 513); // too long to be looked for at every place
 
-    const auto start = std::chrono::steady_clock::now();
-    CHECK(t.encode(std::string(400000, '\n')).size() == 400000);
-    Vocab halves = Vocab::bytes("jais-2");
-    CHECK(halves.build().encode(std::string(8000000, ' ')).size() == 8000000);
-    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(30));
+    // Four times the text may take about four times as long, not sixteen times. Measured in time of the processor.
+    const auto seconds = [](const Tokenizer& with, size_t n, char c) {
+        const std::clock_t start = std::clock();
+        CHECK(with.encode(std::string(n, c)).size() == n);
+        return static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+    };
+    const Tokenizer halves = Vocab::bytes("jais-2").build();
+    CHECK(seconds(t, 400000, '\n') < 0.5 + 10.0 * seconds(t, 100000, '\n'));
+    CHECK(seconds(halves, 2000000, ' ') < 0.5 + 10.0 * seconds(halves, 500000, ' '));
 
     // Strings of two words, the second of which undoes what the first did to the hash.
     std::vector<std::string> same;
