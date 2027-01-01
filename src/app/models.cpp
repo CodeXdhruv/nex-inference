@@ -229,6 +229,11 @@ std::vector<FoundModel> find_models() {
         const int order = a.name.compare(b.name);
         return order < 0 || (order == 0 && a.path < b.path);
     });
+    for (size_t i = 1; i < f.models.size(); ++i) {
+        if (f.models[i].name == f.models[i - 1].name) {
+            f.models[i].shares_name = f.models[i - 1].shares_name = true;
+        }
+    }
     return std::move(f.models);
 }
 
@@ -241,15 +246,19 @@ bool resolve_model(const std::string& name, FoundModel& out, std::string& err) {
         return true;
     }
     const std::vector<FoundModel> all = find_models();
-    std::vector<const FoundModel*> fits;
+    const std::string wanted = lower(name);
+    std::vector<const FoundModel*> fits; // those that fit best
+    int best = 1;
     for (const FoundModel& m : all) {
         const std::string known = lower(m.name);
-        if (known == lower(name) || known == lower(name) + ":latest") {
-            out = m;
-            return true;
+        const int fit = m.name == name ? 4 : known == wanted ? 3 : known == wanted + ":latest" ? 2 : !name.empty() && known.find(wanted) != known.npos;
+        // Copies of a model in several places count as one.
+        const auto same = [&](const FoundModel* f) { return f->id == m.id || (f->name == m.name && f->size == m.size); };
+        if (fit > best) {
+            fits.clear();
+            best = fit;
         }
-        const auto same_file = [&](const FoundModel* f) { return f->id == m.id; };
-        if (known.find(lower(name)) != known.npos && std::none_of(fits.begin(), fits.end(), same_file)) {
+        if (fit == best && std::none_of(fits.begin(), fits.end(), same)) {
             fits.push_back(&m);
         }
     }
@@ -259,7 +268,7 @@ bool resolve_model(const std::string& name, FoundModel& out, std::string& err) {
     }
     err = fits.empty() ? "no model \"" + name + "\", see nex list" : "\"" + name + "\" could be";
     for (const FoundModel* m : fits) {
-        err += (m == fits[0] ? " " : ", ") + m->name;
+        err += (m == fits[0] ? " " : ", ") + (m->shares_name ? m->path : m->name);
     }
     return false;
 }

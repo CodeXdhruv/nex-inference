@@ -343,10 +343,11 @@ int list_command() {
     }
     std::printf("%-*s  %8s  %-8s  %s\n", static_cast<int>(width), "NAME", "SIZE", "WEIGHTS", "ARCHITECTURE");
     for (const FoundModel& m : models) {
-        std::printf("%-*s  %8s  %-8s  %s\n", static_cast<int>(width), plain(m.name).c_str(), size_text(m.size).c_str(), m.type.c_str(),
+        std::printf("%-*s  %8s  %-8s  %s%s\n", static_cast<int>(width), plain(m.name).c_str(), size_text(m.size).c_str(), m.type.c_str(),
                     m.arch.empty()                       ? "not a readable GGUF file"
                     : eng::find_arch(m.arch) == nullptr ? (plain(m.arch) + " (not supported)").c_str()
-                                                         : m.arch.c_str());
+                                                         : m.arch.c_str(),
+                    m.shares_name ? ("  " + plain(m.path)).c_str() : "");
     }
     return 0;
 }
