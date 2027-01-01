@@ -1,7 +1,11 @@
 // Minimal Swift wrapper over the `eng` C ABI (`include/engine.h`).
 //
-// Assumes the C header `include/engine.h` is exposed to Swift via a module map
-// or bridging header so `eng_*` symbols are directly visible.
+// The Swift package gets the C header `include/engine.h` from the module CEng. A project that
+// takes only this file can use a bridging header.
+
+#if canImport(CEng)
+import CEng
+#endif
 
 /// Error codes returned by `eng_*` functions, paired with `eng_last_error()`.
 public enum NexError: Error, CustomStringConvertible {

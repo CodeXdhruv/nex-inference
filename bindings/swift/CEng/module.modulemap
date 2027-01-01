@@ -1,0 +1,5 @@
+module CEng {
+    header "shim.h"
+    link "eng"
+    export *
+}

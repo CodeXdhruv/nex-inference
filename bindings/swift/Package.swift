@@ -1,10 +1,9 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
-// Minimal SwiftPM manifest exposing `NexEngine`.
-// Wraps `NexEngine.swift` over the C ABI in `../../include/engine.h`.
-// Consumers should expose `include/engine.h` via a module map or bridging
-// header and link against the prebuilt `eng` library (or XCFramework).
+// `NexEngine.swift` over the C API in `../../include/engine.h`, which it sees as the module CEng.
+// The linker of the program must find the prebuilt library, libeng.a (for example `-L ../../build`), and needs the
+// C++ library (`-lc++`) and, unless it was built without Metal, the frameworks Metal and Foundation.
 let package = Package(
     name: "NexEngine",
     platforms: [
@@ -20,15 +19,11 @@ let package = Package(
     targets: [
         .target(
             name: "NexEngine",
+            dependencies: ["CEng"],
             path: ".",
-            exclude: ["Package.swift"],
-            sources: ["NexEngine.swift"],
-            cSettings: [
-                .headerSearchPath("../../include"),
-            ],
-            linkerSettings: [
-                .linkedLibrary("eng"),
-            ]
+            exclude: ["Package.swift", "CEng"],
+            sources: ["NexEngine.swift"]
         ),
+        .systemLibrary(name: "CEng", path: "CEng"),
     ]
 )
