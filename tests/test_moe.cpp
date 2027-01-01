@@ -353,14 +353,26 @@ void test_choice() {
     }
     CHECK(largest_difference(float_logits(two), chosen) < 1e-5f);
 
+    // In groups of two the pair 2 and 3 wins, although 1 and 5 are better on their own.
+    tiny::File grouped = f;
+    grouped.random("blk.1.exp_probs_b.bias", {kExperts}, 1.0f);
+    set(grouped.tensors["blk.1.exp_probs_b.bias"], {0.0f, 0.0f, 9.0f, 9.0f, 0.0f, 0.0f});
+    const std::vector<float> pair = float_logits(grouped);
+    set(grouped.tensors["blk.1.exp_probs_b.bias"], {0.0f, 20.0f, 15.0f, 15.0f, 0.0f, 25.0f});
+    CHECK(largest_difference(float_logits(grouped), pair) > 1e-3f);
+    grouped.u32("llama.expert_group_count", 3);
+    grouped.u32("llama.expert_group_used_count", 1);
+    CHECK(largest_difference(float_logits(grouped), pair) < 1e-5f);
+
     // Nonsense from the router still picks experts that exist.
-    tiny::File bad = f;
-    set(bad.tensors["blk.1.ffn_gate_inp.weight"], std::vector<float>(kEmbd * kExperts, std::numeric_limits<float>::quiet_NaN()));
-    Model m;
-    load(m, bad);
-    Executor exec;
-    init(exec, m);
-    all_logits(exec, some_tokens(20));
+    for (tiny::File bad : {f, grouped}) {
+        set(bad.tensors["blk.1.ffn_gate_inp.weight"], std::vector<float>(kEmbd * kExperts, std::numeric_limits<float>::quiet_NaN()));
+        Model m;
+        load(m, bad);
+        Executor exec;
+        init(exec, m);
+        all_logits(exec, some_tokens(20));
+    }
 }
 
 // A layer that reads the keys and values of another one gives what the same matrices of its own would give,
@@ -463,6 +475,14 @@ void test_bad_files() {
     refused(moe, "expert_count", number("llama.expert_count", 0xFFFFFFFFu));
     refused(moe, "expected [64, 5]", number("llama.expert_count", kExperts - 1));
     refused(moe, "expected [64, 7]", number("llama.expert_count", kExperts + 1));
+    for (const auto& [groups, best] : {std::pair<uint32_t, uint32_t>{4, 1}, {2, 0}, {2, 3}, {6, 3}, {0xFFFFFFFFu, 1}}) {
+        const std::pair<uint32_t, uint32_t> g{groups, best};
+        refused(moe, "expert_group_count", [g](tiny::File& f) {
+            f.u32("llama.expert_group_count", g.first);
+            f.u32("llama.expert_group_used_count", g.second);
+        });
+    }
+    refused(moe, "expert_group_used_count", number("llama.expert_group_count", 3));
     refused(moe, "expert_gating_func", number("llama.expert_gating_func", 7));
     refused(moe, "expert_weights_norm", number("llama.expert_weights_norm", 1)); // not a bool
     refused(moe, "expert_weights_scale", [](tiny::File& f) { f.f32("llama.expert_weights_scale", INFINITY); });

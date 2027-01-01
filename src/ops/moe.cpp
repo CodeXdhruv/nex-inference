@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace eng {
@@ -49,6 +50,8 @@ struct Moe final : Ffn {
     bool early_router = false; // the router reads Pass::layer_input()
 
     int n_used = 0;
+    int n_groups = 1;      // experts come in groups of equal size
+    int n_groups_used = 1; // and are chosen from the best of them only
     bool sigmoid = false;
     bool norm_weights = false;
     bool weigh_input = false; // the weight of an expert multiplies its input
@@ -63,10 +66,36 @@ struct Moe final : Ffn {
 
 private:
     void choose(const float* logits, float* probs, int* picks, float* weights) const;
+    template <typename Score>
+    bool in_best_groups(int expert, const Score& score) const;
     void add_down(const Pass& p, const Group& g, const Share* shares, int row0, int row1, const float* f, const Q8Act* q,
                   float* work, float* out) const;
     int group(const int* picks, const float* weights, int n, Share* shares, Group* groups, int* counts) const;
 };
+
+// Groups compete with the sum of the scores of their two best experts.
+template <typename Score>
+bool Moe::in_best_groups(int expert, const Score& score) const {
+    const int size = static_cast<int>(experts.size()) / n_groups;
+    const auto strength = [&](int g) {
+        float best = -std::numeric_limits<float>::infinity();
+        float second = best;
+        for (int e = g * size; e < (g + 1) * size; ++e) {
+            const float s = score(e);
+            second = std::max(second, std::min(s, best));
+            best = std::max(best, s);
+        }
+        return best + second;
+    };
+    const int own = expert / size;
+    const float s = strength(own);
+    int better = 0;
+    for (int g = 0; g < n_groups; ++g) {
+        const float other = strength(g);
+        better += other > s || (other == s && g < own);
+    }
+    return better < n_groups_used;
+}
 
 // The n_used experts of one token, best first, and their weights.
 void Moe::choose(const float* logits, float* probs, int* picks, float* weights) const {
@@ -78,13 +107,22 @@ void Moe::choose(const float* logits, float* probs, int* picks, float* weights) 
         sum += probs[e];
     }
     const float inv = sigmoid ? 1.0f : 1.0f / sum;
-    // Without a bias the logits give the same order, also where probabilities round to the same number.
+    // Without a bias the logits give the same order, also where probabilities round to the same number. But the
+    // order of groups is that of sums.
     const auto score = [&](int e) {
-        return favour == nullptr ? logits[e] : (favour_logits ? logits[e] : probs[e] * inv) + favour[e];
+        const bool by_logit = favour_logits || (favour == nullptr && n_groups == 1);
+        return (by_logit ? logits[e] : probs[e] * inv) + (favour != nullptr ? favour[e] : 0.0f);
     };
 
     int found = 0;
+    bool allowed = true;
     for (int e = 0; e < n; ++e) {
+        if (n_groups > 1 && e % (n / n_groups) == 0) {
+            allowed = in_best_groups(e, score);
+        }
+        if (!allowed) {
+            continue;
+        }
         const float s = score(e);
         if (found == n_used && !(s > score(picks[found - 1]))) {
             continue;
@@ -372,8 +410,16 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
     m->norm_weights = f.flag("expert_weights_norm", arch.norm_expert_weights);
     const float scale = f.f32("expert_weights_scale", 0.0f);
     m->weight_scale = scale != 0.0f ? scale : 1.0f;
-    if (f.u32("expert_group_count", 0) > 1) {
-        f.fail("choosing experts by groups is not supported");
+    if (const uint32_t groups = f.u32("expert_group_count", 0); groups > 1) {
+        const uint32_t best = f.u32("expert_group_used_count");
+        if (f.ok() && (count % groups != 0 || count == groups || best == 0 || best > groups || used > count / groups * best)) {
+            f.fail("invalid expert_group_count or expert_group_used_count");
+        }
+        if (arch.favour_logits || arch.weigh_input) { // nobody knows what scores they would compare
+            f.fail("choosing experts by groups is not supported for this architecture");
+        }
+        m->n_groups = static_cast<int>(groups);
+        m->n_groups_used = static_cast<int>(best);
     }
 
     // [cols, rows, experts]; the gate and up matrices of an expert may be one, gate rows first.
