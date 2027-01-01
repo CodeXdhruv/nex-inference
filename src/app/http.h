@@ -31,12 +31,16 @@ public:
 
 private:
     int read_head(std::string_view head);
+    int add_chunks(std::string_view data);
 
     size_t max_body_;
-    std::string raw_; // the head, until it is complete
+    std::string raw_; // the head until it is complete; then a line between chunks, and what follows the last one
     bool in_body_ = false;
     bool expects_continue_ = false;
-    size_t length_ = 0;
+    bool chunked_ = false;
+    bool last_chunk_ = false;
+    bool complete_ = false; // the body in chunks
+    size_t length_ = 0; // of the body, or what is left of a chunk and the line break behind it
     int status_ = 0;
 };
 

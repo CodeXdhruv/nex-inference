@@ -357,7 +357,7 @@ struct Server::Impl {
             }
         }
         if (reader.status() != 0) {
-            const char* why = reader.status() == 411 ? "a Content-Length is needed; bodies in chunks are not supported" : "the request is malformed or too large";
+            const char* why = reader.status() == 411 ? "a Content-Length is needed" : "the request is malformed or too large";
             socket.reply(reader.status(), error_json(reader.status(), why));
         } else {
             route(socket, reader.request);

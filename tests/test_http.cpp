@@ -48,7 +48,6 @@ void test_reader() {
     CHECK(status_of("POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n", 9) == 400);
     CHECK(status_of("POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", 9) == 400);
     CHECK(status_of("POST / HTTP/1.1\r\n\r\n", 9) == 411);
-    CHECK(status_of("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", 9) == 411);
     CHECK(status_of("GET / HTTP/1.1\r\nno colon\r\n\r\n", 9) == 400);
     for (const char* bad : {"\r\n\r\n", "GET\r\n\r\n", "GET /\r\n\r\n", "GET x HTTP/1.1\r\n\r\n", " / HTTP/1.1\r\n\r\n", "GET  HTTP/1.1\r\n\r\n"}) {
         CHECK(status_of(bad, 100) == 400);
@@ -60,6 +59,42 @@ void test_reader() {
     CHECK(!r.add("POST / HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n"));
     CHECK(r.wants_continue() && !r.wants_continue());
     CHECK(r.add("x") && r.status() == 0);
+}
+
+void test_chunks() {
+    const std::string head = "POST / HTTP/1.1\r\nTransfer-Encoding: Chunked\r\n\r\n";
+    const std::string sixteen = "0123456789\r\nab\r\n"; // the line breaks are part of it
+    for (const size_t size : {1, 2, 3, 7, 1000}) {
+        HttpRequest r;
+        CHECK(status_of(head + "5\r\nhello\r\n010;a=\"b\"\r\n" + sixteen + "\r\nA\r\n          \r\n0\r\n\r\nmore", size, &r) == 0);
+        CHECK(r.method == "POST" && r.body == "hello" + sixteen + std::string(10, ' '));
+        CHECK(status_of(head + "0;x\r\nDigest: 1\r\nA: b\r\n\r\n", size, &r) == 0 && r.body.empty());
+        for (const char* bad : {"\r\n", "x\r\n", "-1\r\n", "+1\r\n", " 1\r\n", "1 \r\n", "0x1\r\n", "1\n", "1\ra\n", ";\r\n", "1\r\nab\r\n", "2\r\na\r\n\r\n",
+                                "1\r\na\n", "1\r\na1\r\n", "123456789\r\n", "ffffffffffffffffffff\r\n", "0\r\na\n"}) {
+            CHECK(status_of(head + bad, size) == 400);
+        }
+        // The limit holds for all chunks together.
+        const std::string part = "1f4\r\n" + std::string(500, 'a') + "\r\n";
+        CHECK(status_of(head + part + part + "0\r\n\r\n", size, &r) == 0 && r.body.size() == 1000);
+        CHECK(status_of(head + part + part + "1\r\n", size) == 413);
+        CHECK(status_of(head + "3e9\r\n", size) == 413);
+        CHECK(status_of(head + "ffffffff\r\n", size) == 413);
+    }
+    const std::string whole = head + "1\r\na\r\n0\r\n\r\n";
+    for (size_t n = 0; n < whole.size(); ++n) {
+        CHECK(status_of(whole.substr(0, n), 5) == -1);
+    }
+    CHECK(status_of(head + "1;" + std::string(20000, 'a'), 100) == 400);
+    CHECK(status_of(head + "0\r\nA: " + std::string(20000, 'a'), 100) == 400);
+    // Two lengths, or none that is understood.
+    for (const char* fields : {"Transfer-Encoding: chunked\r\nContent-Length: 5", "Content-Length: 5\r\nTransfer-Encoding: chunked",
+                               "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked", "Transfer-Encoding: gzip, chunked", "Transfer-Encoding: gzip",
+                               "Transfer-Encoding: chunked, chunked", "Transfer-Encoding:"}) {
+        CHECK(status_of("POST / HTTP/1.1\r\n" + std::string(fields) + "\r\n\r\n0\r\n\r\n", 9) == 400);
+    }
+    RequestReader r(1000);
+    CHECK(!r.add("POST / HTTP/1.1\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n"));
+    CHECK(r.wants_continue() && !r.add("1\r\nx\r\n") && !r.wants_continue() && r.add("0\r\n\r\n") && r.request.body == "x");
 }
 
 eng_params defaults() {
@@ -172,6 +207,7 @@ void test_writer() {
 
 int main() {
     test_reader();
+    test_chunks();
     test_requests();
     test_writer();
     std::printf("HTTP tests passed\n");

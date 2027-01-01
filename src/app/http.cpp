@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace eng::app {
 
@@ -81,18 +82,63 @@ int RequestReader::read_head(std::string_view head) {
             length_ = n;
             has_length = true;
         } else if (same_word(name, "transfer-encoding")) {
-            return 411;
+            if (chunked_ || !same_word(value, "chunked")) {
+                return 400;
+            }
+            chunked_ = true;
         } else if (same_word(name, "expect")) {
             expects_continue_ = same_word(value, "100-continue");
         }
     }
-    if (request.method == "POST" && !has_length) {
+    if (has_length && chunked_) {
+        return 400;
+    }
+    if (request.method == "POST" && !has_length && !chunked_) {
         return 411;
     }
     return length_ > max_body_ ? 413 : 0;
 }
 
+// Every chunk has its size in hexadecimal on a line of its own, and a line break behind it. Size 0 is the end; fields may
+// follow, up to an empty line. Those and extensions behind a size are skipped. Returns the status of the error, or 0.
+int RequestReader::add_chunks(std::string_view data) {
+    for (size_t i = 0; i < data.size() && !complete_; ++i) {
+        if (length_ > 2) {
+            request.body += data[i];
+            --length_;
+            continue;
+        }
+        raw_ += data[i];
+        const size_t size = raw_.size();
+        if (data[i] != '\n' && size <= kMaxHead) {
+            continue;
+        }
+        if (size < 2 || raw_[size - 2] != '\r' || (length_ != 0 && size != 2)) {
+            return 400;
+        }
+        if (length_ != 0) {
+            length_ = 0;
+        } else if (last_chunk_) {
+            complete_ = size == 2;
+        } else {
+            const size_t digits = raw_.find_first_not_of("0123456789abcdefABCDEF");
+            if (digits == 0 || digits > 8 || (raw_[digits] != ';' && raw_[digits] != '\r')) {
+                return 400;
+            }
+            length_ = std::strtoul(raw_.c_str(), nullptr, 16);
+            if (length_ > max_body_ - request.body.size()) {
+                return 413;
+            }
+            last_chunk_ = length_ == 0;
+            length_ += last_chunk_ ? 0 : 2;
+        }
+        raw_.clear();
+    }
+    return 0;
+}
+
 bool RequestReader::add(std::string_view data) {
+    std::string rest; // what comes with the end of the head
     if (!in_body_) {
         // The end of the head may be split between two pieces.
         const size_t from = raw_.size() > 3 ? raw_.size() - 3 : 0;
@@ -107,11 +153,15 @@ bool RequestReader::add(std::string_view data) {
             return true;
         }
         in_body_ = true;
-        request.body = raw_.substr(end + 4);
-        raw_ = {};
-    } else {
-        request.body += data;
+        rest = raw_.substr(end + 4);
+        raw_.clear();
+        data = rest;
     }
+    if (chunked_) {
+        status_ = add_chunks(data);
+        return complete_ || status_ != 0;
+    }
+    request.body += data;
     if (request.body.size() < length_) {
         return false;
     }

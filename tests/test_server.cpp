@@ -97,7 +97,7 @@ void test_answers(uint16_t port) {
     CHECK(status_of(ask(port, post("/v1/chat/completions", "{"))) == 400);
     CHECK(status_of(ask(port, "nonsense\r\n\r\n")) == 400);
     CHECK(status_of(ask(port, "POST /v1/completions HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n")) == 413);
-    CHECK(ask(port, "POST /v1/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").find("Content-Length is needed") != std::string::npos);
+    CHECK(ask(port, "POST /v1/completions HTTP/1.1\r\n\r\n").find("Content-Length is needed") != std::string::npos);
 
     const std::string whole = ask(port, chat("\"max_tokens\": 30"));
     CHECK(status_of(whole) == 200);
@@ -131,6 +131,9 @@ void test_answers(uint16_t port) {
 
     const std::string plain = ask(port, post("/v1/completions", "{\"prompt\": \"abc\", \"max_tokens\": 5, \"temperature\": 0}"));
     CHECK(status_of(plain) == 200 && !choice(body_of(plain), "text", nullptr).empty());
+    const std::string chunks = ask(port, "POST /v1/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                         "20\r\n{\"prompt\": \"abc\", \"max_tokens\": \r\n14\r\n5, \"temperature\": 0}\r\n0\r\n\r\n");
+    CHECK(choice(body_of(chunks), "text", nullptr) == choice(body_of(plain), "text", nullptr));
 }
 
 void test_clients(uint16_t port) {
