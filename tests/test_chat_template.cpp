@@ -200,6 +200,7 @@ void test_no_template() {
         {"<｜User｜> <think>", "qwen2", "<s>S<｜User｜>U<｜Assistant｜>A</s><｜User｜>V<｜Assistant｜><think>\n", "<s><｜User｜>U<｜Assistant｜><think>\n", nullptr, nullptr},
         {"<｜User｜> <think> <|start_header_id|> <|eom_id|> <|im_start|>", "llama", "<s>S<｜User｜>U<｜Assistant｜>A</s><｜User｜>V<｜Assistant｜><think>\n",
          "<s><｜User｜>U<｜Assistant｜><think>\n", nullptr, nullptr},
+        {"<｜User｜> <｜completion｜>", "deepseek2", "<s>S\n\nUser: U\n\nAssistant: A</s>User: V\n\nAssistant:", "<s>User: U\n\nAssistant:", nullptr, nullptr},
         {"<｜User｜>", "deepseek2", "<s>S<｜User｜>U<｜Assistant｜>A</s><｜User｜>V<｜Assistant｜>", "<s><｜User｜>U<｜Assistant｜>", nullptr, nullptr},
         {"<|start_of_role|>", "granite", "<|start_of_role|>system<|end_of_role|>S<|end_of_text|>\n<|start_of_role|>user<|end_of_role|>U<|end_of_text|>\n"
                                          "<|start_of_role|>assistant<|end_of_role|>A<|end_of_text|>\n<|start_of_role|>user<|end_of_role|>V<|end_of_text|>\n"

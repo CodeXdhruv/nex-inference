@@ -108,7 +108,8 @@ left out.
 If there is no template or it cannot be used at all, the format of the family is used, and `eng_last_error` says so. `kFormats` in
 `src/text/chat.cpp` has a row for each: the marks it is known by, which are tokens of the vocabulary or words of the template, and the parts
 of a small template. What a vocabulary does not tell is how a family changed without new tokens: Qwen 3.5 gets the format of its small models,
-which reason only on request, and Gemma 4 that of its small ones, which have no empty reasoning in front of the answer.
+which reason only on request, Gemma 4 that of its small ones, which have no empty reasoning in front of the answer, and DeepSeek V2.5 that
+of V2, whose small models people can run.
 
 An answer goes into the history with its reasoning in `<think>` tags. The template gets it as `reasoning_content` and decides
 whether the model should see it again.

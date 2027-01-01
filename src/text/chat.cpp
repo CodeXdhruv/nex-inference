@@ -17,7 +17,9 @@ namespace {
 #define ENG_BOS "{{bos_token}}"
 #define ENG_MODEL "{{r|replace('assistant', 'model')}}"
 constexpr char kFormats[] =
-    // DeepSeek R1, V3. First, because others were trained further with their own special tokens still there.
+    // DeepSeek V2, R1, V3. First, because others were trained further with their own special tokens still there.
+    "<｜User｜> <｜completion｜>\0" ENG_BOS "\0" "{{{'user': 'User: ', 'assistant': 'Assistant:'}[r]}}\0"
+    "{{' ' + c + eos_token if r == 'assistant' else c + '\n\n'}}\0" "\0"
     "<｜User｜> <think>\0" ENG_BOS "\0" "{{{'user': '<｜User｜>', 'assistant': '<｜Assistant｜>'}[r]}}\0"
     "{{c}}{%if r == 'assistant'%}{{eos_token}}{%endif%}\0" "<think>\n\0"
     "<｜User｜>\0" ENG_BOS "\0" "\0" "\0" "\0"
