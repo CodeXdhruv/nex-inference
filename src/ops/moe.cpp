@@ -20,6 +20,7 @@ namespace {
 
 // Far above any real model; keeps products of sizes from overflowing before they are compared with tensors.
 constexpr uint32_t kMaxExperts = 1u << 16;
+constexpr uint32_t kMaxGroups = 64; // they are compared pair by pair
 
 struct Moe final : Ffn {
     // One token's use of one expert.
@@ -408,7 +409,7 @@ std::unique_ptr<Ffn> load_moe(Loader& f, const Arch& arch, const Hparams& hp, ui
     m->weight_scale = scale != 0.0f ? scale : 1.0f;
     if (const uint32_t groups = f.u32("expert_group_count", 0); groups > 1) {
         const uint32_t best = f.u32("expert_group_used_count");
-        if (f.ok() && (count % groups != 0 || count == groups || best == 0 || best > groups || used > count / groups * best)) {
+        if (f.ok() && (groups > kMaxGroups || count % groups != 0 || count == groups || best == 0 || best > groups || used > count / groups * best)) {
             f.fail("invalid expert_group_count or expert_group_used_count");
         }
         if (arch.favour_logits || arch.weigh_input) { // nobody knows what scores they would compare
