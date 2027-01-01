@@ -79,7 +79,7 @@ bool Model::load(const char* path, std::string& err, const BackendOps* ops) {
         err = "unsupported architecture: " + name + " (supported: " + arch_names() + ")";
         return false;
     }
-    if (!tokenizer.load_from_gguf(gguf, err)) {
+    if (!tokenizer.load_from_gguf(gguf, err, arch->tekken)) {
         return false;
     }
     if (const GgufValue* t = gguf.get_kv("tokenizer.chat_template"); t != nullptr) {

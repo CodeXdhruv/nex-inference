@@ -87,6 +87,42 @@ void test_ignored_sections() {
     }
 }
 
+// Ollama's converter has its own names for some keys of Mistral 3 and names a splitting rule that is not its.
+void test_mistral3_of_ollama() {
+    tiny::File f = tiny::transformer("mistral3", 2);
+    const std::string a = "mistral3.";
+    f.str(a + "rope.scaling.type", "yarn");
+    f.f32(a + "rope.scaling.factor", 16.0f);
+    f.u32(a + "rope.scaling.original_context_length", 16);
+    tiny::File other = f;
+    f.f32(a + "rope.scaling.yarn_beta_fast", 8.0f);
+    f.f32(a + "rope.scaling.yarn_beta_slow", 2.0f);
+    f.f32(a + "rope.scaling.yarn_log_multiplier", 1.0f);
+    f.f32(a + "attention.temperature_scale", 0.1f);
+    f.str("tokenizer.ggml.pre", "tekken");
+    other.f32(a + "rope.scaling.beta_fast", 8.0f);
+    other.f32(a + "rope.scaling.beta_slow", 2.0f);
+    other.f32(a + "rope.scaling.mscale", 1.0f);
+    other.f32(a + "rope.scaling.mscale_all_dim", 1.0f);
+    other.f32(a + "rope.scaling_beta", 0.1f);
+    other.str("tokenizer.ggml.pre", "default");
+    CHECK(logits(other) == logits(f));
+
+    // Of these rules only Tekken comes with a BOS token.
+    const auto tekken = [](const tiny::File& file) {
+        Model m;
+        std::string err;
+        CHECK(m.load(file.write().c_str(), err));
+        return m.tokenizer.add_bos();
+    };
+    CHECK(tekken(other));
+    other.str("tokenizer.ggml.pre", "qwen2");
+    CHECK(!tekken(other));
+    f = tiny::transformer("llama", 1);
+    f.str("tokenizer.ggml.pre", "default");
+    CHECK(!tekken(f));
+}
+
 // Files that would load but not do what they are for, or fail with a message that helps nobody.
 void test_refusals() {
     const auto with = [](const std::function<void(tiny::File&)>& change) {
@@ -117,6 +153,7 @@ int main() {
     test_norm_kind();
     test_unscaled_windows();
     test_ignored_sections();
+    test_mistral3_of_ollama();
     std::puts("test_arch: PASS");
     return 0;
 }

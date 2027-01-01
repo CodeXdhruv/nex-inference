@@ -242,7 +242,7 @@ void Tokenizer::set_strip(const TokenizerData& data) {
     }
 }
 
-bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
+bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, bool tekken) {
     TokenizerData d;
     const auto key = [](const char* name) { return std::string("tokenizer.ggml.") + name; };
     const auto bad = [&](const char* name) {
@@ -274,6 +274,9 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err) {
     }
     if (!text(key("pre"), d.pre)) {
         return bad("pre");
+    }
+    if (tekken && (d.pre.empty() || d.pre == "default" || d.pre == "llama-bpe")) {
+        d.pre = "tekken";
     }
     if (!text(key("metaspace.prepend_scheme"), scheme)) {
         return bad("metaspace.prepend_scheme");

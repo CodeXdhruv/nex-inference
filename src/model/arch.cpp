@@ -19,7 +19,7 @@ constexpr M kKey{M::Key, 1.0f, M::Nothing};
 constexpr Arch kArchs[] = {
     Arch{"llama", W::Pre, R::Pairs, A::Silu}.experts(G::Softmax, S::None, true),
     Arch{"mistral3", W::Pre, R::Pairs, A::Silu}
-        .with(&Arch::yarn_keys).with(&Arch::log_temperature).experts(G::Softmax, S::None, true),
+        .with(&Arch::yarn_keys).with(&Arch::log_temperature).with(&Arch::tekken).experts(G::Softmax, S::None, true),
     Arch{"qwen2", W::Pre, R::Halves, A::Silu},
     Arch{"qwen3", W::Pre, R::Halves, A::Silu}.qk(QkNorm::Head),
     Arch{"gemma", W::Pre, R::Halves, A::Gelu}.with(&Arch::embed, kSqrtEmbd),

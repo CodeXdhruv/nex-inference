@@ -74,10 +74,10 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
     if (type == "yarn") {
         full.yarn = true;
         float log_multiplier = 0.0f;
-        if (arch.yarn_keys) {
-            full.beta_fast = f.f32("rope.scaling.yarn_beta_fast", full.beta_fast);
-            full.beta_slow = f.f32("rope.scaling.yarn_beta_slow", full.beta_slow);
-            log_multiplier = f.f32("rope.scaling.yarn_log_multiplier", 0.0f);
+        if (arch.yarn_keys) { // the second names are those of Ollama's converter
+            full.beta_fast = f.f32("rope.scaling.yarn_beta_fast", f.f32("rope.scaling.beta_fast", full.beta_fast));
+            full.beta_slow = f.f32("rope.scaling.yarn_beta_slow", f.f32("rope.scaling.beta_slow", full.beta_slow));
+            log_multiplier = f.f32("rope.scaling.yarn_log_multiplier", f.f32("rope.scaling.mscale_all_dim", 0.0f));
         } else if (arch.yarn_scores) {
             log_multiplier = 10.0f * f.f32("rope.scaling.yarn_log_multiplier", 0.0f);
         }
@@ -267,7 +267,7 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
         hp.score_cap = f.f32("attn_logit_softcapping", arch.score_cap);
     }
     if (arch.log_temperature) {
-        hp.temperature = f.f32("attention.temperature_scale", 0.0f);
+        hp.temperature = f.f32("attention.temperature_scale", f.f32("rope.scaling_beta", 0.0f));
     }
     hp.embed_scale = multiplier(f, arch.embed, "embedding_scale", hp);
     hp.residual_scale = multiplier(f, arch.residual, "residual_scale", hp);

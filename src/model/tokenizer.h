@@ -44,7 +44,8 @@ class Tokenizer {
 public:
     static constexpr uint32_t kNone = StringTable::kNone;
 
-    bool load_from_gguf(const GgufFile& gguf, std::string& err);
+    // `tekken`: names of general splitting rules in the file are wrong, it is this one.
+    bool load_from_gguf(const GgufFile& gguf, std::string& err, bool tekken = false);
     bool build(const TokenizerData& data, std::string& err);
 
     // With parse_special, control tokens written out in the text become those tokens: right for a filled in chat
