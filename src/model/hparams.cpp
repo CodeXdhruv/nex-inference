@@ -125,6 +125,7 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
     sliding.base = f.f32("rope.freq_base_swa", arch.window_rope == WindowRope::Base10k ? 10000.0f : full.base);
     if (arch.window_rope != WindowRope::Same) {
         sliding.scale = 1.0f;
+        sliding.magnitude = attn_factor; // the part of YaRN is 1 without a scale
     }
     if (arch.freqs_full_only) {
         sliding.factors = nullptr;

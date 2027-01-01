@@ -58,10 +58,29 @@ void test_norm_kind() {
     refused(f, "missing metadata key: attention.layer_norm_rms_epsilon");
 }
 
+// Sliding layers of Gemma 3 know nothing of the scaling of the others, nor of what YaRN does to the magnitude.
+void test_unscaled_windows() {
+    tiny::File f = tiny::transformer("gemma3", 2);
+    f.u32("gemma3.attention.sliding_window", 5);
+    f.u32("gemma3.attention.sliding_window_pattern", 0); // all layers slide
+    for (const std::string b : {"blk.0.", "blk.1."}) {
+        f.random(b + "post_attention_norm.weight", {tiny::kEmbd}, 0.2f, 1.0f);
+        f.random(b + "post_ffw_norm.weight", {tiny::kEmbd}, 0.2f, 1.0f);
+        f.random(b + "attn_q_norm.weight", {tiny::kHeadDim}, 0.2f, 1.0f);
+        f.random(b + "attn_k_norm.weight", {tiny::kHeadDim}, 0.2f, 1.0f);
+    }
+    const std::vector<float> plain = logits(f);
+    f.str("gemma3.rope.scaling.type", "yarn");
+    f.f32("gemma3.rope.scaling.factor", 8.0f);
+    f.u32("gemma3.rope.scaling.original_context_length", 16);
+    CHECK(logits(f) == plain);
+}
+
 } // namespace
 
 int main() {
     test_norm_kind();
+    test_unscaled_windows();
     std::puts("test_arch: PASS");
     return 0;
 }
