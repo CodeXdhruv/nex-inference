@@ -73,7 +73,7 @@ bool Tokenizer::build(const TokenizerData& data, std::string& err) {
         return false;
     }
 
-    const size_t n = data.tokens == nullptr ? 0 : data.tokens->size();
+    const size_t n = data.tokens == nullptr ? 0 : static_cast<size_t>(std::min<uint64_t>(data.tokens->size(), data.max_tokens));
     if (n == 0 || (!data.types.empty() && data.types.size() < n) || (!data.scores.empty() && data.scores.size() < n)) {
         err = "the vocabulary is empty or its types or scores are incomplete";
         return false;
@@ -242,8 +242,9 @@ void Tokenizer::set_strip(const TokenizerData& data) {
     }
 }
 
-bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, bool tekken) {
+bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, bool tekken, uint64_t max_tokens) {
     TokenizerData d;
+    d.max_tokens = max_tokens;
     const auto key = [](const char* name) { return std::string("tokenizer.ggml.") + name; };
     const auto bad = [&](const char* name) {
         err = "missing or invalid " + key(name);
@@ -328,7 +329,7 @@ bool Tokenizer::load_from_gguf(const GgufFile& gguf, std::string& err, bool tekk
     const auto id = [&](const char* name, uint32_t& out) {
         const GgufValue* v = name == nullptr ? nullptr : gguf.get_kv(key(name));
         uint32_t x = 0;
-        if (v != nullptr && v->as_u32(x) && x < d.tokens->size()) {
+        if (v != nullptr && v->as_u32(x) && x < std::min<uint64_t>(d.tokens->size(), max_tokens)) {
             out = x;
             return true;
         }

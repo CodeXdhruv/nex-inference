@@ -25,6 +25,7 @@ struct TokenizerData {
     std::string pre;       // name of the splitting rule, only for gpt2
     std::string file_name; // general.name
     const std::vector<std::string_view>* tokens = nullptr;
+    uint64_t max_tokens = UINT64_MAX; // the rest of them is ignored
     const std::vector<std::string_view>* merges = nullptr; // "left right", best first
     std::vector<int32_t> types;                            // of GGUF; empty: all are normal
     std::vector<float> scores;                             // only for llama; empty: all are zero
@@ -44,8 +45,9 @@ class Tokenizer {
 public:
     static constexpr uint32_t kNone = StringTable::kNone;
 
-    // `tekken`: names of general splitting rules in the file are wrong, it is this one.
-    bool load_from_gguf(const GgufFile& gguf, std::string& err, bool tekken = false);
+    // `tekken`: names of general splitting rules in the file are wrong, it is this one. Tokens from number
+    // `max_tokens` on are left out.
+    bool load_from_gguf(const GgufFile& gguf, std::string& err, bool tekken = false, uint64_t max_tokens = UINT64_MAX);
     bool build(const TokenizerData& data, std::string& err);
 
     // With parse_special, control tokens written out in the text become those tokens: right for a filled in chat

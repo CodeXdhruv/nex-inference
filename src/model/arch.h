@@ -156,6 +156,7 @@ struct Arch {
     bool fused_glu = false;        // gate and up are one tensor, gate rows first
     bool untied = false;           // output.weight is required
     bool yarn_keys = false;        // reads YaRN betas from the file
+    bool may_lack_keys = false;    // the first files of Ollama leave out what most sizes of the model have in common
     bool tekken = false;           // the tokenizer splits words like this, also if the file names a general rule
     bool yarn_scores = false;      // YaRN also scales attention scores; yarn_log_multiplier is a tenth of what it says
     bool yarn_only_scores = false; // then, with yarn_log_multiplier, nothing else

@@ -26,7 +26,8 @@ constexpr Arch kArchs[] = {
     Arch{"gemma2", W::Sandwich, R::Halves, A::Gelu}
         .with(&Arch::embed, kSqrtEmbd).window(2, 4096, WindowRope::Same).caps(50.0f, 30.0f).scale_embd_at(46),
     Arch{"gemma3", W::Sandwich, R::Halves, A::Gelu}
-        .with(&Arch::embed, kSqrtEmbd).qk(QkNorm::Head).window(6, 0, WindowRope::Base10k).scale_embd_at(62),
+        .with(&Arch::embed, kSqrtEmbd).qk(QkNorm::Head).window(6, 0, WindowRope::Base10k).scale_embd_at(62)
+        .with(&Arch::may_lack_keys),
     Arch{"phi3", W::Pre, R::Halves, A::Silu}.with(&Arch::fused_glu),
     Arch{"smollm3", W::Pre, R::Pairs, A::Silu}.no_positions(NoRope::EveryFourth),
     Arch{"olmo2", W::Post, R::Halves, A::Silu}

@@ -12,6 +12,12 @@ namespace {
 constexpr uint32_t kMaxHeads = 1u << 16; // k and v heads divide these
 constexpr uint32_t kMaxHeadDim = 1u << 16;
 
+constexpr char kRmsEpsilon[] = "attention.layer_norm_rms_epsilon";
+
+bool lacks_keys(const Loader& f, const Arch& arch) {
+    return arch.may_lack_keys && (!f.has_key(kRmsEpsilon) || f.has_key("rope.global.freq_base"));
+}
+
 float multiplier(Loader& f, const Multiplier& m, const char* key, const Hparams& hp) {
     switch (m.kind) {
     case Multiplier::One: break;
@@ -59,11 +65,12 @@ void read_rope(Loader& f, const Arch& arch, Hparams& hp) {
     RopeSpec& full = hp.rope[0];
     full.pairs = arch.rope == RopeLayout::Pairs || arch.rope == RopeLayout::PairsOrBlocks;
     full.n_rot = f.u32("rope.dimension_count", hp.head_dim[0]);
-    full.base = f.f32("rope.freq_base", 10000.0f);
+    const bool lacking = lacks_keys(f, arch);
+    full.base = f.f32("rope.freq_base", lacking ? f.f32("rope.global.freq_base", 1e6f) : 10000.0f);
     full.original_ctx = f.u32("rope.scaling.original_context_length", hp.max_ctx);
 
     const std::string type = f.str("rope.scaling.type", "linear");
-    float factor = f.f32("rope.scaling.factor", f.f32("rope.scale_linear", 0.0f));
+    float factor = f.f32("rope.scaling.factor", f.f32("rope.scale_linear", lacking && hp.max_ctx >= 131072 ? 8.0f : 0.0f));
     if (type == "none" || factor == 0.0f) {
         factor = 1.0f;
     }
@@ -233,13 +240,12 @@ Hparams read_hparams(Loader& f, const Arch& arch, uint32_t n_vocab, size_t n_ten
             hp.recurrent[i] = interval == 0 || (i + 1) % interval != 0;
         }
     }
-    const char* rms_key = "attention.layer_norm_rms_epsilon";
-    const bool rms = !arch.layer_norm || (arch.maybe_rms && f.has_key(rms_key));
-    const char* eps_key = rms ? rms_key : "attention.layer_norm_epsilon";
-    if (!f.has_key(eps_key)) {
+    const bool rms = !arch.layer_norm || (arch.maybe_rms && f.has_key(kRmsEpsilon));
+    const char* eps_key = rms ? kRmsEpsilon : "attention.layer_norm_epsilon";
+    if (!f.has_key(eps_key) && !lacks_keys(f, arch)) {
         f.fail({"missing metadata key: ", eps_key});
     }
-    f.set_norm(!rms, f.f32(eps_key, 0.0f));
+    f.set_norm(!rms, f.f32(eps_key, 1e-6f));
 
     const uint32_t per_head = hp.n_embd / hp.n_heads[0];
     hp.head_dim[0] = f.u32("attention.key_length", per_head);

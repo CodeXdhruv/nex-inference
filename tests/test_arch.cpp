@@ -141,6 +141,44 @@ void test_lfm2_of_ollama() {
     refused(other, "blk.0.ffn_down.weight");
 }
 
+// The first files of Gemma 3 that Ollama made lack keys and have a token more than rows.
+void test_gemma3_of_ollama() {
+    tiny::File f = tiny::transformer("gemma3", 2);
+    const std::string a = "gemma3.";
+    f.u32(a + "attention.sliding_window", 5);
+    f.u32(a + "attention.sliding_window_pattern", 2);
+    f.u32(a + "context_length", 131072);
+    f.random("token_embd.weight", {tiny::kEmbd, tiny::kVocab}, 0.1f);
+    f.tensors.erase("output.weight");
+    for (const std::string b : {"blk.0.", "blk.1."}) {
+        f.random(b + "post_attention_norm.weight", {tiny::kEmbd}, 0.2f, 1.0f);
+        f.random(b + "post_ffw_norm.weight", {tiny::kEmbd}, 0.2f, 1.0f);
+        f.random(b + "attn_q_norm.weight", {tiny::kHeadDim}, 0.2f, 1.0f);
+        f.random(b + "attn_k_norm.weight", {tiny::kHeadDim}, 0.2f, 1.0f);
+    }
+    tiny::File other = f;
+    f.f32(a + "attention.layer_norm_rms_epsilon", 1e-6f);
+    f.f32(a + "rope.freq_base", 1e6f);
+    f.f32(a + "rope.scaling.factor", 8.0f);
+    const std::vector<float> want = logits(f);
+
+    other.meta.erase(a + "attention.layer_norm_rms_epsilon");
+    std::vector<std::string> tokens;
+    for (uint32_t i = 0; i <= tiny::kVocab; ++i) tokens.push_back("<" + std::to_string(i) + ">");
+    other.strings("tokenizer.ggml.tokens", tokens);
+    other.i32s("tokenizer.ggml.token_type", std::vector<int32_t>(tokens.size(), 1));
+    CHECK(logits(other) == want);
+    other.f32(a + "rope.global.freq_base", 5e5f);
+    CHECK(logits(other) != want);
+    f.f32(a + "rope.freq_base", 5e5f);
+    CHECK(logits(other) == logits(f));
+
+    f.strings("tokenizer.ggml.tokens", {"a", "b"});
+    f.u32("tokenizer.ggml.bos_token_id", 0);
+    f.u32("tokenizer.ggml.eos_token_id", 1);
+    refused(f, "token_embd.weight");
+}
+
 // Files that would load but not do what they are for, or fail with a message that helps nobody.
 void test_refusals() {
     const auto with = [](const std::function<void(tiny::File&)>& change) {
@@ -173,6 +211,7 @@ int main() {
     test_ignored_sections();
     test_mistral3_of_ollama();
     test_lfm2_of_ollama();
+    test_gemma3_of_ollama();
     std::puts("test_arch: PASS");
     return 0;
 }
