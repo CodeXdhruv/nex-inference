@@ -14,7 +14,7 @@ int serve_command(int argc, char** argv, int first) {
     std::string err;
     const bool valid = read_options(argc, argv, first, kServe, o, err);
     if (!valid || (!o.help && o.words.size() == 1 && !resolve_model(o.words[0], found, err))) {
-        std::fprintf(stderr, "%s\n", err.c_str());
+        std::fprintf(stderr, "%s\n", plain(err).c_str());
         return valid ? 1 : 2;
     }
     if (o.help || o.words.size() != 1) {
@@ -30,7 +30,7 @@ int serve_command(int argc, char** argv, int first) {
 
     eng_model* model = nullptr;
     if (eng_model_load(found.path.c_str(), &model) != ENG_OK) {
-        std::fprintf(stderr, "%s: %s\n", found.path.c_str(), eng_last_error());
+        std::fprintf(stderr, "%s: %s\n", plain(found.path).c_str(), plain(eng_last_error()).c_str());
         return 1;
     }
     ServerOptions so;
@@ -45,13 +45,13 @@ int serve_command(int argc, char** argv, int first) {
     {
         Server server(model, so);
         if (server.start(err)) {
-            std::fprintf(stderr, "%s is served at http://%s:%u/v1 with %u threads\n", found.name.c_str(), so.host.c_str(), server.port(),
+            std::fprintf(stderr, "%s is served at http://%s:%u/v1 with %u threads\n", plain(found.name).c_str(), so.host.c_str(), server.port(),
                          so.params.n_threads);
             int signal = 0;
             sigwait(&signals, &signal);
             status = 0;
         } else {
-            std::fprintf(stderr, "%s\n", err.c_str());
+            std::fprintf(stderr, "%s\n", plain(err).c_str());
         }
     }
     eng_model_free(model);
