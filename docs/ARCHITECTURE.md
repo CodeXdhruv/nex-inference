@@ -159,7 +159,7 @@ The rules for splitting text differ per `pre` value. `tokenizer.chat_template` i
 In blocks of 32 weights, byte j holds weight j in the low nibble and weight j+16 in the high nibble. The structs in `backend/backend.h` say
 where the rest is, `backend/quant.cpp` converts each type to float.
 
-The AVX2 backend copies weights when a model is loaded, eight rows interleaved (`backend/avx2/packed_plain.cpp` for blocks of 32,
+The AVX2 backend copies quantized weights when a model is loaded, eight rows interleaved (`backend/avx2/packed_plain.cpp` for blocks of 32,
 `packed_k.cpp` for 256). The copy replaces the pages of the file and is at most 6 % larger. MXFP4 and IQ4 stay 4-bit codes there: a byte
 shuffle looks up what they stand for, and the values go through the kernels of Q4_0 and Q8_0. Where a copy would not fit into memory,
 small pieces of it are made during the product, with the same result.
