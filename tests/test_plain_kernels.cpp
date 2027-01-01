@@ -50,7 +50,7 @@ std::vector<uint8_t> weights(TensorType type, uint64_t cols, uint64_t rows, Fill
     for (size_t b = 0; b < w.size(); b += block) {
         const uint16_t scales[2] = {f32_to_f16(uniform(-0.01f, 0.01f)), f32_to_f16(uniform(-0.1f, 0.1f))};
         if (type == TensorType::MXFP4) {
-            w[b] = static_cast<uint8_t>(118 + rng() % 8); // an exponent
+            w[b] = static_cast<uint8_t>(rng() % 8 == 0 ? rng() % 2 : 122 + rng() % 8); // an exponent; 0 and 1 are as good as zero
         } else {
             std::memcpy(&w[b], scales, mins ? 4 : 2);
         }
@@ -100,7 +100,7 @@ void check_products(const BackendOps& ops, TensorType type, int cols, int rows, 
     const auto check = [&](const float* out, int n) {
         for (size_t t = 0; t < static_cast<size_t>(n); ++t) {
             for (size_t r = 0; r < static_cast<size_t>(rows); ++r) {
-                CHECK(std::fabs(out[t * stride + r] - exact[t * stride + r]) <= 1e-6 * size[t * stride + r]);
+                CHECK(std::fabs(out[t * stride + r] - exact[t * stride + r]) <= 1e-6 * size[t * stride + r] + 1e-30);
             }
         }
     };
@@ -363,6 +363,20 @@ void check_values() {
     Q4Block nl{f32_to_f16(2.0f), {0xF0, 0x87}};
     dequantize_row(TensorType::IQ4_NL, &nl, 32, f);
     CHECK(f[0] == -254.0f && f[16] == 226.0f && f[1] == -20.0f && f[17] == 2.0f && f[31] == -254.0f);
+
+    // What every code stands for, apart from the tables of the engine.
+    constexpr int kIq4[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+    Q4Block codes{f32_to_f16(1.0f), {0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE}}; // weights j and j + 16 have 2 * j and 2 * j + 1
+    dequantize_row(TensorType::IQ4_NL, &codes, 32, f);
+    for (int i = 0; i < 16; ++i) CHECK(f[i / 2 + i % 2 * 16] == static_cast<float>(kIq4[i]));
+    Mxfp4Block floats{128, {}};
+    std::memcpy(floats.qs, codes.qs, sizeof(floats.qs));
+    dequantize_row(TensorType::MXFP4, &floats, 32, f);
+    for (int i = 0; i < 16; ++i) { // a sign, two bits of exponent and one of mantissa, in halves
+        const int e = i >> 1 & 3;
+        const int twice = e == 0 ? i & 1 : (2 + (i & 1)) << (e - 1);
+        CHECK(f[i / 2 + i % 2 * 16] == static_cast<float>(i < 8 ? twice : -twice));
+    }
 
     Mxfp4Block mx{127, {0xF7, 0x3C}};
     dequantize_row(TensorType::MXFP4, &mx, 32, f);
