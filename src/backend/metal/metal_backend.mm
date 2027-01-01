@@ -679,11 +679,6 @@ void metal_rms_norm(const float* in, const float* w, float eps, float* out, int 
     }
 }
 
-void metal_rope(float* x, int n_heads, int head_dim, int pos,
-                const float* freqs, bool neox_pairing) {
-    fallback_backend()->rope(x, n_heads, head_dim, pos, freqs, neox_pairing);
-}
-
 void metal_silu_mul(const float* gate, const float* up, float* out, int n) {
     if (!gate || !up || !out || n <= 0) {
         return;
@@ -780,7 +775,6 @@ const BackendOps* metal_backend() {
         metal_matmul,
         metal_attention,
         metal_rms_norm,
-        metal_rope,
         metal_silu_mul,
         metal_quantize_q8,
         metal_matmul_q8,

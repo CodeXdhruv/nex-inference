@@ -809,11 +809,6 @@ void neon_rms_norm(const float* in, const float* w, float eps, float* out, int n
     }
 }
 
-void neon_rope(float* x, int n_heads, int head_dim, int pos,
-               const float* freqs, bool neox_pairing) {
-    scalar_backend()->rope(x, n_heads, head_dim, pos, freqs, neox_pairing);
-}
-
 void neon_silu_mul(const float* gate, const float* up, float* out, int n) {
     scalar_backend()->silu_mul(gate, up, out, n);
 }
@@ -827,7 +822,6 @@ const BackendOps* neon_backend() {
         neon_matmul,
         neon_attention,
         neon_rms_norm,
-        neon_rope,
         neon_silu_mul,
         neon_quantize_q8,
         neon_matmul_q8,

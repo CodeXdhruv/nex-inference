@@ -692,11 +692,6 @@ void avx2_rms_norm(const float* in, const float* w, float eps, float* out, int n
     }
 }
 
-void avx2_rope(float* x, int n_heads, int head_dim, int pos,
-               const float* freqs, bool neox_pairing) {
-    scalar_backend()->rope(x, n_heads, head_dim, pos, freqs, neox_pairing);
-}
-
 // exp(x) with a degree-5 minimax polynomial (Cephes expf), about 1e-7 relative error.
 inline __m256 exp_f32(__m256 x) {
     x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.3f)), _mm256_set1_ps(88.0f));
@@ -809,7 +804,6 @@ const BackendOps* avx2_backend() {
         avx2_matmul,
         avx2_attention,
         avx2_rms_norm,
-        avx2_rope,
         avx2_silu_mul,
         avx2_quantize_q8,
         avx2_matmul_q8,

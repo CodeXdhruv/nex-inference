@@ -162,8 +162,6 @@ struct BackendOps {
     void (*matmul)(const Tensor* w, const void* x, float* out, int row0, int row1);
     void (*attention)(const AttnArgs* a, int head0, int head1);
     void (*rms_norm)(const float* in, const float* w, float eps, float* out, int n);
-    void (*rope)(float* x, int n_heads, int head_dim, int pos,
-                 const float* freqs, bool neox_pairing);
     void (*silu_mul)(const float* gate, const float* up, float* out, int n);
     void (*quantize_q8)(const float* x, Q8Act* out, uint64_t cols);
     void (*matmul_q8)(const Tensor* w, const Q8Act* x, float* out, int row0, int row1);

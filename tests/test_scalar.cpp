@@ -1,4 +1,5 @@
 #include "backend/backend.h"
+#include "ops/rope.h"
 #include "runtime/sampler.h"
 
 #include <cmath>
@@ -112,20 +113,7 @@ int main() {
         for (int i = 0; i < 4; ++i) CHECK(near(out[i], 2.0f));
     }
 
-    // 7. RoPE at pos=0 is identity (both pairings)
-    {
-        float freqs[2] = {1.0f, 0.1f};
-        float x1[4] = {1.0f, 2.0f, 3.0f, 4.0f};
-        float x2[4] = {1.0f, 2.0f, 3.0f, 4.0f};
-        be->rope(x1, 1, 4, 0, freqs, false);
-        be->rope(x2, 1, 4, 0, freqs, true);
-        for (int i = 0; i < 4; ++i) {
-            CHECK(near(x1[i], static_cast<float>(i + 1)));
-            CHECK(near(x2[i], static_cast<float>(i + 1)));
-        }
-    }
-
-    // 8. SiLU mul
+    // 7. SiLU mul
     {
         float gate[2] = {0.0f, 1.0f};
         float up[2] = {5.0f, 2.0f};
@@ -136,7 +124,7 @@ int main() {
         CHECK(near(out[1], expected));
     }
 
-    // 9. Sampler greedy & deterministic seeded sampling
+    // 8. Sampler greedy & deterministic seeded sampling
     {
         float logits[4] = {-1.0f, 0.5f, 3.0f, 2.0f};
         eng::SamplerParams greedy{};
@@ -155,7 +143,7 @@ int main() {
         }
     }
 
-    // 10. NEON backend parity against scalar (when available)
+    // 9. NEON backend parity against scalar (when available)
     if (const auto* neon = eng::neon_backend(); neon != nullptr && neon->supported()) {
         // Odd-size F32 matmul
         float w_f32[2 * 7] = {1, -2, 3, -4, 5, -6, 7, -1, 0.5f, 2, 1.5f, -3, 4, -0.5f};
@@ -215,7 +203,7 @@ int main() {
         }
     }
 
-    // 11. AVX2 backend parity against scalar (when available)
+    // 10. AVX2 backend parity against scalar (when available)
     if (const auto* avx2 = eng::avx2_backend(); avx2 != nullptr && avx2->supported()) {
         const uint16_t scale = eng::f32_to_f16(0.01f);
         check_matmul_q8<eng::Q8Block>(avx2, eng::TensorType::Q8_0, 32, [&](auto& b) { b.scale = scale; });
@@ -251,21 +239,22 @@ int main() {
         }
     }
 
-    // 12. RoPE rotates every head by the same angles
-    for (bool neox : {false, true}) {
-        const float freqs[2] = {1.0f, 0.1f};
-        const float head[4] = {1.0f, 2.0f, 3.0f, 4.0f};
-        float x[8] = {1.0f, 2.0f, 3.0f, 4.0f, 1.0f, 2.0f, 3.0f, 4.0f};
-        be->rope(x, 2, 4, 7, freqs, neox);
-        for (int i = 0; i < 2; ++i) {
-            const int i0 = neox ? i : 2 * i;
-            const int i1 = neox ? i + 2 : 2 * i + 1;
-            const float c = std::cos(7.0f * freqs[i]);
-            const float s = std::sin(7.0f * freqs[i]);
-            for (int h = 0; h < 2; ++h) {
-                CHECK(near(x[4 * h + i0], head[i0] * c - head[i1] * s));
-                CHECK(near(x[4 * h + i1], head[i0] * s + head[i1] * c));
-            }
+    // 11. RoPE turns each pair by its own angle
+    for (bool pairs : {false, true}) {
+        constexpr int kHalf = 9;
+        float x[2 * kHalf], c[kHalf], s[kHalf];
+        for (int i = 0; i < kHalf; ++i) {
+            c[i] = std::cos(0.7f * static_cast<float>(i));
+            s[i] = std::sin(0.7f * static_cast<float>(i));
+        }
+        for (int i = 0; i < 2 * kHalf; ++i) x[i] = static_cast<float>(i + 1);
+        eng::rotate(x, c, s, kHalf, pairs);
+        for (int i = 0; i < kHalf; ++i) {
+            const int i0 = pairs ? 2 * i : i;
+            const int i1 = pairs ? 2 * i + 1 : i + kHalf;
+            const float a = static_cast<float>(i0 + 1);
+            const float b = static_cast<float>(i1 + 1);
+            CHECK(near(x[i0], a * c[i] - b * s[i], 1e-5f) && near(x[i1], a * s[i] + b * c[i], 1e-5f));
         }
     }
 
