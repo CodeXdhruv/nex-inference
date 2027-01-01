@@ -153,6 +153,12 @@ void test_models() {
         t.file("cut.gguf", wrong);
         CHECK(resolve_model(t.root + "/cut.gguf", m, err));
     }
+    const std::pair<uint32_t, const char*> types[] = {{0, "F32"}, {4, "?"}, {9, "Q5_1"}, {10, "Q2_K"}, {12, "Q3_K_M"}, {18, "Q6_K"}, {21, "Q2_K_S"},
+                                                      {25, "IQ4_NL"}, {30, "IQ4_XS"}, {32, "BF16"}, {35, "?"}, {38, "MXFP4"}, {39, "?"}, {UINT32_MAX, "?"}};
+    for (const auto& [number, name] : types) {
+        t.file("cut.gguf", gguf("llama", number));
+        CHECK(resolve_model(t.root + "/cut.gguf", m, err) && m.type == name);
+    }
     CHECK(size_text(398064000) == "398 MB" && size_text(2040000000) == "2.0 GB");
     CHECK(plain("a\x1b[2J\x07\x7f\n\u00e9\tb") == "a?[2J??\n\u00e9?b");
 }
