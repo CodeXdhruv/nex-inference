@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <type_traits>
 
 namespace eng {
@@ -444,39 +445,46 @@ constexpr PackedKernel kKernel = {groups_bytes<Block>, pack<Block>, matmul<Group
 void pack_split(const Tensor* w, void* dst) {
     static constexpr Q8Block kZero = {};
     const uint64_t n_blocks = w->cols / 32;
+    Q4Block halves[2][kRows];
+    const Q4Block* rows[2][kRows];
+    for (int r = 0; r < kRows; ++r) {
+        rows[0][r] = &halves[0][r];
+        rows[1][r] = &halves[1][r];
+    }
     auto* p = static_cast<uint8_t*>(dst);
     for (uint64_t r0 = 0; r0 < w->rows; r0 += kRows, p += Group<Low>::bytes(n_blocks)) {
         auto* left_out = reinterpret_cast<float*>(p);
         auto* high = reinterpret_cast<Q4x8*>(left_out + kRows);
         auto* low = reinterpret_cast<Low*>(high + n_blocks);
-        std::fill_n(left_out, kRows, 0.0f);
+        __m256 most = _mm256_setzero_ps();
         for (uint64_t b = 0; b < n_blocks; ++b) {
-            Q4Block halves[2][kRows];
-            const Q4Block* rows[2][kRows];
+            alignas(32) int32_t squares[kRows]; // of 2 * low - 15
             for (uint64_t r = 0; r < kRows; ++r) {
                 const Q8Block& q = r0 + r < w->rows ? static_cast<const Q8Block*>(w->data)[(r0 + r) * n_blocks + b] : kZero;
-                int squares = 0; // of 2 * low - 15
-                for (int i = 0; i < 16; ++i) {
-                    const int x0 = q.qs[i] + 128;
-                    const int x1 = q.qs[i + 16] + 128;
-                    halves[0][r].qs[i] = static_cast<uint8_t>(x0 / 16 + x1 / 16 * 16);
-                    halves[1][r].qs[i] = static_cast<uint8_t>(x0 % 16 + x1 % 16 * 16);
-                    squares += (2 * (x0 % 16) - 15) * (2 * (x0 % 16) - 15) + (2 * (x1 % 16) - 15) * (2 * (x1 % 16) - 15);
+                const __m256i mask = _mm256_set1_epi8(0x0F);
+                const __m256i v = _mm256_xor_si256(load(q.qs), _mm256_set1_epi8(-128)); // plus 128
+                const __m256i parts[2] = {_mm256_and_si256(_mm256_srli_epi16(v, 4), mask), _mm256_and_si256(v, mask)};
+                for (int i = 0; i < 2; ++i) {
+                    const __m128i upper = _mm_slli_epi16(_mm256_extracti128_si256(parts[i], 1), 4);
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(halves[i][r].qs), _mm_or_si128(_mm256_castsi256_si128(parts[i]), upper));
                 }
-                rows[0][r] = &halves[0][r];
-                rows[1][r] = &halves[1][r];
                 high[b].scale[r] = q.scale;
-                const float scale = f16_to_f32(q.scale);
-                if (scale != 0.0f) {
-                    left_out[r] = std::max(left_out[r], static_cast<float>(squares) / 4.0f);
-                }
-                if (!(scale >= 0.0f && scale <= 65504.0f)) {
-                    left_out[r] = std::numeric_limits<float>::infinity(); // no limit for this row
-                }
+                const __m256i e = _mm256_abs_epi8(_mm256_sub_epi8(_mm256_add_epi8(parts[1], parts[1]), _mm256_set1_epi8(15)));
+                alignas(32) int32_t some[8];
+                store(some, widen(_mm256_maddubs_epi16(e, e)));
+                squares[r] = std::accumulate(some, some + 8, 0);
             }
+            const __m256 scale = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(high[b].scale)));
+            const __m256 zero = _mm256_setzero_ps();
+            const __m256 e2 = _mm256_mul_ps(_mm256_cvtepi32_ps(load(squares)), _mm256_set1_ps(0.25f));
+            most = _mm256_max_ps(most, _mm256_and_ps(e2, _mm256_cmp_ps(scale, zero, _CMP_NEQ_UQ)));
+            // No limit for rows with odd scales.
+            const __m256 fine = _mm256_and_ps(_mm256_cmp_ps(scale, zero, _CMP_GE_OQ), _mm256_cmp_ps(scale, _mm256_set1_ps(65504.0f), _CMP_LE_OQ));
+            most = _mm256_blendv_ps(_mm256_set1_ps(std::numeric_limits<float>::infinity()), most, fine);
             interleave_nibbles(rows[0], high[b].q);
             interleave_nibbles(rows[1], low[b].q);
         }
+        _mm256_storeu_ps(left_out, most);
     }
 }
 
