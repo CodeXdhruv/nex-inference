@@ -39,7 +39,8 @@ endif()
 
 find_package(Threads REQUIRED)
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+# Not when compiling for another machine, or for architectures that were named, like those of a universal binary.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64" AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_OSX_ARCHITECTURES)
     add_compile_options(-mcpu=native)
 endif()
 
