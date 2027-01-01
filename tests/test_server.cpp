@@ -200,7 +200,15 @@ void test_limits(eng_model* model, ServerOptions o) {
     o.params.n_ctx = 1000000;
     Server server(model, o);
     CHECK(server.start(err) && err.find("2048") == 0); // says that it has less
-    // Idle connections, and some that are slow to ask, keep nobody out: the oldest makes room.
+    {
+        Client first(server.port());
+        Client second(server.port());
+        Client third(server.port());
+        CHECK(first.rest().empty()); // the oldest makes room, and only that one
+        second.send("GET /health HTTP/1.1\r\n\r\n");
+        CHECK(status_of(second.rest()) == 200);
+    }
+    // Idle connections, and some that are slow to ask, keep nobody out.
     std::vector<std::unique_ptr<Client>> idle;
     for (int i = 0; i < 20; ++i) {
         idle.push_back(std::make_unique<Client>(server.port()));
