@@ -94,7 +94,7 @@ struct Printer {
         auto& p = *static_cast<Printer*>(user);
         p.splitter.add({text, size});
         p.show();
-        return 0;
+        return std::ferror(stdout); // the disk is full, for example
     }
 };
 
@@ -151,7 +151,7 @@ public:
         eng_status st = ENG_OK;
         do { // again, if Ctrl-C came too late for the answer before this one
             st = eng_generate(session_, prompt.c_str(), Printer::on_text, &printer);
-        } while (st == ENG_CANCELLED && g_interrupted == 0);
+        } while (st == ENG_CANCELLED && g_interrupted == 0 && std::ferror(stdout) == 0);
         g_session = nullptr;
         const std::string err = eng_last_error();
         printer.finish();
@@ -534,13 +534,12 @@ int main(int argc, char** argv) {
     struct sigaction action{};
     action.sa_handler = on_interrupt;
     sigaction(SIGINT, &action, nullptr);
-    if (command == "list") {
-        return list_command();
-    }
     const bool asks = command == "run" && o.words.size() == 1 && o.prompt_file.empty() && isatty(STDIN_FILENO) != 0;
-    return command == "load" || asks ? load_command(o)
-           : command == "run"   ? run_command(o)
-           : command == "bench" ? bench_command(o)
-           : command == "info"  ? info_command(o)
-                                : scan_command(o);
+    const int status = command == "load" || asks ? load_command(o)
+                       : command == "run"        ? run_command(o)
+                       : command == "bench"      ? bench_command(o)
+                       : command == "info"       ? info_command(o)
+                       : command == "scan"       ? scan_command(o)
+                                                 : list_command();
+    return std::fflush(stdout) != 0 || std::ferror(stdout) != 0 ? fail("cannot write the output") : status;
 }
