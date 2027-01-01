@@ -322,9 +322,9 @@ int load_command(Options& o) {
         if (line == "/exit" || line == "/bye" || line == "/quit") {
             break;
         }
-        if (line == "/clear" || line.compare(0, 8, "/system ") == 0) {
+        if (line == "/clear" || line == "/system" || line.compare(0, 8, "/system ") == 0) {
             if (line != "/clear") {
-                o.system = line.substr(8);
+                o.system = line.substr(std::min<size_t>(8, line.size()));
             }
             chat.clear();
         } else if (line == "/help" || line == "/?") {
