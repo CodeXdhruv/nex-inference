@@ -35,7 +35,7 @@ list says which architectures are not supported.
 
 The prompt is written with the chat template in the model file. Sampling settings come from the file too; if it has none, every token is the
 likeliest one (`--temp 0`). Options override them. An answer goes on until the model ends it or the context is full, and nex says so when a limit
-cut it short. Small models may repeat themselves without end; `--max-tokens`, `--temp 0.8` or `--repeat-penalty 1.1` help.
+cut it short. Small models may then repeat themselves until the context is full; `--temp 0.8` makes that less likely, `--max-tokens` sets a limit.
 
 The exit status is 0 after an answer, 1 if something failed, 2 if the command line makes no sense, and 130 after Ctrl-C.
 
