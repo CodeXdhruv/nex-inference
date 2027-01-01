@@ -183,9 +183,10 @@ private:
 
     static void print_stats(const eng_stats& s) {
         const uint32_t read = s.prompt_tokens - std::min(s.cached_tokens, s.prompt_tokens);
+        const uint32_t passes = s.generated_tokens - (s.finish == ENG_FINISH_LENGTH ? 1 : 0); // the last token was not evaluated
         std::fprintf(stderr, "[prompt: %u tokens, %u from the cache, %.1f/s; answer: %u tokens, %.1f/s", s.prompt_tokens, s.cached_tokens,
                      s.prefill_seconds > 0 ? read / s.prefill_seconds : 0.0, s.generated_tokens,
-                     s.decode_seconds > 0 ? s.generated_tokens / s.decode_seconds : 0.0);
+                     s.decode_seconds > 0 ? passes / s.decode_seconds : 0.0);
         if (s.drafted_tokens != 0) {
             std::fprintf(stderr, "; %u of %u guesses right", s.accepted_tokens, s.drafted_tokens);
         }
