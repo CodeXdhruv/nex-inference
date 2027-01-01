@@ -117,7 +117,7 @@ the client has hung up, and then takes the job back or cancels it.
 
 ## Technical spec
 
-### GGUF v3 (little-endian)
+### GGUF v2 and v3 (little-endian)
 Header: magic `GGUF`, u32 version, u64 tensor_count, u64 kv_count.
 KV entry: string key, u32 type, value. A string is u64 length plus bytes, no terminator.
 Value types: 0 u8, 1 i8, 2 u16, 3 i16, 4 u32, 5 i32, 6 f32, 7 bool, 8 string, 9 array (u32 element type, u64 count), 10 u64, 11 i64, 12 f64.

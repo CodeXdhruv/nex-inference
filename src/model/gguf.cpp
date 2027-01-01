@@ -359,8 +359,9 @@ bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& er
         return false;
     }
 
-    if (version != 3) {
-        err = "unsupported gguf version: expected 3";
+    // 3 only added files in big-endian order, which read as another number here. 1 had shorter counts.
+    if (version != 3 && version != 2) {
+        err = "unsupported gguf version: expected 2 or 3";
         return false;
     }
     out.version = version;

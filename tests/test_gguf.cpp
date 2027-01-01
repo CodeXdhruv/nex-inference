@@ -94,12 +94,13 @@ int main() {
         CHECK(!eng::parse_gguf(buf.data(), buf.size(), g, err));
     }
 
-    // 3. Bad version
-    {
+    // 3. Versions: 2 has the layout of 3, 1 has not, and the last one is 3 in big-endian order.
+    for (const uint32_t version : {2u, 0u, 1u, 4u, 0x03000000u}) {
         auto buf = build_valid_gguf();
-        buf[4] = 2;
+        for (int i = 0; i < 4; ++i) buf[4 + i] = static_cast<uint8_t>(version >> (8 * i));
         eng::GgufFile g;
-        CHECK(!eng::parse_gguf(buf.data(), buf.size(), g, err));
+        CHECK(eng::parse_gguf(buf.data(), buf.size(), g, err) == (version == 2));
+        CHECK(version != 2 || (g.version == 2 && g.kv_list.size() == 2 && g.get_tensor("w") != nullptr));
     }
 
     // 4. Truncated at every prefix length

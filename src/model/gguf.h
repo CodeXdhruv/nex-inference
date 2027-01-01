@@ -70,7 +70,7 @@ struct GgufFile {
     const GgufTensorInfo* get_tensor(const std::string& name) const;
 };
 
-// Parse GGUF v3 header, metadata, and tensor table from an in-memory buffer.
+// Parse GGUF v2 or v3 header, metadata, and tensor table from an in-memory buffer.
 // Validates every length, count, offset, alignment, and multiplication against `size`.
 bool parse_gguf(const uint8_t* data, size_t size, GgufFile& out, std::string& err);
 
