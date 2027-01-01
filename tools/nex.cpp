@@ -101,7 +101,7 @@ struct Printer {
 // A model and the conversation with it.
 class Chat {
 public:
-    explicit Chat(Options& options) : o_(options) {}
+    Chat(Options& options, const char* more_context) : o_(options), more_context_(more_context) {}
     ~Chat() {
         g_session = nullptr;
         eng_session_free(session_);
@@ -161,12 +161,12 @@ public:
         const bool counted = eng_session_stats(session_, &stats) == ENG_OK;
         const bool full = stats.finish == ENG_FINISH_CONTEXT || (st == ENG_CONTEXT_FULL && !(printer.answer + printer.reasoning).empty());
         if (st != ENG_OK && st != ENG_CANCELLED && !full) {
-            fail(err + (st == ENG_CONTEXT_FULL ? " (see --ctx)" : ""));
+            fail(err + (st == ENG_CONTEXT_FULL ? "; " + more_context_ : ""));
             messages_.pop_back();
             return false;
         }
         if (full) {
-            note("the answer is cut short: the context is full, see --ctx");
+            note("the answer is cut short, because the context is full; " + more_context_);
         } else if (stats.finish == ENG_FINISH_LENGTH) {
             note("the answer is cut short after " + std::to_string(stats.generated_tokens) + " tokens, as --max-tokens asks");
         }
@@ -219,6 +219,7 @@ private:
     }
 
     Options& o_;
+    const std::string more_context_; // what to do when the context is full
     eng_model* model_ = nullptr;
     eng_session* session_ = nullptr;
     eng_params params_{};
@@ -272,7 +273,7 @@ int run_command(Options& o) {
     if (prompt.empty()) {
         return fail("the prompt is empty");
     }
-    Chat chat(o);
+    Chat chat(o, "see --ctx");
     const bool ok = chat.open(o.words[0]) && chat.ask(prompt);
     return g_interrupted != 0 ? 130 : ok ? 0 : 1;
 }
@@ -308,7 +309,7 @@ int load_command(Options& o) {
     if (o.words.size() != 1) {
         return fail("usage: nex load [options] MODEL");
     }
-    Chat chat(o);
+    Chat chat(o, "/clear starts a new conversation, --ctx sets the size");
     if (!chat.open(o.words[0])) {
         return 1;
     }
