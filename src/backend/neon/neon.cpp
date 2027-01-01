@@ -1,6 +1,6 @@
 #include "backend/backend.h"
 
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) // some of the intrinsics below do not exist for 32-bit ARM
 
 #include <arm_neon.h>
 
