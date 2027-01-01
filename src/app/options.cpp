@@ -32,17 +32,17 @@ struct Flag {
 };
 
 constexpr Flag kFlags[] = {
-    {Threads, kAll, "threads", "N", "threads to use (default: one per physical core)"},
+    {Threads, kAll, "threads", "N", "threads to use, up to 1024 (default: one per physical core)"},
     {Ctx, kAll, "ctx", "N", "context size in tokens (default: 8192 or what the model allows)"},
     {Kv, kAll, "kv", "f16|q8", "precision of the KV cache (default: f16)"},
     {Gpu, kAll, "gpu", nullptr, "use Metal, if built with it"},
-    {Draft, kText, "draft", "N|auto|off", "tokens to guess ahead (default: auto)"},
-    {MaxTokens, kText, "max-tokens", "N", "longest answer (default: until the model ends it)"},
-    {Temp, kText, "temp", "X", "temperature, 0 = always the likeliest token"},
+    {Draft, kText, "draft", "N|auto|off", "tokens to guess ahead, up to 1024 (default: auto)"},
+    {MaxTokens, kText, "max-tokens", "N", "longest answer, at least 1 (default: until the model ends it)"},
+    {Temp, kText, "temp", "X", "temperature up to 100, 0 = always the likeliest token"},
     {TopK, kText, "top-k", "N", "choose among the N likeliest tokens, 0 = all"},
-    {TopP, kText, "top-p", "X", "choose among the likeliest tokens that add up to X"},
-    {MinP, kText, "min-p", "X", "leave out tokens less likely than X times the best"},
-    {RepeatPenalty, kText, "repeat-penalty", "X", "make recent tokens less likely, 1 = off"},
+    {TopP, kText, "top-p", "X", "choose among the likeliest tokens that add up to X, 0 to 1"},
+    {MinP, kText, "min-p", "X", "leave out tokens less likely than X times the best, 0 to 1"},
+    {RepeatPenalty, kText, "repeat-penalty", "X", "make recent tokens less likely, 0.01 to 100, 1 = off"},
     {Seed, kText, "seed", "N", "make sampling repeatable"},
     {Stop, kText, "stop", "TEXT", "end the answer at this text; may be given several times"},
     {Json, kChat, "json", nullptr, "answer with valid JSON only"},
@@ -55,7 +55,7 @@ constexpr Flag kFlags[] = {
     {HideThinking, kChat, "hide-thinking", nullptr, "print only the answer"},
     {Stats, kText, "stats", nullptr, "print token counts and speed"},
     {Host, kServe, "host", "ADDRESS", "address to listen on (default: 127.0.0.1, only this machine)"},
-    {Port, kServe, "port", "N", "(default: 8080)"},
+    {Port, kServe, "port", "N", "port, 0 = any free one (default: 8080)"},
     {Prompt, kBench, "prompt", "N", "tokens to read (default: 128)"},
     {Decode, kBench, "decode", "N", "tokens to generate, as with --temp 0 --draft off (default: 32)"},
     {Repeat, kBench, "reps", "N", "runs, of which the median counts (default: 3)"},
@@ -169,7 +169,7 @@ bool read_options(int argc, char** argv, int first, Command command, Options& ou
             }
         }
         if (flag == nullptr) {
-            err = "unknown option " + name;
+            err = "unknown option " + name + ", see --help";
             return false;
         }
         if ((flag->commands & command) == 0) {
@@ -185,7 +185,7 @@ bool read_options(int argc, char** argv, int first, Command command, Options& ou
             return false;
         }
         if (!set_param(flag->id, value, ignored) || !set_other(flag->id, value, out)) {
-            err = text::join({"bad value for ", name, ": ", value});
+            err = text::join({"bad value for ", name, ": ", value, "\n  --", flag->name, " ", flag->value, ": ", flag->help});
             return false;
         }
         out.given.emplace_back(flag->id, value);

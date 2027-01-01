@@ -219,6 +219,8 @@ void test_options() {
         err.clear();
         CHECK(!read(bad, kRun, ignored, err) && err.find(std::string(bad[0]).substr(0, 5)) != err.npos);
     }
+    CHECK(!read({"--kv", "q4"}, kRun, o, err) && err.find("f16|q8") != err.npos); // says what is right
+    CHECK(!read({"--max-tokens", "0"}, kRun, o, err) && err.find("at least 1") != err.npos);
     Options other;
     CHECK(read({"--draft", "off", "--kv=q8", "--seed", "18446744073709551615"}, kLoad, other, err));
     other.apply(p);
