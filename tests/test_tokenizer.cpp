@@ -3,6 +3,7 @@
 #include "model/tokenizer.h"
 #include "tiny_model.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -449,6 +450,16 @@ void test_refused() {
     CHECK(load([&](tiny::File& f) { f.meta.erase(k + "merges"); f.str(k + "pre", "kimi-k2"); }, t));
 }
 
+// Vocabularies and texts made to take long or to use much memory.
+void test_hostile() {
+    const Tokenizer t = Vocab::bytes("spark2_5").build();
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(t.encode(std::string(400000, '\n')).size() == 400000);
+    Vocab halves = Vocab::bytes("jais-2");
+    CHECK(halves.build().encode(std::string(8000000, ' ')).size() == 8000000);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(30));
+}
+
 // Arbitrary bytes and arbitrary vocabularies: nothing may crash, no text may get lost.
 void test_random(int rounds) {
     std::mt19937 rng(7);
@@ -536,6 +547,7 @@ int main(int argc, char** argv) {
     test_sentencepiece();
     test_decode();
     test_refused();
+    test_hostile();
     test_random(argc > 1 ? std::atoi(argv[1]) : 1000); // more under a sanitizer
     std::puts("test_tokenizer: PASS");
     return 0;

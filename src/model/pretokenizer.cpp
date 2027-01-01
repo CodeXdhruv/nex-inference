@@ -184,6 +184,7 @@ constexpr PreType kPreTypes[] = {
 // Matches rules at one position of a piece of text. The end of the piece is the end of the world: look-ahead sees 0, a Char of no class.
 struct Matcher {
     const Char* end;
+    mutable const Char* blank_end = nullptr; // of a run without line breaks that is being cut into parts, see space()
 
     Char at(const Char* p) const { return p < end ? *p : 0; }
 
@@ -251,11 +252,12 @@ struct Matcher {
     }
 
     size_t space(const WordRule& r, const Char* p) const {
-        const Char* q = skip(p, kSpace);
         if ((r.flags & WordRule::OneBreak) != 0 && is_line_break(*p)) {
             return 1;
         }
-        if ((r.flags & WordRule::Breaks) != 0) {
+        const bool known = blank_end != nullptr && p < blank_end;
+        const Char* q = known ? blank_end : skip(p, kSpace);
+        if ((r.flags & WordRule::Breaks) != 0 && !known) {
             for (const Char* b = q; b > p; --b) {
                 if (is_line_break(b[-1])) {
                     return static_cast<size_t>(b - p);
@@ -265,6 +267,7 @@ struct Matcher {
         // The last space stays with the word that follows.
         const size_t n = static_cast<size_t>(q - p) - (q < end && q > p + 1 ? 1 : 0);
         if ((r.flags & WordRule::Halves) != 0 && n > 2) {
+            blank_end = q;
             size_t part = 512;
             while (part > n) {
                 part /= 2;
