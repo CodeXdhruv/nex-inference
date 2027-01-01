@@ -25,7 +25,7 @@ using namespace eng::app;
 namespace {
 
 int fail(const std::string& message) {
-    std::fprintf(stderr, "nex: %s\n", message.c_str());
+    std::fprintf(stderr, "nex: %s\n", plain(message).c_str());
     return 1;
 }
 
@@ -343,9 +343,9 @@ int list_command() {
     }
     std::printf("%-*s  %8s  %-8s  %s\n", static_cast<int>(width), "NAME", "SIZE", "WEIGHTS", "ARCHITECTURE");
     for (const FoundModel& m : models) {
-        std::printf("%-*s  %8s  %-8s  %s\n", static_cast<int>(width), m.name.c_str(), size_text(m.size).c_str(), m.type.c_str(),
+        std::printf("%-*s  %8s  %-8s  %s\n", static_cast<int>(width), plain(m.name).c_str(), size_text(m.size).c_str(), m.type.c_str(),
                     m.arch.empty()                       ? "not a readable GGUF file"
-                    : eng::find_arch(m.arch) == nullptr ? (m.arch + " (not supported)").c_str()
+                    : eng::find_arch(m.arch) == nullptr ? (plain(m.arch) + " (not supported)").c_str()
                                                          : m.arch.c_str());
     }
     return 0;
@@ -394,7 +394,7 @@ int info_command(const Options& o) {
     };
     const auto line = [](const char* name, const std::string& value) {
         if (!value.empty()) {
-            std::printf("%-14s %s\n", name, value.c_str());
+            std::printf("%-14s %s\n", name, plain(value).c_str());
         }
     };
     uint64_t weights = 0;

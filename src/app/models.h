@@ -37,5 +37,7 @@ bool resolve_model(const std::string& name, FoundModel& out, std::string& err);
 bool scan_models(const std::string& dir, size_t& found, std::string& err);
 
 std::string size_text(uint64_t bytes);
+// Text from a file for the terminal: without control characters, which could change more than what is shown.
+std::string plain(std::string s);
 
 } // namespace eng::app

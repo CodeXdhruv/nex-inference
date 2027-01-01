@@ -147,6 +147,7 @@ void test_models() {
         CHECK(resolve_model(t.root + "/cut.gguf", m, err));
     }
     CHECK(size_text(398064000) == "398 MB" && size_text(2040000000) == "2.0 GB");
+    CHECK(plain("a\x1b[2J\x07\x7f\n\u00e9\tb") == "a?[2J??\n\u00e9?b");
 }
 
 void test_options() {

@@ -283,6 +283,13 @@ bool scan_models(const std::string& dir, size_t& found, std::string& err) {
     return true;
 }
 
+std::string plain(std::string s) {
+    for (char& c : s) {
+        c = (static_cast<uint8_t>(c) < 32 && c != '\n') || c == 127 ? '?' : c;
+    }
+    return s;
+}
+
 std::string size_text(uint64_t bytes) {
     char buf[32];
     const double mb = static_cast<double>(bytes) / 1e6;
