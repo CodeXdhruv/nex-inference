@@ -168,7 +168,8 @@ may keep a private, rearranged copy of a weight (`pack`).
 
 ### C API
 `include/engine.h` is the description. It only grows: `eng_params` and `eng_stats` start with their size, so a program built against an older header
-keeps working. The callback receives only complete UTF-8. Returning non-zero stops the answer.
+keeps working. The callback never receives a part of a UTF-8 character, but a model can generate bytes that are no UTF-8 at all. Returning
+non-zero stops the answer.
 
 ### Prefix cache key
 The states can be kept in a file between runs (`cache_file`). It is refused as a whole unless its checksum is right and it was made with the
