@@ -224,6 +224,14 @@ void test_no_template() {
         const std::string turns = f.turns;
         expect(f.tokens, prompt(kTurns, -1, true), turns.substr(turns.compare(0, 3, "<s>") == 0 ? 3 : 0));
     }
+    // Gemma's template takes blanks from what the user says, but not from the system message in front of it. A later
+    // system message, which it refuses, goes to the next question.
+    std::string warning;
+    expect("blanks", prompt_of("", {R"({"system": " S ", "user": "\n U "})"}, &warning, "<start_of_turn>"),
+           "<s><start_of_turn>user\n S \n\nU<end_of_turn>\n<start_of_turn>model\n");
+    expect("later system", prompt_of("", {R"({"user": "U", "assistant": "A", "system": "S", "user": "V"})"}, &warning, "<start_of_turn>"),
+           "<s><start_of_turn>user\nU<end_of_turn>\n<start_of_turn>model\nA<end_of_turn>\n<start_of_turn>user\nS\n\nV<end_of_turn>\n<start_of_turn>model\n");
+    expect("only system", prompt_of("", {R"({"system": "S"})"}, &warning, "<start_of_turn>"), "<s><start_of_turn>user\nS<end_of_turn>\n<start_of_turn>model\n");
     // Words of a template are no tokens, and neither is what most vocabularies have.
     for (const char* tokens : {"", "<|user|> <|assistant|> <|endoftext|>", "<s> </s> <0x0A>"}) {
         const std::string err = prompt_of("", {kLong}, nullptr, tokens);
