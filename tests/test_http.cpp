@@ -86,6 +86,9 @@ void test_chunks() {
     }
     CHECK(status_of(head + "1;" + std::string(20000, 'a'), 100) == 400);
     CHECK(status_of(head + "0\r\nA: " + std::string(20000, 'a'), 100) == 400);
+    for (size_t n = 16370; n < 16390; ++n) { // a line that is too long does not end at a \r either
+        CHECK(status_of(head + "1;" + std::string(n, 'a') + "\rXZ\r\n0\r\n\r\n", 20000) == 400);
+    }
     // Two lengths, or none that is understood.
     for (const char* fields : {"Transfer-Encoding: chunked\r\nContent-Length: 5", "Content-Length: 5\r\nTransfer-Encoding: chunked",
                                "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked", "Transfer-Encoding: gzip, chunked", "Transfer-Encoding: gzip",

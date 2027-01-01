@@ -106,7 +106,7 @@ int RequestReader::add_chunks(std::string_view data) {
         if (data[i] != '\n' && size <= kMaxHead) {
             continue;
         }
-        if (size < 2 || raw_[size - 2] != '\r' || (length_ != 0 && size != 2)) {
+        if (data[i] != '\n' || size < 2 || raw_[size - 2] != '\r' || (length_ != 0 && size != 2)) {
             return 400;
         }
         if (length_ != 0) {
