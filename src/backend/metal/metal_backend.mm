@@ -264,9 +264,13 @@ kernel void silu_mul(
 }
 )MSL";
 
-inline const BackendOps* fallback_backend() {
-    const BackendOps* neon = neon_backend();
-    return neon ? neon : scalar_backend();
+const BackendOps* fallback_backend() {
+    for (const BackendOps* b : {neon_backend(), avx2_backend()}) {
+        if (b != nullptr && b->supported() != 0) {
+            return b;
+        }
+    }
+    return scalar_backend();
 }
 
 id<MTLComputePipelineState> compile_pipeline(id<MTLDevice> device,
@@ -583,10 +587,6 @@ void metal_matmul(const Tensor* w, const void* x, float* out, int row0, int row1
     }
 }
 
-void metal_attention(const AttnArgs* a, int head0, int head1) {
-    fallback_backend()->attention(a, head0, head1);
-}
-
 constexpr int kMetalElementwiseThreshold = 256;
 
 bool pack_two_input_sizes(int n, size_t& vec_bytes, size_t& second_offset, size_t& x_bytes) {
@@ -752,33 +752,19 @@ void metal_silu_mul(const float* gate, const float* up, float* out, int n) {
     }
 }
 
-void metal_quantize_q8(const float* x, Q8Act* out, uint64_t cols) {
-    const BackendOps* fb = fallback_backend();
-    if (fb->quantize_q8) {
-        fb->quantize_q8(x, out, cols);
-    }
-}
-
-void metal_matmul_q8(const Tensor* w, const Q8Act* x, float* out, int row0, int row1) {
-    const BackendOps* fb = fallback_backend();
-    if (fb->matmul_q8) {
-        fb->matmul_q8(w, x, out, row0, row1);
-    }
-}
-
 } // namespace
 
 const BackendOps* metal_backend() {
-    static const BackendOps ops = {
-        "metal",
-        metal_supported,
-        metal_matmul,
-        metal_attention,
-        metal_rms_norm,
-        metal_silu_mul,
-        metal_quantize_q8,
-        metal_matmul_q8,
-    };
+    // The CPU does everything else, and says whether products take rounded activations.
+    static const BackendOps ops = [] {
+        BackendOps t = *fallback_backend();
+        t.name = "metal";
+        t.supported = metal_supported;
+        t.matmul = metal_matmul;
+        t.rms_norm = metal_rms_norm;
+        t.silu_mul = metal_silu_mul;
+        return t;
+    }();
     return &ops;
 }
 
