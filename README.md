@@ -94,9 +94,11 @@ Checked token by token against llama.cpp with real models: `llama`, `qwen2`, `qw
 compared with llama.cpp on small models with random weights only. The names that Ollama's converter gives to OLMo 3, Qwen 2.5 VL,
 GLM 4.7 Flash, gpt-oss and their tensors are understood as well, but not those of GLM-OCR. Text only: the image and audio parts of a model are not used.
 
-Weights can be F32, F16, Q4_0, Q4_1, Q5_0, Q8_0, Q4_K, Q5_K and Q6_K, in any mixture.
+Weights can be F32, F16, BF16, Q8_0, Q6_K, Q5_K, Q5_0, Q5_1, Q4_K, Q4_0, Q4_1, IQ4_NL, IQ4_XS, MXFP4, Q3_K and Q2_K, in any mixture. That
+covers the files called Q2_K to Q8_0, IQ4 and MXFP4. IQ1, IQ2, IQ3, TQ1 and TQ2 are not supported.
 
-There are kernels for AVX2 and NEON, and plain C++ for everything else. AVX2 is used if the CPU has it. Metal is optional (`--gpu`). The
+There are kernels for AVX2 and NEON, and plain C++ for everything else. AVX2 is used if the CPU has it. The NEON kernels do not know F16, BF16,
+Q5_1, Q5_K, Q3_K, Q2_K, IQ4 and MXFP4: these weights take the much slower plain C++ there. Metal is optional (`--gpu`). The
 NEON and Metal code was adapted to this version without a machine to compile it on.
 
 ## Benchmarks

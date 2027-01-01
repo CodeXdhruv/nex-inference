@@ -10,6 +10,7 @@ Source: https://github.com/ggml-org/llama.cpp, commit 39febd2a, MIT License.
 |---|---|
 | `src/model/unicode_table.inc` | classes of all code points, converted from `src/unicode-data.cpp` by `tools/unicode_table.py` |
 | `src/model/pretokenizer.cpp` | names of the splitting rules and their character ranges, from `src/llama-vocab.cpp`; the matcher is our own |
+| `src/backend/backend.h` | the 16 values that the codes of IQ4_NL and IQ4_XS stand for, from `ggml/src/ggml-common.h` |
 | `src/model/tokenizer_load.cpp` | names of the tokens with a special role or that end an answer, from `src/llama-vocab.cpp` |
 
 ```

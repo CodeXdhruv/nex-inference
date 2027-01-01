@@ -51,6 +51,7 @@ answer at a time.
 | 9 | JSON grammar and Metal are in; replaces 3 and 6 | They were needed | — |
 | 10 | Run the Jinja template of the file | New models work without new code | — |
 | 11 | One HTTP server for `nex serve` and `nex_server`, on 127.0.0.1 | Local programs expect the API of OpenAI | Someone needs it on a network |
+| 12 | All weight types of common files from 2 to 8 bits, including MXFP4, IQ4 and BF16; replaces 5 | Published files of gpt-oss and small Q5_K_M models were refused | Files with IQ2 or IQ3 become common |
 
 Reference commit: `llama.cpp` `2fead039fe2fd66454700420662ccb7132ef6f09`; since the rewrite of the forward pass `39febd2a`.
 

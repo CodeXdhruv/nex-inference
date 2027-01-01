@@ -132,7 +132,8 @@ KV entry: string key, u32 type, value. A string is u64 length plus bytes, no ter
 Value types: 0 u8, 1 i8, 2 u16, 3 i16, 4 u32, 5 i32, 6 f32, 7 bool, 8 string, 9 array (u32 element type, u64 count), 10 u64, 11 i64, 12 f64.
 Tensor info: string name, u32 n_dims, u64 dims[n_dims], u32 type, u64 offset.
 Data starts at the next multiple of `general.alignment` (default 32). Offsets are relative to it. dims[0] is the contiguous (row) length.
-Tensor types used: 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0, 8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K.
+Tensor types used: 0 F32, 1 F16, 2 Q4_0, 3 Q4_1, 6 Q5_0, 7 Q5_1, 8 Q8_0, 10 Q2_K, 11 Q3_K, 12 Q4_K, 13 Q5_K, 14 Q6_K, 20 IQ4_NL, 23 IQ4_XS,
+30 BF16, 39 MXFP4.
 
 Check every length, count, offset and multiplication against file size and overflow.
 
@@ -145,10 +146,23 @@ The rules for splitting text differ per `pre` value. `tokenizer.chat_template` i
 ### Quantization
 | Type | Block | Value |
 |---|---|---|
-| Q4_0 | 32 weights: f16 scale + 16 bytes | scale x (q - 8) |
+| Q4_0, Q4_1 | 32 weights: f16 scale (+ f16 min) + 16 bytes | scale x (q - 8), scale x q + min |
+| Q5_0, Q5_1 | the same with a fifth bit for each weight | scale x (q - 16), scale x q + min |
 | Q8_0 | 32 weights: f16 scale + 32 int8 | scale x q |
+| IQ4_NL | like Q4_0 | scale x table[q] |
+| MXFP4 | 32 weights: 8-bit exponent e + 16 bytes | 2^(e - 128) x table[q] |
+| IQ4_XS | 256 weights: 8 blocks with a 6-bit scale each, in units of an f16 | scale x table[q] |
+| Q2_K, Q3_K | 256 weights: 16 parts with a scale of 4 or 6 bits each, Q2_K also with a min | scale x q - min, scale x (q - 4) |
+| Q4_K, Q5_K | 256 weights: 8 parts with a scale and a min of 6 bits each | scale x q - min |
+| Q6_K | 256 weights: 16 parts with an 8-bit scale each | scale x (q - 32) |
 
-Q4_0 byte j holds weight j in the low nibble and weight j+16 in the high nibble.
+In blocks of 32 weights, byte j holds weight j in the low nibble and weight j+16 in the high nibble. The structs in `backend/backend.h` say
+where the rest is, `backend/quant.cpp` converts each type to float.
+
+The AVX2 backend copies weights when a model is loaded, eight rows interleaved (`backend/avx2/packed_plain.cpp` for blocks of 32,
+`packed_k.cpp` for 256). The copy replaces the pages of the file and is at most 6 % larger. MXFP4 and IQ4 stay 4-bit codes there: a byte
+shuffle looks up what they stand for, and the values go through the kernels of Q4_0 and Q8_0. Where a copy would not fit into memory,
+small pieces of it are made during the product, with the same result.
 
 ### Tensor names
 `token_embd.weight`, `output_norm.weight`, `output.weight` (if missing, reuse token_embd).
