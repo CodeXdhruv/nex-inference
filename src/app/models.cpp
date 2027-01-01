@@ -3,6 +3,7 @@
 #include "text/json.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -184,6 +185,16 @@ std::string scan_file() {
     return home.empty() ? "" : home + "/.config/nex/models.txt";
 }
 
+std::vector<std::string> scanned_files() {
+    std::vector<std::string> paths;
+    const std::string list = read_start(scan_file(), 1 << 20);
+    for (size_t pos = 0, end = 0; pos < list.size(); pos = end + 1) {
+        end = std::min(list.find('\n', pos), list.size());
+        paths.push_back(list.substr(pos, end - pos));
+    }
+    return paths;
+}
+
 } // namespace
 
 std::vector<FoundModel> find_models() {
@@ -208,15 +219,11 @@ std::vector<FoundModel> find_models() {
         f.walk(home + "/.cache/lm-studio/models", 4);
         f.walk(home + "/.cache/huggingface/hub", 5);
     }
-    const std::string scanned = read_start(scan_file(), 1 << 20);
-    for (size_t pos = 0; pos < scanned.size();) {
-        const size_t end = std::min(scanned.find('\n', pos), scanned.size());
-        const std::string path = scanned.substr(pos, end - pos);
+    for (const std::string& path : scanned_files()) {
         const std::string name = path.substr(path.find_last_of('/') + 1);
         if (name.size() > 5) {
             f.add(name.substr(0, name.size() - 5), path);
         }
-        pos = end + 1;
     }
     sort_few(f.models, [](const FoundModel& a, const FoundModel& b) {
         const int order = a.name.compare(b.name);
@@ -260,25 +267,34 @@ bool resolve_model(const std::string& name, FoundModel& out, std::string& err) {
 bool scan_models(const std::string& dir, size_t& found, std::string& err) {
     const std::string file = scan_file();
     char* full = ::realpath(dir.c_str(), nullptr);
-    if (file.empty() || full == nullptr) {
-        err = file.empty() ? "HOME is not set" : "cannot read " + dir;
+    const std::string root = full != nullptr ? full : "";
+    std::free(full);
+    DIR* d = file.empty() ? nullptr : ::opendir(root.c_str());
+    if (d == nullptr) {
+        err = file.empty() ? "HOME is not set" : text::join({"cannot read the directory ", dir, ": ", std::strerror(errno)});
         return false;
     }
+    ::closedir(d);
     Finder f;
-    f.walk(full, 8);
-    std::free(full);
+    f.walk(root, 8);
+    std::string list;
+    for (const std::string& path : scanned_files()) { // what was found elsewhere stays
+        if (path.compare(0, root.size() + 1, root + "/") != 0) {
+            list += path + "\n";
+        }
+    }
+    for (const FoundModel& m : f.models) {
+        list += m.path + "\n";
+    }
     for (size_t i = file.find('/', 1); i != file.npos; i = file.find('/', i + 1)) {
         ::mkdir(file.substr(0, i).c_str(), 0755);
     }
     std::FILE* out = std::fopen(file.c_str(), "w");
-    if (out == nullptr) {
-        err = "cannot write " + file;
+    const bool written = out != nullptr && std::fwrite(list.data(), 1, list.size(), out) == list.size();
+    if ((out != nullptr && std::fclose(out) != 0) || !written) {
+        err = text::join({"cannot write ", file, ": ", std::strerror(errno)});
         return false;
     }
-    for (const FoundModel& m : f.models) {
-        std::fprintf(out, "%s\n", m.path.c_str());
-    }
-    std::fclose(out);
     found = f.models.size();
     return true;
 }

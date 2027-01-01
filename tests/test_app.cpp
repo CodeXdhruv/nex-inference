@@ -150,6 +150,34 @@ void test_models() {
     CHECK(plain("a\x1b[2J\x07\x7f\n\u00e9\tb") == "a?[2J??\n\u00e9?b");
 }
 
+// Every scan adds to what nex list shows, and forgets only files that are gone from the directory it looks at.
+void test_scan() {
+    Tree t;
+    t.file("one/a.gguf", gguf("llama", 15));
+    t.file("one/b.gguf", gguf("llama", 15));
+    t.file("two/c.gguf", gguf("qwen2", 15));
+    t.file("home/.config/nex/models.txt", "");
+    CHECK(::setenv("HOME", (t.root + "/home").c_str(), 1) == 0 && ::unsetenv("NEX_MODELS_DIR") == 0);
+    const auto names = [&] {
+        std::string s;
+        for (const FoundModel& m : find_models()) {
+            s += m.path.compare(0, t.root.size(), t.root) == 0 ? m.name + " " : "";
+        }
+        return s;
+    };
+    std::string err;
+    size_t n = 0;
+    CHECK(scan_models(t.root + "/one", n, err) && n == 2);
+    CHECK(scan_models(t.root + "/two", n, err) && n == 1);
+    expect(names(), "a b c ");
+    CHECK(::remove((t.root + "/one/a.gguf").c_str()) == 0);
+    t.file("one/d.gguf", gguf("llama", 15));
+    CHECK(scan_models(t.root + "/one", n, err) && n == 2);
+    expect(names(), "b c d ");
+    CHECK(!scan_models(t.root + "/two/c.gguf", n, err) && !scan_models(t.root + "/none", n, err) && err.find("/none") != err.npos);
+    expect(names(), "b c d ");
+}
+
 void test_options() {
     const auto read = [](std::vector<const char*> args, Command c, Options& o, std::string& err) {
         args.insert(args.begin(), "nex");
@@ -226,6 +254,7 @@ void test_splitter() {
 
 int main() {
     test_models();
+    test_scan();
     test_options();
     test_splitter();
     std::printf("app tests passed\n");
