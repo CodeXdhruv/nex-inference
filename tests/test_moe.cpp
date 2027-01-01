@@ -246,6 +246,61 @@ void test_same_bits() {
     }
 }
 
+// Replaces a matrix by random blocks of another type, with values of the same size.
+void retype(tiny::Tensor& t, TensorType type, std::mt19937& rng) {
+    uint64_t rows = 1;
+    for (size_t d = 1; d < t.dims.size(); ++d) rows *= t.dims[d];
+    t.type = static_cast<uint32_t>(type);
+    t.data.resize(tensor_total_bytes(type, t.dims[0], rows));
+    for (uint8_t& b : t.data) b = static_cast<uint8_t>(rng());
+    const uint16_t scale = f32_to_f16(type == TensorType::IQ4_NL ? 0.003f : 0.02f);
+    const uint16_t min = f32_to_f16(-0.3f);
+    for (size_t i = 0; i < t.data.size(); i += type_info(t.type)->bytes) {
+        switch (type) {
+        case TensorType::MXFP4: t.data[i] = static_cast<uint8_t>(121 + rng() % 3); break;
+        case TensorType::BF16: t.data[i + 1] = static_cast<uint8_t>(0x3E | (rng() & 0x80)); break; // 0.125 to 0.5
+        case TensorType::Q5_1: std::memcpy(&t.data[i + 2], &min, 2); [[fallthrough]];
+        default: std::memcpy(&t.data[i], &scale, 2);
+        }
+    }
+}
+
+// The weights of gpt-oss as its published files have them, and other types whose blocks fit into these small matrices.
+// The products must not depend on whether the experts were repacked, and the weights must be those of dequantize_row.
+void test_weight_types() {
+    const std::vector<uint32_t> ids = some_tokens(40);
+    std::mt19937 rng(5);
+    for (const auto& [experts, others] : {std::pair(TensorType::MXFP4, TensorType::BF16), std::pair(TensorType::MXFP4, TensorType::Q8_0),
+                                          std::pair(TensorType::Q5_1, TensorType::IQ4_NL), std::pair(TensorType::BF16, TensorType::Q5_1)}) {
+        tiny::File f = biased_experts();
+        tiny::File plain = f;
+        for (auto& [name, t] : f.tensors) {
+            if (t.dims.size() < 2 || t.dims[0] % 32 != 0 || name.find(".weight") == name.npos) continue;
+            retype(t, name.find("_exps.") != name.npos ? experts : others, rng);
+            tiny::Tensor& p = plain.tensors[name];
+            dequantize_row(static_cast<TensorType>(t.type), t.data.data(), p.data.size() / sizeof(float), reinterpret_cast<float*>(p.data.data()));
+        }
+        CHECK(largest_difference(float_logits(f), float_logits(plain)) < 1e-4f);
+        std::vector<float> want;
+        for (uint64_t limit : {UINT64_MAX, uint64_t{0}}) {
+            Model m;
+            m.max_packed = limit;
+            load(m, f);
+            CHECK(m.output.packed == nullptr || limit != 0);
+            for (uint32_t batch : {32u, 7u, 1u}) {
+                Executor exec;
+                ExecParams p;
+                p.n_threads = 2;
+                p.n_batch = batch;
+                init(exec, m, p);
+                const std::vector<float> got = all_logits(exec, ids);
+                if (want.empty()) want = got;
+                CHECK(std::isfinite(got.back()) && got == want);
+            }
+        }
+    }
+}
+
 // Layers that share a state must not disturb it when the sequence is cut or restored.
 void test_rollback() {
     const std::vector<uint32_t> ids = some_tokens(40);
@@ -575,6 +630,7 @@ void test_bad_files() {
 
 int main() {
     test_same_bits();
+    test_weight_types();
     test_rollback();
     test_no_allocation();
     test_equal_experts();
