@@ -22,6 +22,12 @@ constexpr const char* kGlobals = R"({"s": "  Hello, World\n", "u": "héllo wörl
 constexpr const char* kCases[][2] = {
     {"{{ s }}|{{ s|trim }}|{{ s.strip() }}|{{ s.rstrip('\\n') }}|{{ s.lstrip() }}",
      "  Hello, World\n|Hello, World|Hello, World|  Hello, World|Hello, World\n"},
+    {"{{ '<eos{}>'.format(e) }} {{ '{}-{}{}'.format(1, 2.5, t) }} {{ '{} {}'.format('{}', [1, 'x']) }} {{ ''.format(1) }} "
+     "{{ '{}'.format(nothing) }}|",
+     "<eos> 1-2.5True {} [1, 'x']  |"},
+    {"{% filter trim %}  a {{ n }} {% endfilter %}|{% filter upper|replace('B', '-', 1) %}\n{% for i in [1, 2] %}b{{ i }}{% endfor %}"
+     "{% endfilter %}|{% filter indent(2) %}a\nb{% endfilter %}|{% set q = 1 %}{% filter trim %}{% set q = 2 %}{{ q }}{% endfilter %}{{ q }}",
+     "a 5|-1B2|a\n  b|21"},
     {"{{ u|length }} {{ u[1:4] }} {{ u[::-1] }} {{ u[-2:] }} {{ u|upper if false else 'x' }}",
      "16 éll 本日 ✓ dlröw olléh 日本 x"},
     {"{{ l }} {{ d }} {{ [t, z, f, 'x', str] }} {{ (1,2)|list }}",
@@ -194,6 +200,20 @@ constexpr const char* kFailures[] = {
     "{% if true %}unclosed",
     "{% endif %}",
     "{% raw_not_tag",
+    "{{ '{'.format() }}",
+    "{{ '}'.format(1) }}",
+    "{{ '{}'.format() }}",
+    "{{ 'a{'.format(1) }}",
+    "{{ '{}}'.format(1) }}",
+    "{{ '{}{'.format(1) }}",
+    "{{ '{a{}'.format(1, a=2) }}",
+    "{{ '{{}}{a}{0}{:>5}'.format(1, a=2) }}", // could be done, but no template does it
+    "{{ 5.format(1) }}",
+    "{{ '{}'|format(1) }}", // another function in Jinja2, which is not there
+    "{% filter %}a{% endfilter %}",
+    "{% filter |trim %}a{% endfilter %}",
+    "{% filter nosuch %}a{% endfilter %}",
+    "{% filter trim %}a",
 };
 
 Value parsed(Arena& arena, std::string_view json) {
@@ -283,6 +303,11 @@ void test_limits() {
         "{% macro m() %}{{ m() }}{% endmacro %}{{ m() }}",
         "{% macro m() %}{{ m() }}{{ m() }}{% endmacro %}{{ m() }}",
         "{{ range(999999999999) }}",
+        repeat("{% filter trim %}", 100000) + repeat("{% endfilter %}", 100000),
+        "{% macro m() %}{% filter trim %}{{ m() }}{% endfilter %}{% endmacro %}{{ m() }}",
+        kLong + "{% for i in range(999999) %}{% set x = '{}{}'.format(a, b)|length %}{% endfor %}",
+        "{% set a = '{{' * 100000 %}{% for i in range(999999) %}{% set x = a.format()|length %}{% endfor %}",
+        "{% set ns = namespace(x='{}{}') %}{% for a in range(100) %}{% set ns.x = ns.x.format(ns.x, ns.x) %}{% endfor %}",
         "{{ 'aaaaaaaaaaaaaaaa' * 999999999999 }}",
         "{% set ns = namespace(x='aaaaaaaaaaaaaaaa') %}{% for a in range(100) %}{% set ns.x = ns.x + ns.x %}{% endfor %}",
         "{% set ns = namespace(x=[1]) %}{% for a in range(100) %}{% set ns.x = ns.x + ns.x %}{% endfor %}",
@@ -329,7 +354,8 @@ void test_limits() {
         }
     }
     // Text that is being put together may not outgrow the arena either.
-    for (const char* source : {"{{ range(1000)|join('a' * 1000000) }}", "{{ ('a' * 1000)|replace('a', 'a' * 1000000) }}", "{{ ('\na' * 1000000)|indent(1000) }}"}) {
+    for (const char* source : {"{{ range(1000)|join('a' * 1000000) }}", "{{ ('a' * 1000)|replace('a', 'a' * 1000000) }}", "{{ ('\na' * 1000000)|indent(1000) }}",
+                               "{% set s = 'aaaaaaaaaaaaaaaaaaaa' * 1000000 %}{{ '{}{}{}'.format(s, s, s) }}"}) {
         Arena arena;
         std::string out;
         CHECK(!render_template(arena, source, make_list(arena, Type::Dict), 0, out, err));

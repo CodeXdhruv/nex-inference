@@ -25,7 +25,7 @@ constexpr int kMaxDepth = 200;
     X(removeprefix) X(removesuffix) X(startswith) X(endswith) X(find) X(rfind) X(isdigit) X(isalpha) X(isspace)       \
     X(split) X(rsplit) X(splitlines) X(string) X(safe) X(int) X(float) X(abs) X(length) X(count) X(list) X(tojson)    \
     X(default) X(d) X(first) X(last) X(join) X(reverse) X(sort) X(unique) X(map) X(select) X(reject) X(selectattr)    \
-    X(rejectattr) X(sum) X(min) X(max) X(items) X(keys) X(values) X(get) X(dictsort) X(append) X(cycle)               \
+    X(rejectattr) X(sum) X(min) X(max) X(items) X(keys) X(values) X(get) X(dictsort) X(append) X(format) X(cycle)               \
     X(raise_exception) X(strftime_now) X(namespace) X(range) X(dict)
 
 #define ENG_TESTS(X)                                                                                                  \
@@ -781,7 +781,7 @@ private:
 
     Value filter(std::string_view name, const Value& v, const Args& args) {
         const int f = index_of(kFunctions, name);
-        if (f >= kFirstGlobal || f == f_append || f == f_cycle) { // those two rely on method() for the type of v
+        if (f >= f_append) { // only methods and functions from there on
             fail({"unknown filter '", name, "'"});
         }
         return apply(static_cast<FunctionId>(f), v, args);
@@ -789,7 +789,7 @@ private:
 
     Value method(std::string_view name, const Value& self, const Args& args) {
         const int f = index_of(kFunctions, name);
-        const bool known = f < f_none && (self.is(Type::String) ? f <= f_splitlines || f == f_count || f == f_join
+        const bool known = f < f_none && (self.is(Type::String) ? f <= f_splitlines || f == f_count || f == f_join || f == f_format
                                           : self.is(Type::Dict) ? f >= f_items && f <= f_get
                                           : self.is(Type::List) ? f == f_append
                                                                 : self.is(Type::Loop) && f == f_cycle);
@@ -1249,6 +1249,22 @@ private:
             case f_append:
                 push(arena_, *v.list, args.get(0, "object"));
                 return Value::none();
+            case f_format: { // with {} only, as templates use it
+                std::string t;
+                std::string_view rest = v.str();
+                for (uint32_t i = 0;; ++i) {
+                    const size_t p = rest.find_first_of("{}");
+                    append(t, rest.substr(0, p));
+                    if (p == rest.npos) {
+                        return string(arena_.copy(t));
+                    }
+                    if (rest.substr(p, 2) != "{}" || i >= args.size) {
+                        fail("format() only replaces {}, and needs a value for each");
+                    }
+                    append(t, text(args.at[i]));
+                    rest.remove_prefix(p + 2);
+                }
+            }
             case f_cycle: return args.size == 0 ? Value{} : args.at[static_cast<const Loop*>(v.p)->index0 % args.size];
             case f_raise_exception: fail({text(args.get(0, "message"))});
             case f_strftime_now: {

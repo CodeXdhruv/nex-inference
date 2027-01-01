@@ -7,7 +7,7 @@
 
 namespace eng::text {
 
-// Tags: if, for, set, macro, break, continue, generation. White space is handled as transformers does it
+// Tags: if, for, set, macro, filter, break, continue, generation. White space is handled as transformers does it
 // (trim_blocks and lstrip_blocks). `globals` is a dict; `now` is the time for strftime_now.
 // Appends to `out`; on failure `out` is unspecified and `err` says what is wrong and in which line.
 bool render_template(Arena& arena, std::string_view source, const Value& globals, int64_t now, std::string& out,
