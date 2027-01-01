@@ -815,7 +815,9 @@ void add_mins(const uint8_t* mins, const float* scale, const int32_t* input_sum,
     for (int b = 0; b < n; ++b, mins += kMinBytes) {
         const __m256 m = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(mins)));
         for (int t = 0; t < T; ++t, ++scale, ++input_sum) {
-            sums[t] = _mm256_fmadd_ps(m, _mm256_set1_ps(*scale * static_cast<float>(*input_sum)), sums[t]);
+            // A scalar conversion would wait for the last sum, which was in the same register.
+            const __m256 x = _mm256_mul_ps(_mm256_set1_ps(*scale), _mm256_cvtepi32_ps(_mm256_set1_epi32(*input_sum)));
+            sums[t] = _mm256_fmadd_ps(m, x, sums[t]);
         }
     }
 }
