@@ -86,7 +86,7 @@ enum class WindowRope : uint8_t {
     Base10k, // base 10000 (or rope.freq_base_swa) without a scaling factor
 };
 
-// How a tokenizer splits words that Ollama's converter does not know.
+// Rules for splitting words that Ollama's converter does not recognize, so that its files name a general one.
 enum class SplitsLike : uint8_t { FileSays, Tekken, Gpt4o, Gemma4 };
 
 // A multiplier: a constant, or metadata with a default for files that lack the key.

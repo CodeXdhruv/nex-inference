@@ -158,6 +158,7 @@ void test_no_template() {
          "assistant\n<think>\n", "assistant\n<think>\n\n</think>\n\n"},
         {"<|im_start|> <|quad_start|> <tool_call>", "qwen2", CHATML(S, "", ""),
          "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n" U, nullptr, nullptr},
+        {"<|im_start|> <|quad_start|> <tool_call>", "qwen2vl", CHATML(S, "", ""), U, nullptr, nullptr},
         {"<|im_start|> <|startoftext|> <tool_call> <think>", "lfm3", CHATML("<s>" S, "<think></think>", "<think>"), "<s>" U "<think>", "assistant\n<think>",
          "assistant\n<think></think>"},
         {"<|im_start|> <|startoftext|>", "lfm2", CHATML("<s>" S, "", ""), "<s>" U, nullptr, nullptr},
@@ -196,6 +197,8 @@ void test_no_template() {
         {"<sop> <|user|> <|assistant|>", "glm4", "[gMASK]<sop><|system|>\nS<|user|>\nU<|assistant|>\nA<|user|>\nV<|assistant|>",
          "[gMASK]<sop><|user|>\nU<|assistant|>", nullptr, nullptr},
         {"<｜User｜> <think>", "qwen2", "<s>S<｜User｜>U<｜Assistant｜>A</s><｜User｜>V<｜Assistant｜><think>\n", "<s><｜User｜>U<｜Assistant｜><think>\n", nullptr, nullptr},
+        {"<｜User｜> <think> <|start_header_id|> <|eom_id|> <|im_start|>", "llama", "<s>S<｜User｜>U<｜Assistant｜>A</s><｜User｜>V<｜Assistant｜><think>\n",
+         "<s><｜User｜>U<｜Assistant｜><think>\n", nullptr, nullptr},
         {"<｜User｜>", "deepseek2", "<s>S<｜User｜>U<｜Assistant｜>A</s><｜User｜>V<｜Assistant｜>", "<s><｜User｜>U<｜Assistant｜>", nullptr, nullptr},
         {"<|start_of_role|>", "granite", "<|start_of_role|>system<|end_of_role|>S<|end_of_text|>\n<|start_of_role|>user<|end_of_role|>U<|end_of_text|>\n"
                                          "<|start_of_role|>assistant<|end_of_role|>A<|end_of_text|>\n<|start_of_role|>user<|end_of_role|>V<|end_of_text|>\n"

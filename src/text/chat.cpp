@@ -7,8 +7,9 @@ namespace eng::text {
 
 namespace {
 
-// Formats of families, for files without a template or with one that cannot be used. The first row whose marks are
-// all there counts: in the vocabulary, or in the template. Each row has five parts, pieces of a Jinja template:
+// Formats of families, for files without a template or with one that cannot be used. The first row whose marks are all
+// there counts: as tokens of the vocabulary or name of the architecture, or as words of the template. Each row has five
+// parts, pieces of a Jinja template:
 //   marks | what comes first | start of a turn | rest of it | what else starts an answer
 // An empty turn is that of the row above. r is the role and c the content; d, if set, is the system message for
 // conversations that have none. Blanks that do nothing are left out, for they would be in the program. Reasoning in
@@ -16,6 +17,10 @@ namespace {
 #define ENG_BOS "{{bos_token}}"
 #define ENG_MODEL "{{r|replace('assistant', 'model')}}"
 constexpr char kFormats[] =
+    // DeepSeek R1, V3. First, because others were trained further with their own special tokens still there.
+    "<｜User｜> <think>\0" ENG_BOS "\0" "{{{'user': '<｜User｜>', 'assistant': '<｜Assistant｜>'}[r]}}\0"
+    "{{c}}{%if r == 'assistant'%}{{eos_token}}{%endif%}\0" "<think>\n\0"
+    "<｜User｜>\0" ENG_BOS "\0" "\0" "\0" "\0"
     // Phi 4
     "<|im_start|> <|im_sep|>\0" "\0" "<|im_start|>{{r}}<|im_sep|>\0" "{{c}}<|im_end|>\0" "\0"
     // Qwen 3.5, as its small models have it: they do not reason unless asked
@@ -29,7 +34,7 @@ constexpr char kFormats[] =
     // Qwen 3
     "<|im_start|> <think>\0" "\0" "\0" "\0" "{%if thinking is false%}<think>\n\n</think>\n\n{%endif%}\0"
     // Qwen 2.5
-    "<|im_start|> <|quad_start|>\0" "{%set d = 'You are Qwen, created by Alibaba Cloud. You are a helpful assistant.'%}\0" "\0" "\0" "\0"
+    "<|im_start|> <|quad_start|> qwen2\0" "{%set d = 'You are Qwen, created by Alibaba Cloud. You are a helpful assistant.'%}\0" "\0" "\0" "\0"
     // ChatML
     "<|im_start|>\0" "\0" "\0" "\0" "\0"
     // Llama 3.1 and later
@@ -69,10 +74,6 @@ constexpr char kFormats[] =
     "<sop>\0" "[gMASK]<sop>\0" "\0" "\n{{c}}\0" "\0"
     // Zephyr; the last mark is never a token
     "<|assistant|> <|user|> eos_token\0" "\0" "<|{{r}}|>\n\0" "{{c + eos_token}}\n\0" "\0"
-    // DeepSeek R1, V3
-    "<｜User｜> <think>\0" ENG_BOS "\0" "{{{'user': '<｜User｜>', 'assistant': '<｜Assistant｜>'}[r]}}\0"
-    "{{c}}{%if r == 'assistant'%}{{eos_token}}{%endif%}\0" "<think>\n\0"
-    "<｜User｜>\0" ENG_BOS "\0" "\0" "\0" "\0"
     // Granite
     "<|start_of_role|>\0" "\0" "<|start_of_role|>{{r}}<|end_of_role|>\0" "{{c}}<|end_of_text|>\n\0" "";
 
