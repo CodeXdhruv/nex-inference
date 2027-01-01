@@ -24,9 +24,14 @@ using namespace eng::app;
 
 namespace {
 
-int fail(const std::string& message) {
+int fail(const std::string& message, int status = 1) {
     std::fprintf(stderr, "nex: %s\n", plain(message).c_str());
-    return 1;
+    return status;
+}
+
+// The command line makes no sense.
+int misused(const std::string& message) {
+    return fail(message, 2);
 }
 
 // What Ctrl-C stops: an answer if there is one, otherwise the program.
@@ -268,7 +273,7 @@ int run_command(Options& o) {
         }
     }
     if (o.words.size() != words) {
-        return fail("too many arguments; put the prompt in quotes");
+        return misused("too many arguments; put the prompt in quotes");
     }
     if (prompt.empty()) {
         return fail("the prompt is empty");
@@ -307,7 +312,7 @@ bool read_line(std::string& out, bool prompts) {
 
 int load_command(Options& o) {
     if (o.words.size() != 1) {
-        return fail("usage: nex load [options] MODEL");
+        return misused("usage: nex load [options] MODEL");
     }
     Chat chat(o, "/clear starts a new conversation, --ctx sets the size");
     if (!chat.open(o.words[0])) {
@@ -375,7 +380,7 @@ int info_command(const Options& o) {
     FoundModel found;
     std::string err;
     if (o.words.size() != 1) {
-        return fail("usage: nex info MODEL");
+        return misused("usage: nex info MODEL");
     }
     eng::platform::MappedFile file;
     eng::GgufFile gguf;
@@ -450,7 +455,7 @@ int bench_command(Options& o) {
     FoundModel found;
     std::string err;
     if (o.words.size() != 1) {
-        return fail("usage: nex bench [options] MODEL");
+        return misused("usage: nex bench [options] MODEL");
     }
     if (!resolve_model(o.words[0], found, err)) {
         return fail(err);
@@ -526,17 +531,20 @@ int main(int argc, char** argv) {
     }
     const Command kind = command == "run" ? kRun : command == "load" ? kLoad : command == "bench" ? kBench : kOther;
     if (kind == kOther && command != "list" && command != "info" && command != "scan") {
-        return fail("unknown command " + command + ", see nex help");
+        return misused("unknown command " + command + ", see nex help");
     }
     Options o;
     std::string err;
     if (!read_options(argc, argv, 2, kind, o, err)) {
-        return fail(err);
+        return misused(err);
+    }
+    if ((command == "list" && !o.words.empty()) || (command == "scan" && o.words.size() > 1)) {
+        return misused(command == "list" ? "usage: nex list" : "usage: nex scan [DIRECTORY]");
     }
     if (o.help || (o.words.empty() && command != "list" && command != "scan")) {
         const std::string help = options_help(kind);
-        std::printf("%s%s%s", kUsage, help.empty() ? "" : ("\noptions of nex " + command + ":\n").c_str(), help.c_str());
-        return o.help ? 0 : 1;
+        std::fprintf(o.help ? stdout : stderr, "%s%s%s", kUsage, help.empty() ? "" : ("\noptions of nex " + command + ":\n").c_str(), help.c_str());
+        return o.help ? 0 : 2;
     }
     struct sigaction action{};
     action.sa_handler = on_interrupt;

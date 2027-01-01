@@ -12,9 +12,10 @@ int serve_command(int argc, char** argv, int first) {
     Options o;
     FoundModel found;
     std::string err;
-    if (!read_options(argc, argv, first, kServe, o, err) || (!o.help && o.words.size() == 1 && !resolve_model(o.words[0], found, err))) {
+    const bool valid = read_options(argc, argv, first, kServe, o, err);
+    if (!valid || (!o.help && o.words.size() == 1 && !resolve_model(o.words[0], found, err))) {
         std::fprintf(stderr, "%s\n", err.c_str());
-        return 2;
+        return valid ? 1 : 2;
     }
     if (o.help || o.words.size() != 1) {
         std::fprintf(o.help ? stdout : stderr, "usage: %s%s [options] MODEL\n\n%s", argv[0], first > 1 ? " serve" : "", options_help(kServe).c_str());
