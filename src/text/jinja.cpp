@@ -781,7 +781,7 @@ private:
 
     Value filter(std::string_view name, const Value& v, const Args& args) {
         const int f = index_of(kFunctions, name);
-        if (f >= kFirstGlobal) {
+        if (f >= kFirstGlobal || f == f_append || f == f_cycle) { // those two rely on method() for the type of v
             fail({"unknown filter '", name, "'"});
         }
         return apply(static_cast<FunctionId>(f), v, args);

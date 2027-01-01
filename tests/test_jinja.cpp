@@ -162,6 +162,7 @@ constexpr const char* kCases[][2] = {
 };
 // Fail in Jinja, and must fail here.
 constexpr const char* kFailures[] = {
+    "{{ 1234567|append('x') }}", "{{ s|append('x') }}", "{{ [1234567]|map('append', 1)|list }}", "{{ 1234567|cycle('x') }}", "{{ l|append(1) }}",
     "{{ raise_exception('boom') }}",
     "{{ undefinedvar.x }}",
     "{{ undefinedvar['x'] }}",
