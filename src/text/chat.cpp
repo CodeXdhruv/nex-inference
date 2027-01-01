@@ -63,13 +63,13 @@ constexpr char kFormats[] =
     // Mistral before, with a SentencePiece vocabulary and without
     "[INST] <0x0A>\0" ENG_BOS "{%set s = ' '%}\0" "\0"
     "{%if r == 'user'%}[INST]{{s}}{%if loop.last and messages[0].role == 'system'%}{{messages[0].content + '\n\n'}}{%endif%}{{c}}[/INST]"
-    "{%elif r == 'assistant'%}{{s ~ c|trim ~ eos_token}}{%endif%}\0" "\0"
+    "{%elif r == 'assistant'%}{{s ~ c|trim if s else c}}{{eos_token}}{%endif%}\0" "\0"
     "[INST]\0" ENG_BOS "\0" "\0" "\0" "\0"
     // Phi 4 mini, Phi 3
     "<|assistant|> <|end|> <|/tool|>\0" "\0" "<|{{r}}|>\0" "{{c}}<|end|>\0" "\0"
     "<|assistant|> <|end|>\0" "\0" "<|{{r}}|>\n\0" "{{c}}<|end|>\n\0" "\0"
     // GLM 4.7 Flash, GLM 4
-    "<sop> deepseek2\0" "[gMASK]<sop>\0" "<|{{r}}|>\0" "{%if r == 'assistant'%}</think>{%endif%}{{c}}\0"
+    "<sop> deepseek2\0" "[gMASK]<sop>\0" "<|{{r}}|>\0" "{%if r == 'assistant'%}</think>{%set c = c|trim%}{%endif%}{{c}}\0"
     "{%if thinking is false%}</think>{%else%}<think>{%endif%}\0"
     "<sop>\0" "[gMASK]<sop>\0" "\0" "\n{{c}}\0" "\0"
     // Zephyr; the last mark is never a token

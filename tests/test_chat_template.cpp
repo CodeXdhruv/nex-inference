@@ -141,6 +141,7 @@ void test_no_template() {
         const char* alone;       // user U
         const char* think;       // how the prompt ends if the model shall reason, and if not; nullptr: as always
         const char* no_think;
+        const char* trimmed = ""; // whose text loses the blanks around it: S, U, A
     };
     constexpr const char* kTurns = R"({"system": "S", "user": "U", "assistant": "<think>\nhm\n</think>\n\nA", "user": "V"})";
     constexpr const char* kAlone = R"({"user": "U"})";
@@ -155,7 +156,7 @@ void test_no_template() {
     constexpr Family families[] = {
         {"<|im_start|> <think> <|quad_start|> <tool_call>", "qwen3", CHATML(S, "", ""), U, "<|im_start|>assistant\n", "assistant\n<think>\n\n</think>\n\n"},
         {"<|im_start|> <think> <|quad_start|> <tts_text_bos>", "qwen35", CHATML(S, "", "<think>\n\n</think>\n\n"), U "<think>\n\n</think>\n\n",
-         "assistant\n<think>\n", "assistant\n<think>\n\n</think>\n\n"},
+         "assistant\n<think>\n", "assistant\n<think>\n\n</think>\n\n", "SUA"},
         {"<|im_start|> <|quad_start|> <tool_call>", "qwen2", CHATML(S, "", ""),
          "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n" U, nullptr, nullptr},
         {"<|im_start|> <|quad_start|> <tool_call>", "qwen2vl", CHATML(S, "", ""), U, nullptr, nullptr},
@@ -168,32 +169,32 @@ void test_no_template() {
          "<|im_start|>user<|im_sep|>U<|im_end|><|im_start|>assistant<|im_sep|>", nullptr, nullptr},
         {"<|start_header_id|> <|eom_id|>", "llama",
          "<s>" LLAMA("system", TODAY "S<|eot_id|>") LLAMA("user", "U<|eot_id|>") LLAMA("assistant", "A<|eot_id|>") LLAMA("user", "V<|eot_id|>") LLAMA("assistant", ""),
-         "<s>" LLAMA("system", TODAY "<|eot_id|>") LLAMA("user", "U<|eot_id|>") LLAMA("assistant", ""), nullptr, nullptr},
+         "<s>" LLAMA("system", TODAY "<|eot_id|>") LLAMA("user", "U<|eot_id|>") LLAMA("assistant", ""), nullptr, nullptr, "SUA"},
         {"<|start_header_id|>", "llama",
          "<s>" LLAMA("system", "S<|eot_id|>") LLAMA("user", "U<|eot_id|>") LLAMA("assistant", "A<|eot_id|>") LLAMA("user", "V<|eot_id|>") LLAMA("assistant", ""),
-         "<s>" LLAMA("user", "U<|eot_id|>") LLAMA("assistant", ""), nullptr, nullptr},
+         "<s>" LLAMA("user", "U<|eot_id|>") LLAMA("assistant", ""), nullptr, nullptr, "SUA"},
         {"<|header_start|>", "llama4", "<s><|header_start|>system<|header_end|>\n\nS<|eot|><|header_start|>user<|header_end|>\n\nU<|eot|><|header_start|>assistant"
                                        "<|header_end|>\n\nA<|eot|><|header_start|>user<|header_end|>\n\nV<|eot|><|header_start|>assistant<|header_end|>\n\n",
-         "<s><|header_start|>user<|header_end|>\n\nU<|eot|><|header_start|>assistant<|header_end|>\n\n", nullptr, nullptr},
+         "<s><|header_start|>user<|header_end|>\n\nU<|eot|><|header_start|>assistant<|header_end|>\n\n", nullptr, nullptr, "S"},
         {"<start_of_turn>", "gemma3", "<s><start_of_turn>user\nS\n\nU<end_of_turn>\n<start_of_turn>model\nA<end_of_turn>\n<start_of_turn>user\nV<end_of_turn>\n"
                                       "<start_of_turn>model\n",
-         "<s><start_of_turn>user\nU<end_of_turn>\n<start_of_turn>model\n", nullptr, nullptr},
+         "<s><start_of_turn>user\nU<end_of_turn>\n<start_of_turn>model\n", nullptr, nullptr, "UA"},
         {"<|turn>", "gemma4", "<s><|turn>system\nS<turn|>\n<|turn>user\nU<turn|>\n<|turn>model\nA<turn|>\n<|turn>user\nV<turn|>\n<|turn>model\n",
          "<s><|turn>user\nU<turn|>\n<|turn>model\n", "<s><|turn>system\n<|think|>\n<turn|>\n<|turn>user\nU<turn|>\n<|turn>model\n",
-         "<s><|turn>user\nU<turn|>\n<|turn>model\n"},
+         "<s><|turn>user\nU<turn|>\n<|turn>model\n", "SUA"},
         {"<|start|> <|channel|> <|end|>", "gpt-oss",
          HARMONY "<|start|>developer<|message|># Instructions\n\nS\n\n<|end|><|start|>user<|message|>U<|end|>"
                  "<|start|>assistant<|channel|>final<|message|>A<|end|><|start|>user<|message|>V<|end|><|start|>assistant",
          HARMONY "<|start|>user<|message|>U<|end|><|start|>assistant", nullptr, nullptr},
         {"[INST] [SYSTEM_PROMPT]", "mistral3", "<s>[SYSTEM_PROMPT]S[/SYSTEM_PROMPT][INST]U[/INST]A</s>[INST]V[/INST]", "<s>[INST]U[/INST]", nullptr, nullptr},
-        {"[INST] <0x0A>", "llama", "<s>[INST] U[/INST] A</s>[INST] S\n\nV[/INST]", "<s>[INST] U[/INST]", nullptr, nullptr},
+        {"[INST] <0x0A>", "llama", "<s>[INST] U[/INST] A</s>[INST] S\n\nV[/INST]", "<s>[INST] U[/INST]", nullptr, nullptr, "A"},
         {"[INST]", "llama", "<s>[INST]U[/INST]A</s>[INST]S\n\nV[/INST]", "<s>[INST]U[/INST]", nullptr, nullptr},
         {"<|assistant|> <|user|> <|end|> <|/tool|>", "phi3", "<|system|>S<|end|><|user|>U<|end|><|assistant|>A<|end|><|user|>V<|end|><|assistant|>",
          "<|user|>U<|end|><|assistant|>", nullptr, nullptr},
         {"<|assistant|> <|user|> <|end|>", "phi3", "<|system|>\nS<|end|>\n<|user|>\nU<|end|>\n<|assistant|>\nA<|end|>\n<|user|>\nV<|end|>\n<|assistant|>\n",
          "<|user|>\nU<|end|>\n<|assistant|>\n", nullptr, nullptr},
         {"<sop> <|user|> <|assistant|> <think>", "deepseek2", "[gMASK]<sop><|system|>S<|user|>U<|assistant|></think>A<|user|>V<|assistant|><think>",
-         "[gMASK]<sop><|user|>U<|assistant|><think>", "<|assistant|><think>", "<|assistant|></think>"},
+         "[gMASK]<sop><|user|>U<|assistant|><think>", "<|assistant|><think>", "<|assistant|></think>", "A"},
         {"<sop> <|user|> <|assistant|>", "glm4", "[gMASK]<sop><|system|>\nS<|user|>\nU<|assistant|>\nA<|user|>\nV<|assistant|>",
          "[gMASK]<sop><|user|>\nU<|assistant|>", nullptr, nullptr},
         {"<｜User｜> <think>", "qwen2", "<s>S<｜User｜>U<｜Assistant｜>A</s><｜User｜>V<｜Assistant｜><think>\n", "<s><｜User｜>U<｜Assistant｜><think>\n", nullptr, nullptr},
@@ -223,6 +224,13 @@ void test_no_template() {
             const char* want = think == 1 ? f.think : f.no_think;
             const std::string got = prompt(kAlone, think);
             CHECK(got.find(want != nullptr ? want : f.alone) != got.npos && (want == nullptr || got.substr(got.size() - std::string(want).size()) == want));
+        }
+        const std::string blanks = prompt(R"({"system": "\tS\t", "user": "\tU\t", "assistant": "\tA\t", "user": "V"})", -1);
+        for (const char c : {'S', 'U', 'A'}) {
+            const std::string text(1, c);
+            const bool kept = blanks.find("\t" + text + "\t") != blanks.npos;
+            CHECK(kept == (std::string(f.trimmed).find(c) == std::string::npos));
+            CHECK(kept || (blanks.find("\t" + text) == blanks.npos && blanks.find(text + "\t") == blanks.npos));
         }
         const std::string turns = f.turns;
         expect(f.tokens, prompt(kTurns, -1, true), turns.substr(turns.compare(0, 3, "<s>") == 0 ? 3 : 0));
