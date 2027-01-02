@@ -31,14 +31,15 @@ size_t block_bytes(TensorType type) {
     return tensor_row_bytes(type, 256);
 }
 
-// Every byte comes from `byte`; the half floats d and dmin are given.
+// Every byte comes from `byte`. Block i gets the half floats d and dmin, each plus i % 5 times `step`.
 template <typename F>
-Matrix make(const BackendOps& ops, TensorType type, uint64_t cols, uint64_t rows, float d, float dmin, F byte) {
+Matrix make(const BackendOps& ops, TensorType type, uint64_t cols, uint64_t rows, float d, float dmin, float step, F byte) {
     Matrix m;
     m.data.resize(tensor_total_bytes(type, cols, rows));
     for (uint8_t& b : m.data) b = static_cast<uint8_t>(byte());
     for (size_t i = 0; i < m.data.size(); i += block_bytes(type)) {
-        const uint16_t v[2] = {f32_to_f16(d), f32_to_f16(dmin)};
+        const float more = static_cast<float>(i / block_bytes(type) % 5) * step;
+        const uint16_t v[2] = {f32_to_f16(d + more), f32_to_f16(dmin + more)};
         switch (type) {
         case TensorType::Q2_K: std::memcpy(&m.data[i + offsetof(Q2KBlock, d)], v, 4); break;
         case TensorType::Q3_K: std::memcpy(&m.data[i + offsetof(Q3KBlock, d)], v, 2); break;
@@ -78,7 +79,7 @@ double reference(const Tensor& w, uint64_t row, const Q8Act* x, double& magnitud
 }
 
 void test_random(const BackendOps& ops, TensorType type, uint64_t cols, int rows, int n) {
-    const Matrix m = make(ops, type, cols, static_cast<uint64_t>(rows), 0.013f, 0.021f, [] { return rng(); });
+    const Matrix m = make(ops, type, cols, static_cast<uint64_t>(rows), 0.013f, 0.021f, 0.004f, [] { return rng(); });
     const size_t stride = static_cast<size_t>(cols / 32) + 3; // inputs need not follow each other
     std::vector<Q8Act> x(stride * static_cast<size_t>(n));
     for (Q8Act& a : x) {
@@ -126,7 +127,7 @@ void test_extremes(const BackendOps& ops, TensorType type) {
     const int patterns[][2] = {{-128, -128}, {127, 127}, {-128, 127}, {127, -128}, {-127, -127}, {0, 127}};
     for (int bytes : {0x00, 0xFF, 0x0F, 0xF0, 0x7F, 0x80, 0x81}) {
         for (float dmin : {0.0f, 1.0f}) {
-            Matrix m = make(ops, type, 512, rows, 1.0f, dmin, [&] { return bytes; });
+            Matrix m = make(ops, type, 512, rows, 1.0f, dmin, 0.0f, [&] { return bytes; });
             for (int scale : {127, -128, 63}) {
                 if (type == TensorType::Q6_K) {
                     for (int b = 0; b < 2 * rows; ++b) {
@@ -296,7 +297,7 @@ int main() {
     for (TensorType type : {TensorType::Q2_K, TensorType::Q3_K, TensorType::Q4_K, TensorType::Q5_K, TensorType::Q6_K}) {
         test_random(*ops, type, 256, 1, 1);
         test_random(*ops, type, 512, 67, 9);
-        test_random(*ops, type, 2304, 40, 5);  // wider than one piece of columns
+        test_random(*ops, type, 2304, 40, 7);  // wider than one piece of columns, and three tokens are left over
         test_random(*ops, type, 768, 33, 37);  // more tokens than one turn
         test_extremes(*ops, type);
         const Tensor uneven{nullptr, type, 300, 8};
