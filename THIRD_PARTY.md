@@ -2,6 +2,15 @@
 
 nex-inference has no third-party dependencies. The files below contain data taken from other projects.
 
+## Cephes Mathematical Library
+
+Source: https://www.netlib.org/cephes/, by Stephen L. Moshier, who holds the copyright and lets everybody use it freely, without support or
+guarantee.
+
+| file | what |
+|---|---|
+| `src/backend/avx2/avx2.cpp` | the numbers in `exp_f32`: coefficients of the polynomial and ln 2 in two parts, from `expf.c` |
+
 ## llama.cpp
 
 Source: https://github.com/ggml-org/llama.cpp, commit 39febd2a, MIT License.
