@@ -45,7 +45,9 @@ int serve_command(int argc, char** argv, int first) {
     {
         Server server(model, so);
         if (server.start(err)) {
-            std::fprintf(stderr, err.empty() ? "" : "[%s]\n", err.c_str());
+            if (!err.empty()) {
+                std::fprintf(stderr, "[%s]\n", err.c_str());
+            }
             std::fprintf(stderr, "%s is served at http://%s:%u/v1 with %u threads\n", plain(found.name).c_str(), so.host.c_str(), server.port(),
                          so.params.n_threads);
             int signal = 0;
