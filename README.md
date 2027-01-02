@@ -30,9 +30,9 @@ nex info qwen2.5:0.5b                # what is in the file
 
 A model is a file, a name from `nex list`, or a part of a name that fits only one file. `nex list` finds the models of Ollama
 (`OLLAMA_MODELS`, `~/.ollama/models`, `/usr/share/ollama/.ollama/models`) and GGUF files in `NEX_MODELS_DIR`, `.`, `models`,
-`~/models`, `~/Documents/nex-inference/models`,
-`~/Downloads` and the directories of LM Studio and Hugging Face. `nex scan DIRECTORY` adds the files below another one. The
-list says which architectures are not supported, and shows the paths of different files with the same name, which are then needed.
+`~/models`, `~/Documents/nex-inference/models`, `~/Downloads` and the directories of LM Studio and Hugging Face. `nex scan DIRECTORY` adds
+the files below another one. The list says which architectures are not supported, and shows the paths of different files with the same
+name, which are then needed.
 
 The prompt is written with the chat template in the model file. Sampling settings come from the file too; if it gives no temperature, every
 token is the likeliest one (`--temp 0`). Options override them. An answer goes on until the model ends it or the context is full, and nex
@@ -107,12 +107,30 @@ NEON and Metal code was adapted to this version without a machine to compile it 
 
 ## Benchmarks
 
-*Placeholder: not measured yet for this version.* The numbers to fill in are tokens per second at the same number of threads, medians of several
-runs, measured as [docs/BUILD.md](docs/BUILD.md) describes.
+Tokens per second for a prompt of 512 tokens and an answer of 64, more is better. Medians of three alternating runs with the same files on an idle
+Intel Core i7-9750H (6 cores, AVX2) with Linux, 2 January 2027, against the llama.cpp that comes with Ollama (commit `39febd2a`):
 
 | model | threads | prompt, nex | prompt, llama.cpp | answer, nex | answer, llama.cpp |
 |---|---|---|---|---|---|
-| to be measured | | | | | |
+| Qwen 2.5 0.5B, Q4_K_M | 3 | 293 | 114 | 52.9 | 31.3 |
+| | 6 | 489 | 195 | 52.2 | 37.1 |
+| Qwen 3 0.6B, Q4_K_M | 3 | 256 | 142 | 38.1 | 23.5 |
+| | 6 | 390 | 232 | 38.6 | 29.5 |
+| Gemma 3 1B, Q4_K_M | 3 | 168 | 66.6 | 26.9 | 18.4 |
+| | 6 | 266 | 108 | 26.9 | 20.2 |
+| Llama 3.2 1B, Q8_0 | 3 | 100 | 62.4 | 15.9 | 12.4 |
+| | 6 | 151 | 95.5 | 15.4 | 12.9 |
+| LFM 3 1.7B, Q4_K_M | 3 | 95.0 | 59.0 | 17.8 | 14.6 |
+| | 6 | 155 | 87.7 | 17.5 | 15.3 |
+| Qwen 3.5 2B, Q8_0 | 3 | 63.5 | 38.5 | 10.6 | 8.3 |
+| | 6 | 101 | 62.9 | 10.3 | 8.6 |
+
+With one thread and a prompt of 128 tokens, nex reads 1.6 to 2.6 times as fast as llama.cpp and answers 1.5 to 2.3 times as fast; with six threads
+and 2,000 tokens it is 1.6 to 2.4 and 1.2 to 1.5 times. Answers do not get faster with more than
+three threads here, probably because they wait for the memory.
+
+nex repacks the weights when it loads a model. At its peak it needed 1 to 41 % less memory than llama.cpp here, but nearly all of it belongs to
+the process, while much of what llama.cpp uses are pages of the file that the system can drop. Other processors have not been measured.
 
 ## C API
 
