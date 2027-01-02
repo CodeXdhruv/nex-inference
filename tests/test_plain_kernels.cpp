@@ -228,6 +228,45 @@ void check_limits(const BackendOps& ops, TensorType type, int cols, int rows, Fi
     CHECK(room <= 6.0 * size); // measured: 0.2 to 5. Limits that hold but are far too high would be useless.
 }
 
+// Inputs and weights that reach the bound behind limits(): 14 parts that are left out are as large as they can be, and
+// 18 a third of that, each with the sign of its input. Any smaller limit would be wrong.
+void check_closest_limit(const BackendOps& ops, TensorType type) {
+    const bool q8 = type == TensorType::Q8_0;
+    Q8Act x[8];
+    Q8Block q8_row[8];
+    Q6KBlock q6_row{};
+    q6_row.d = f32_to_f16(0.01f);
+    std::fill_n(q6_row.scales, 16, static_cast<int8_t>(50));
+    const float most = q8 ? 7.5f * 0.5f : 1.5f * 50.0f * f16_to_f32(q6_row.d); // that can be left out of a weight
+    double left_out = 0.0;
+    for (int b = 0; b < 8; ++b) {
+        x[b].scale = 0.25f;
+        q8_row[b].scale = f32_to_f16(0.5f);
+        for (int i = 0; i < 32; ++i) {
+            const bool large = i < 14;
+            const bool up = i % 3 == 0;
+            x[b].qs[i] = static_cast<int8_t>((large ? 127 : 42) * (up ? 1 : -1));
+            left_out += 0.25 * most * (large ? 127.0 : 42.0 / 3.0);
+            q8_row[b].qs[i] = static_cast<int8_t>(i % 16 * 16 + (up ? (large ? 15 : 10) : (large ? 0 : 5)) - 128);
+            const int v = i % 16 * 4 + (up ? (large ? 3 : 2) : (large ? 0 : 1));
+            if (b < 4) q6_row.ql[b * 32 + i] = static_cast<uint8_t>(v % 16 * 0x11); // the same in every block
+            if (b < 2) q6_row.qh[b * 32 + i] = static_cast<uint8_t>(v / 16 * 0x55);
+        }
+    }
+    const Tensor w{q8 ? static_cast<const void*>(q8_row) : &q6_row, type, 256, 1, true};
+    alignas(64) uint8_t packed[8 * (sizeof(float) + sizeof(q8_row))];
+    CHECK(ops.pack_bytes(&w) <= sizeof(packed));
+    ops.pack(&w, packed);
+    Slack slack[8];
+    ops.slack(x, 256, slack);
+    float product = 0.0f;
+    float limit[8];
+    ops.matmul_packed(&w, packed, x, 8, 1, &product, 1, 0, 1);
+    ops.limits(&w, packed, x, slack, 8, 1, limit, 8, 0, 1);
+    CHECK(limit[0] >= product);
+    CHECK(limit[0] - product <= 1e-3 * left_out);
+}
+
 // The products rely on inputs in [-127, 127], also when the activations are no numbers at all.
 void check_rounding(const BackendOps& ops) {
     constexpr float inf = std::numeric_limits<float>::infinity();
@@ -379,6 +418,8 @@ int main() {
             check_limits(*avx2, TensorType::Q6_K, 1280, 33, w, x, 0.0f);
         }
     }
+    check_closest_limit(*avx2, TensorType::Q8_0);
+    check_closest_limit(*avx2, TensorType::Q6_K);
     for (float odd : {-0.001f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
         check_limits(*avx2, TensorType::Q8_0, 96, 71, Fill::Random, Fill::Random, odd);
         check_limits(*avx2, TensorType::Q6_K, 768, 71, Fill::Random, Fill::Random, odd);
