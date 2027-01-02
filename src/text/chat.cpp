@@ -3,6 +3,8 @@
 #include "text/jinja.h"
 #include "text/jinja_parser.h"
 
+#include <algorithm>
+
 namespace eng::text {
 
 namespace {
