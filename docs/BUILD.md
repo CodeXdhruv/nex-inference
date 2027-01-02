@@ -33,6 +33,7 @@ The tests need no model files: they write small models with random weights. Run 
 | test | |
 |---|---|
 | `test_gguf`, `test_model` | loading, also of broken files; the forward pass; rollback |
+| `test_arch` | metadata and tensor names as converters write them, above all Ollama's |
 | `test_scalar` | kernels against plain C++ |
 | `test_moe`, `test_latent_attention`, `test_recurrent` | the kinds of layers that are not plain attention or feed-forward |
 | `test_packed`, `test_plain_kernels` | kernels for repacked weights |
