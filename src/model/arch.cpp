@@ -16,6 +16,7 @@ constexpr M kKey{M::Key, 1.0f, M::Nothing};
 
 // To add an ordinary transformer, add its row; spec: which norms, which RoPE pairing, which activation,
 // then whatever deviates. Loading fails if a tensor of the file is left unused, so a wrong row rarely passes.
+// Every row was compared with llama.cpp's logits on random weights. README.md names the few that real models confirmed.
 constexpr Arch kArchs[] = {
     Arch{"llama", W::Pre, R::Pairs, A::Silu}.experts(G::Softmax, S::None, true),
     Arch{"mistral3", W::Pre, R::Pairs, A::Silu}
@@ -43,7 +44,6 @@ constexpr Arch kArchs[] = {
     Arch{"qwen35", W::PreAlias, R::HalvesSections, A::Silu}
         .mixer(OtherMixer::GatedDelta).qk(QkNorm::Head).with(&Arch::gate_in_q),
 
-    // Checked on random weights only, against llama.cpp's logits.
     Arch{"afmoe", W::Sandwich, R::Halves, A::Silu}
         .with(&Arch::embed, kSqrtEmbd).qk(QkNorm::Head).window(4, Arch::kFromFile, WindowRope::Same)
         .no_positions(NoRope::EveryFourth).with(&Arch::gated).experts(G::Sigmoid, S::Added, false),
