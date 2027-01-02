@@ -269,7 +269,7 @@ float Executor::promising_logit(const Q8Act* x, const float* limits) const {
     return most;
 }
 
-// Reads the upper halves of all weights, which gives each group of rows a limit that its logits cannot exceed.
+// Reads the upper bits of all weights, which gives each group of rows a limit that its logits cannot exceed.
 // Then a few promising groups are computed exactly, and after them only those whose limit is not below the
 // best logit found so far. On generated text that is less than one group in a hundred.
 void Executor::best_logits(Pass& p, const Input& in, float* logits) {
