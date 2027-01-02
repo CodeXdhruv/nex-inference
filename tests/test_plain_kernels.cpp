@@ -481,6 +481,7 @@ int main() {
     check_closest_limit(*avx2, TensorType::Q6_K);
     for (float odd : {-0.001f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
         check_limits(*avx2, TensorType::Q8_0, 96, 71, Fill::Random, Fill::Random, odd);
+        check_limits(*avx2, TensorType::Q8_0, 32, 71, Fill::Random, Fill::Random, odd); // the only scale of its row
         check_limits(*avx2, TensorType::Q6_K, 768, 71, Fill::Random, Fill::Random, odd);
     }
     for (KvType type : {KvType::F16, KvType::Q8, KvType::F32}) {

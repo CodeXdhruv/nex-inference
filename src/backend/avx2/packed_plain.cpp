@@ -554,11 +554,11 @@ void pack_split(const Tensor* w, void* dst) {
             const __m256 scale = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(to.high[b].scale)));
             const __m256 zero = _mm256_setzero_ps();
             const __m256 e2 = _mm256_mul_ps(_mm256_cvtepi32_ps(load(squares)), _mm256_set1_ps(0.25f / (kMostLeftOut * kMostLeftOut)));
-            most = _mm256_max_ps(most, _mm256_and_ps(e2, _mm256_cmp_ps(scale, zero, _CMP_NEQ_UQ)));
-            // No limit for rows with odd scales.
+            most = _mm256_max_ps(_mm256_and_ps(e2, _mm256_cmp_ps(scale, zero, _CMP_NEQ_UQ)), most); // keeps NaN in the second
+            // No limit for rows with odd scales: infinity would become -infinity if all of them are negative.
             const __m256 fine = _mm256_and_ps(_mm256_cmp_ps(scale, zero, _CMP_GE_OQ),
                                               _mm256_cmp_ps(scale, _mm256_set1_ps(65504.0f), _CMP_LE_OQ));
-            most = _mm256_blendv_ps(_mm256_set1_ps(std::numeric_limits<float>::infinity()), most, fine);
+            most = _mm256_blendv_ps(_mm256_set1_ps(std::numeric_limits<float>::quiet_NaN()), most, fine);
             interleave_nibbles(rows[0], to.high[b].q);
             interleave_nibbles(rows[1], to.low[b].q);
         }
