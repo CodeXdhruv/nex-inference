@@ -248,7 +248,8 @@ void check_limits(const BackendOps& ops, TensorType type, int cols, int rows, Fi
 }
 
 // Inputs and weights that reach the bound behind limits(): 14 parts that are left out are as large as they can be, and
-// 18 a third of that, each with the sign of its input. Any smaller limit would be wrong.
+// 18 a third of that, each with the sign of its input. Any smaller limit would be wrong. What counts is the block that
+// leaves out most, which is neither the first nor the last here.
 void check_closest_limit(const BackendOps& ops, TensorType type) {
     const bool q8 = type == TensorType::Q8_0;
     Q8Act x[8];
@@ -259,17 +260,20 @@ void check_closest_limit(const BackendOps& ops, TensorType type) {
     const float most = q8 ? 7.5f * 0.5f : 1.5f * 50.0f * f16_to_f32(q6_row.d); // that can be left out of a weight
     double left_out = 0.0;
     for (int b = 0; b < 8; ++b) {
+        const bool idle = b % 7 == 0;
         x[b].scale = 0.25f;
         q8_row[b].scale = f32_to_f16(0.5f);
         for (int i = 0; i < 32; ++i) {
-            const bool large = i < 14;
+            const bool large = !idle && i < 14;
             const bool up = i % 3 == 0;
-            x[b].qs[i] = static_cast<int8_t>((large ? 127 : 42) * (up ? 1 : -1));
-            left_out += 0.25 * most * (large ? 127.0 : 42.0 / 3.0);
+            x[b].qs[i] = static_cast<int8_t>(idle ? 0 : (large ? 127 : 42) * (up ? 1 : -1));
+            left_out += idle ? 0.0 : 0.25 * most * (large ? 127.0 : 42.0 / 3.0);
             q8_row[b].qs[i] = static_cast<int8_t>(i % 16 * 16 + (up ? (large ? 15 : 10) : (large ? 0 : 5)) - 128);
             const int v = i % 16 * 4 + (up ? (large ? 3 : 2) : (large ? 0 : 1));
-            if (b < 4) q6_row.ql[b * 32 + i] = static_cast<uint8_t>(v % 16 * 0x11); // the same in every block
-            if (b < 2) q6_row.qh[b * 32 + i] = static_cast<uint8_t>(v / 16 * 0x55);
+            uint8_t& low = q6_row.ql[b / 4 * 64 + b % 2 * 32 + i];
+            uint8_t& high = q6_row.qh[b / 4 * 32 + i];
+            low = static_cast<uint8_t>(low | v % 16 << b % 4 / 2 * 4);
+            high = static_cast<uint8_t>(high | v / 16 << b % 4 * 2);
         }
     }
     const Tensor w{q8 ? static_cast<const void*>(q8_row) : &q6_row, type, 256, 1, true};
