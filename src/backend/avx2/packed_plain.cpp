@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <type_traits>
 
 namespace eng {
@@ -27,7 +28,7 @@ namespace {
 constexpr int kRows = 8;
 constexpr int kPanel = 128; // rows that share one rearranged copy of the inputs; they fit into the L2 cache
 constexpr int kChunk = 256; // input blocks (32 values of one token) rearranged at once, 10 KB
-constexpr int kAhead = 1536; // bytes to prefetch: a single token mostly waits for memory
+constexpr size_t kAhead = 1536; // bytes to prefetch: a single token mostly waits for memory
 
 // One block of 32 columns for each of the eight rows.
 struct Q8x8 {
@@ -380,8 +381,8 @@ struct Group {
 
     const Block* blocks;
 
-    static size_t bytes(size_t n_blocks) { return n_blocks * sizeof(Block); }
-    Group(const uint8_t* p, size_t) : blocks(reinterpret_cast<const Block*>(p)) {}
+    Group(const Tensor* w, const void* packed, int row)
+        : blocks(static_cast<const Block*>(packed) + static_cast<size_t>(row / kRows) * (w->cols / 32)) {}
 
     const uint16_t* scale(int b) const { return blocks[b].scale; }
     void ahead(int b) const { prefetch(blocks + b, sizeof(Block)); }
@@ -393,14 +394,14 @@ struct Group {
 };
 
 // Q8_0 with Tensor::split. A weight plus 128 is 16 * high + low, each half from 0 to 15, and the halves are
-// stored apart, the upper ones like Q4_0. For each group: `left_out`, the upper blocks, the lower blocks.
+// stored apart, the upper ones like Q4_0. SplitRows says where.
 //
 // limits() reads only the upper halves and uses 7.5 for the lower ones. For a row this leaves out
-// sum over blocks of scale * dot(e, x), where e = low - 7.5 has elements of at most 7.5 in size and a squared
-// length of at most left_out[row] in every block. slack() bounds the dot product: with M = 7.5, every m > 0
-// and every e that is allowed,
-//     dot(e, x) <= m * |e|^2 + sum over i of max of (e_i * x_i - m * e_i^2) over e_i in [-M, M]
-//                = m * |e|^2 + sum over i of (|x_i| < 2 * m * M ? x_i^2 / (4 * m) : M * |x_i| - m * M^2),
+// sum over blocks of scale * 7.5 * dot(e, x), where e = low / 7.5 - 1 has elements of at most 1 in size and a
+// squared length of at most left_out[row] in every block. slack() bounds the dot product: with every m > 0 and
+// every e that is allowed,
+//     dot(e, x) <= m * |e|^2 + sum over i of max of (e_i * x_i - m * e_i^2) over e_i in [-1, 1]
+//                = m * |e|^2 + sum over i of (|x_i| < 2 * m ? x_i^2 / (4 * m) : |x_i| - m),
 // so the choice of m decides how close the bound is, not whether it holds.
 struct Low {
     uint8_t q[4][32];
@@ -413,15 +414,14 @@ struct Group<Low> {
     static constexpr int kFew = 1; // more at once are only 15 % faster, and whole products are rare
     static constexpr int kMany = 1;
 
-    const float* left_out; // [kRows]
-    const Q4x8* high;
-    const Low* low;
-    int n_blocks;
+    SplitRows at;
+    Q4x8* high;
+    Low* low;
 
-    static size_t bytes(size_t n) { return kRows * sizeof(float) + n * (sizeof(Q4x8) + sizeof(Low)); }
-    Group(const uint8_t* p, size_t n)
-        : left_out(reinterpret_cast<const float*>(p)), high(reinterpret_cast<const Q4x8*>(left_out + kRows)),
-          low(reinterpret_cast<const Low*>(high + n)), n_blocks(static_cast<int>(n)) {}
+    static size_t bytes(size_t n_blocks) { return SplitRows::bytes(n_blocks * sizeof(Q4x8), n_blocks * sizeof(Low)); }
+    Group(const Tensor* w, const void* packed, int row)
+        : at(w, packed, row, w->cols / 32 * sizeof(Q4x8), w->cols / 32 * sizeof(Low)), high(reinterpret_cast<Q4x8*>(at.upper)),
+          low(reinterpret_cast<Low*>(at.lower)) {}
 
     const uint16_t* scale(int b) const { return high[b].scale; }
     void ahead(int b) const {
@@ -478,8 +478,9 @@ void tile(const Rows& w, int first, const Inputs<T>& in, int n, __m256* sums) {
 
 // At most kPanel rows times at most T tokens.
 template <typename Rows, int T>
-void panel(const uint8_t* w, int n_blocks, const Q8Act* x, size_t x_stride, int tokens, float* out, size_t out_stride, int rows) {
-    const size_t group_bytes = Rows::bytes(static_cast<size_t>(n_blocks));
+void panel(const Tensor* w, const void* packed, int row, const Q8Act* x, size_t x_stride, int tokens, float* out, size_t out_stride,
+           int rows) {
+    const int n_blocks = static_cast<int>(w->cols / 32);
     Inputs<T> in;
     __m256 sums[kPanel / kRows][T];
     std::memset(sums, 0, static_cast<size_t>(rows + kRows - 1) / kRows * sizeof(sums[0]));
@@ -487,8 +488,7 @@ void panel(const uint8_t* w, int n_blocks, const Q8Act* x, size_t x_stride, int 
         const int n = std::min(kChunk / T, n_blocks - b);
         rearrange<T>(x + b, x_stride, tokens, n, in);
         for (int r = 0; r < rows; r += kRows) {
-            const Rows group(w + static_cast<size_t>(r / kRows) * group_bytes, static_cast<size_t>(n_blocks));
-            tile<Rows, T>(group, b, in, n, sums[r / kRows]);
+            tile<Rows, T>(Rows(w, packed, row + r), b, in, n, sums[r / kRows]);
         }
     }
     store_sums(sums[0], T, tokens, out, out_stride, rows);
@@ -498,29 +498,25 @@ void panel(const uint8_t* w, int n_blocks, const Q8Act* x, size_t x_stride, int 
 // Two or three tokens cost less as four than one by one.
 template <int kFew, int kMany, typename F>
 void for_tokens(int n, F fn) {
-    for (int t = 0; t < n;) {
-        if (n - t > 4) {
-            fn(t, std::min(kMany, n - t), std::integral_constant<int, kMany>());
-            t += kMany;
-        } else if (n - t > 1) {
-            fn(t, std::min(kFew, n - t), std::integral_constant<int, kFew>());
-            t += kFew;
-        } else {
-            fn(t, 1, std::integral_constant<int, 1>());
-            t += 1;
-        }
+    int t = 0;
+    for (; kMany > kFew && n - t > 4; t += kMany) {
+        fn(t, std::min(kMany, n - t), std::integral_constant<int, kMany>());
+    }
+    for (; kFew > 1 && n - t > 1; t += kFew) {
+        fn(t, std::min(kFew, n - t), std::integral_constant<int, kFew>());
+    }
+    for (; t < n; ++t) {
+        fn(t, 1, std::integral_constant<int, 1>());
     }
 }
 
 template <typename Rows>
 void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out, size_t out_stride,
             int row0, int row1) {
-    const int n_blocks = static_cast<int>(w->cols / 32);
     for (int r = row0; r < row1; r += kPanel) {
-        const uint8_t* rows = static_cast<const uint8_t*>(packed) + static_cast<size_t>(r / kRows) * Rows::bytes(w->cols / 32);
         for_tokens<Rows::kFew, Rows::kMany>(n, [&](int t, int tokens, auto tile) {
             const size_t at = static_cast<size_t>(t);
-            panel<Rows, tile>(rows, n_blocks, x + at * x_stride, x_stride, tokens, out + at * out_stride + (r - row0), out_stride,
+            panel<Rows, tile>(w, packed, r, x + at * x_stride, x_stride, tokens, out + at * out_stride + (r - row0), out_stride,
                               std::min(kPanel, row1 - r));
         });
     }
@@ -529,56 +525,59 @@ void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride
 void pack_split(const Tensor* w, void* dst) {
     static constexpr Q8Block kZero = {};
     const uint64_t n_blocks = w->cols / 32;
-    auto* p = static_cast<uint8_t*>(dst);
-    for (uint64_t r0 = 0; r0 < w->rows; r0 += kRows, p += Group<Low>::bytes(n_blocks)) {
-        auto* left_out = reinterpret_cast<float*>(p);
-        auto* high = reinterpret_cast<Q4x8*>(left_out + kRows);
-        auto* low = reinterpret_cast<Low*>(high + n_blocks);
-        std::fill_n(left_out, kRows, 0.0f);
+    Q4Block halves[2][kRows];
+    const Q4Block* rows[2][kRows];
+    for (int r = 0; r < kRows; ++r) {
+        rows[0][r] = &halves[0][r];
+        rows[1][r] = &halves[1][r];
+    }
+    for (uint64_t r0 = 0; r0 < w->rows; r0 += kRows) {
+        const Group<Low> to(w, dst, static_cast<int>(r0));
+        __m256 most = _mm256_setzero_ps();
         for (uint64_t b = 0; b < n_blocks; ++b) {
-            Q4Block halves[2][kRows];
-            const Q4Block* rows[2][kRows];
+            alignas(32) int32_t squares[kRows]; // of 2 * low - 15
             for (uint64_t r = 0; r < kRows; ++r) {
                 const Q8Block& q = r0 + r < w->rows ? static_cast<const Q8Block*>(w->data)[(r0 + r) * n_blocks + b] : kZero;
-                int squares = 0; // of 2 * low - 15
-                for (int i = 0; i < 16; ++i) {
-                    const int x0 = q.qs[i] + 128;
-                    const int x1 = q.qs[i + 16] + 128;
-                    halves[0][r].qs[i] = static_cast<uint8_t>(x0 / 16 + x1 / 16 * 16);
-                    halves[1][r].qs[i] = static_cast<uint8_t>(x0 % 16 + x1 % 16 * 16);
-                    squares += (2 * (x0 % 16) - 15) * (2 * (x0 % 16) - 15) + (2 * (x1 % 16) - 15) * (2 * (x1 % 16) - 15);
+                const __m256i mask = _mm256_set1_epi8(0x0F);
+                const __m256i v = _mm256_xor_si256(load(q.qs), _mm256_set1_epi8(-128)); // plus 128
+                const __m256i parts[2] = {_mm256_and_si256(_mm256_srli_epi16(v, 4), mask), _mm256_and_si256(v, mask)};
+                for (int i = 0; i < 2; ++i) {
+                    const __m128i upper = _mm_slli_epi16(_mm256_extracti128_si256(parts[i], 1), 4);
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(halves[i][r].qs), _mm_or_si128(_mm256_castsi256_si128(parts[i]), upper));
                 }
-                rows[0][r] = &halves[0][r];
-                rows[1][r] = &halves[1][r];
-                high[b].scale[r] = q.scale;
-                const float scale = f16_to_f32(q.scale);
-                if (scale != 0.0f) {
-                    left_out[r] = std::max(left_out[r], static_cast<float>(squares) / 4.0f);
-                }
-                if (!(scale >= 0.0f && scale <= 65504.0f)) {
-                    left_out[r] = std::numeric_limits<float>::infinity(); // no limit for this row
-                }
+                to.high[b].scale[r] = q.scale;
+                const __m256i e = _mm256_abs_epi8(_mm256_sub_epi8(_mm256_add_epi8(parts[1], parts[1]), _mm256_set1_epi8(15)));
+                alignas(32) int32_t some[8];
+                store(some, widen(_mm256_maddubs_epi16(e, e)));
+                squares[r] = std::accumulate(some, some + 8, 0);
             }
-            interleave_nibbles(rows[0], high[b].q);
-            interleave_nibbles(rows[1], low[b].q);
+            const __m256 scale = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(to.high[b].scale)));
+            const __m256 zero = _mm256_setzero_ps();
+            const __m256 e2 = _mm256_mul_ps(_mm256_cvtepi32_ps(load(squares)), _mm256_set1_ps(0.25f / (kMostLeftOut * kMostLeftOut)));
+            most = _mm256_max_ps(most, _mm256_and_ps(e2, _mm256_cmp_ps(scale, zero, _CMP_NEQ_UQ)));
+            // No limit for rows with odd scales.
+            const __m256 fine = _mm256_and_ps(_mm256_cmp_ps(scale, zero, _CMP_GE_OQ),
+                                              _mm256_cmp_ps(scale, _mm256_set1_ps(65504.0f), _CMP_LE_OQ));
+            most = _mm256_blendv_ps(_mm256_set1_ps(std::numeric_limits<float>::infinity()), most, fine);
+            interleave_nibbles(rows[0], to.high[b].q);
+            interleave_nibbles(rows[1], to.low[b].q);
         }
+        _mm256_storeu_ps(to.at.left_out, most);
     }
 }
 
 // Adds blocks [first, first + n) of a group to the limits of its rows.
 template <int T>
 void limit_tile(const Group<Low>& w, int first, const Inputs<T>& in, const Slack (*slack)[T], int n, __m256* sums) {
-    const __m256 left_out = _mm256_loadu_ps(w.left_out);
+    const __m256 left_out = _mm256_loadu_ps(w.at.left_out);
     __m256 acc[T];
     for (int t = 0; t < T; ++t) {
         acc[t] = sums[t];
     }
     for (int b = 0; b < n; ++b) {
         if constexpr (T == 1) {
-            // Skips the lower halves.
-            const int at = first + b + kAhead / static_cast<int>(sizeof(Q4x8));
-            const size_t skip = at < w.n_blocks ? 0 : static_cast<size_t>(w.n_blocks) * sizeof(Low);
-            prefetch(reinterpret_cast<const uint8_t*>(w.high + first + b) + skip, sizeof(Q4x8));
+            const size_t here = static_cast<size_t>(first + b) * sizeof(Q4x8);
+            prefetch(w.at.upper + here + (here + kAhead < w.at.rest ? 0 : w.at.skip), sizeof(Q4x8));
         }
         __m256i d[T];
         dot<T>(w.high[first + b], in.q[b], in.sum[b], d);
@@ -597,23 +596,18 @@ void limit_tile(const Group<Low>& w, int first, const Inputs<T>& in, const Slack
     }
 }
 
-// The largest of each group; infinity if one of them is no number.
 void store_limits(const __m256* sums, int T, int tokens, float* out, size_t out_stride, int rows) {
     for (int r = 0; r < rows; r += kRows, sums += T) {
         for (int t = 0; t < tokens; ++t) {
-            float limits[kRows];
-            _mm256_storeu_ps(limits, sums[t]);
-            const bool numbers = _mm256_movemask_ps(_mm256_cmp_ps(sums[t], sums[t], _CMP_UNORD_Q)) == 0;
-            out[static_cast<size_t>(t) * out_stride + static_cast<size_t>(r)] =
-                numbers ? *std::max_element(limits, limits + kRows) : std::numeric_limits<float>::infinity();
+            out[static_cast<size_t>(t) * out_stride + static_cast<size_t>(r)] = highest(sums[t]);
         }
     }
 }
 
 template <int T>
-void limit_panel(const uint8_t* w, int n_blocks, const Q8Act* x, const Slack* slack, size_t x_stride, int tokens, float* out,
+void limit_panel(const Tensor* w, const void* packed, int row, const Q8Act* x, const Slack* slack, size_t x_stride, int tokens, float* out,
                  size_t out_stride, int rows) {
-    const size_t group_bytes = Group<Low>::bytes(static_cast<size_t>(n_blocks));
+    const int n_blocks = static_cast<int>(w->cols / 32);
     Inputs<T> in;
     Slack s[kChunk / T][T] = {};
     __m256 sums[kPanel / kRows][T];
@@ -623,12 +617,12 @@ void limit_panel(const uint8_t* w, int n_blocks, const Q8Act* x, const Slack* sl
         rearrange<T>(x + b, x_stride, tokens, n, in);
         for (int i = 0; i < n; ++i) {
             for (int t = 0; t < tokens; ++t) {
-                s[i][t] = slack[static_cast<size_t>(t) * x_stride + static_cast<size_t>(b + i)];
+                const Slack& unit = slack[static_cast<size_t>(t) * x_stride + static_cast<size_t>(b + i)];
+                s[i][t] = {unit.fixed * kMostLeftOut, unit.slope * kMostLeftOut};
             }
         }
         for (int r = 0; r < rows; r += kRows) {
-            limit_tile<T>(Group<Low>(w + static_cast<size_t>(r / kRows) * group_bytes, static_cast<size_t>(n_blocks)), b, in, s, n,
-                          sums[r / kRows]);
+            limit_tile<T>(Group<Low>(w, packed, row + r), b, in, s, n, sums[r / kRows]);
         }
     }
     store_limits(sums[0], T, tokens, out, out_stride, rows);
@@ -951,12 +945,11 @@ constexpr PackedKernel kKernel = {bytes, pack, matmul};
 } // namespace
 
 void packed_slack(const Q8Act* x, uint64_t cols, Slack* out) {
-    constexpr float M = kMostLeftOut;
-    constexpr float kUsual = 900.0f; // squared length of e that the bound is made for
+    constexpr float kUsual = 16.0f; // squared length of e that the bound is made for
     const uint64_t n_blocks = cols / 32;
-    // Both the limits and the products they are compared with are rounded: at most n_blocks + 4 operations on
-    // each term, and no term is larger than 144 * scale * sum of |x|.
-    const float rounding = 2.0f * 144.0f * static_cast<float>(n_blocks + 8) * std::numeric_limits<float>::epsilon();
+    // Both the limits and the products they are compared with are rounded: at most n_blocks + 5 operations on
+    // each term, and no weight is larger than 24 times the largest part that is left out of one.
+    const float rounding = 2.0f * 24.0f * static_cast<float>(n_blocks + 8) * std::numeric_limits<float>::epsilon();
     for (uint64_t b = 0; b < n_blocks; ++b) {
         float sum = 0.0f;
         float squares = 0.0f;
@@ -968,26 +961,26 @@ void packed_slack(const Q8Act* x, uint64_t cols, Slack* out) {
             out[b] = {0.0f, 0.0f};
             continue;
         }
-        // The worst e is g * x, cut off at M. Find g so that it has the usual length; 1 / (2 * g) is m.
+        // The worst e is g * x, cut off at 1. Find g so that it has the usual length; 1 / (2 * g) is m.
         float g = std::sqrt(kUsual / squares);
         for (int i = 0; i < 4; ++i) {
             float cut = 0.0f;
             float rest = 0.0f;
             for (int8_t q : x[b].qs) {
-                const bool over = std::fabs(static_cast<float>(q)) * g > M;
+                const bool over = std::fabs(static_cast<float>(q)) * g > 1.0f;
                 cut += over ? 1.0f : 0.0f;
                 rest += over ? 0.0f : static_cast<float>(q * q);
             }
-            if (rest == 0.0f || kUsual <= M * M * cut) {
+            if (rest == 0.0f || kUsual <= cut) {
                 break;
             }
-            g = std::sqrt((kUsual - M * M * cut) / rest);
+            g = std::sqrt((kUsual - cut) / rest);
         }
         const float m = 0.5f / g;
         float fixed = 0.0f;
         for (int8_t q : x[b].qs) {
             const float v = std::fabs(static_cast<float>(q));
-            fixed += v * g < M ? 0.5f * g * v * v : M * v - m * M * M;
+            fixed += v * g < 1.0f ? 0.5f * g * v * v : v - m;
         }
         constexpr float kMargin = 1.0001f; // for the rounding in this function and of the sums of these terms
         out[b] = {x[b].scale * (fixed * kMargin + rounding * sum), x[b].scale * m * kMargin};
@@ -996,12 +989,13 @@ void packed_slack(const Q8Act* x, uint64_t cols, Slack* out) {
 
 void packed_limits(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride, int n, float* out,
                    size_t out_stride, int row0, int row1) {
-    const size_t n_blocks = w->cols / 32;
+    if (w->type == TensorType::Q6_K) {
+        return packed_limits_k(w, packed, x, slack, x_stride, n, out, out_stride, row0, row1);
+    }
     for (int r = row0; r < row1; r += kPanel) {
-        const uint8_t* rows = static_cast<const uint8_t*>(packed) + static_cast<size_t>(r / kRows) * Group<Low>::bytes(n_blocks);
-        for_tokens<1, 8>(n, [&](int t, int tokens, auto tile) {
+        for_tokens<4, 4>(n, [&](int t, int tokens, auto tile) {
             const size_t at = static_cast<size_t>(t);
-            limit_panel<tile>(rows, static_cast<int>(n_blocks), x + at * x_stride, slack + at * x_stride, x_stride, tokens,
+            limit_panel<tile>(w, packed, r, x + at * x_stride, slack + at * x_stride, x_stride, tokens,
                               out + at * out_stride + (r - row0), out_stride, std::min(kPanel, row1 - r));
         });
     }

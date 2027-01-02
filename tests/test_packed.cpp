@@ -122,16 +122,17 @@ void test_random(const BackendOps& ops, TensorType type, uint64_t cols, int rows
 // The largest sums that can occur. All of them are integers below 2^24 if only one block of 32 activations is
 // not zero, so any overflow or rounding on the way shows.
 void test_extremes(const BackendOps& ops, TensorType type) {
+    constexpr int rows = 24; // the first 16 go through the kernel for tiles, the rest through the one for single tokens
     const int patterns[][2] = {{-128, -128}, {127, 127}, {-128, 127}, {127, -128}, {-127, -127}, {0, 127}};
     for (int bytes : {0x00, 0xFF, 0x0F, 0xF0, 0x7F, 0x80, 0x81}) {
         for (float dmin : {0.0f, 1.0f}) {
-            Matrix m = make(ops, type, 512, 8, 1.0f, dmin, [&] { return bytes; });
+            Matrix m = make(ops, type, 512, rows, 1.0f, dmin, [&] { return bytes; });
             for (int scale : {127, -128, 63}) {
                 if (type == TensorType::Q6_K) {
-                    for (int b = 0; b < 16; ++b) {
+                    for (int b = 0; b < 2 * rows; ++b) {
                         Q6KBlock& block = reinterpret_cast<Q6KBlock*>(m.data.data())[b];
                         std::fill_n(block.scales, 16, static_cast<int8_t>(scale));
-                        block.scales[b] = static_cast<int8_t>(-1 - scale);
+                        block.scales[b % 16] = static_cast<int8_t>(-1 - scale);
                     }
                     ops.pack(&m.t, m.packed);
                 }
@@ -142,12 +143,12 @@ void test_extremes(const BackendOps& ops, TensorType type) {
                             x[t * 16 + at].scale = 1.0f;
                             for (int i = 0; i < 32; ++i) x[t * 16 + at].qs[i] = static_cast<int8_t>(p[(t == 1 ? i : t == 2 ? i / 16 : 0) % 2]);
                         }
-                        float out[4 * 8];
-                        ops.matmul_packed(&m.t, m.packed, x, 16, 4, out, 8, 0, 8);
+                        float out[4 * rows];
+                        ops.matmul_packed(&m.t, m.packed, x, 16, 4, out, rows, 0, rows);
                         for (int t = 0; t < 4; ++t) {
-                            for (int r = 0; r < 8; ++r) {
+                            for (int r = 0; r < rows; ++r) {
                                 double magnitude = 0.0;
-                                CHECK(out[t * 8 + r] == reference(m.t, static_cast<uint64_t>(r), x + t * 16, magnitude));
+                                CHECK(out[t * rows + r] == reference(m.t, static_cast<uint64_t>(r), x + t * 16, magnitude));
                             }
                         }
                     }
