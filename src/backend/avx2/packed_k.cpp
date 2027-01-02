@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
-#include <limits>
 #include <utility>
 
 namespace eng {
@@ -494,9 +493,6 @@ void pack_split(const Tensor* w, void* dst) {
                 save(lower + 32, low[1]);
                 most = _mm256_max_ps(most, _mm256_mul_ps(_mm256_cvtepi32_ps(squares), _mm256_set1_ps(1.0f / 9.0f)));
             }
-            const __m256 d = _mm256_load_ps(whole.d); // no limit for rows where it is not finite
-            const __m256 odd = _mm256_cmp_ps(_mm256_sub_ps(d, d), _mm256_setzero_ps(), _CMP_NEQ_UQ);
-            most = _mm256_blendv_ps(most, _mm256_set1_ps(std::numeric_limits<float>::infinity()), odd);
         }
         _mm256_store_ps(to.left_out, most);
     }
@@ -612,6 +608,7 @@ const PackedKernel* packed_kernel_k(TensorType type) {
 }
 
 // A weight is -(4 * high + 1.5 - 31) - e, where e is at most 1.5 in size and not known without the lower bits.
+// Where d is not finite, the limit becomes infinite by itself.
 void packed_limits_k(const Tensor* w, const void* packed, const Q8Act* x, const Slack* slack, size_t x_stride, int n,
                      float* out, size_t out_stride, int row0, int row1) {
     const size_t n_super = static_cast<size_t>(w->cols / 256);
