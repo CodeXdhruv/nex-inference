@@ -140,4 +140,4 @@ Every call returns a status, and `eng_last_error()` says what went wrong. There 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the engine works. [docs/BUILD.md](docs/BUILD.md): building, testing, measuring.
 [docs/PRODUCT.md](docs/PRODUCT.md): goals, rules and decisions.
 
-MIT License, see [LICENSE](LICENSE).
+MIT License, see [LICENSE](LICENSE). [THIRD_PARTY.md](THIRD_PARTY.md) names the data that comes from other projects.
