@@ -77,8 +77,8 @@ ordinary layer needs five meeting points. Threads sleep when there is nothing to
 The result does not depend on the number of threads or on how tokens are grouped into batches, down to the last bit.
 
 ### The most likely token
-With a vocabulary in Q8_0 or Q6_K the output matrix is about a third of all bytes read per token. If only the largest logit
-matters (greedy decoding, `Executor::set_best_only`), the lower bits of most weights can stay unread. The backend stores
+The output matrix is 20 to 40 % of all bytes read per token in the models tried here. If it is in Q8_0 or Q6_K and only the largest
+logit matters (greedy decoding, `Executor::set_best_only`), the lower bits of most weights can stay unread. The backend stores
 the upper four bits of these weights apart from the rest. One pass over the upper bits gives each group of eight rows a limit
 that none of its logits can exceed; the exact value of the most promising ones then rules out all but a few groups, which are
 computed in full. The limit is a proven bound (see `packed_plain.cpp`), not an estimate, so the token is always the one that
