@@ -21,6 +21,10 @@ The library is `eng`. The programs are `nex`, `nex_server`, and for work on the 
 | `nex_eval FILE IDS` | log-probabilities for given token ids, as JSON |
 | `nex_eval FILE --bench` | speed, as JSON |
 
+This version was built and tested with GCC 15 on Linux with an x86-64 processor only, by a script that takes the files and options from
+`CMakeLists.txt`. CMake itself, Clang, macOS, ARM processors, Metal, Xcode and the Swift and Kotlin bindings had not been tried
+with it when this was written. The CI builds it with CMake on Ubuntu and macOS and runs the tests, so its results say more.
+
 Release builds use `-O2`, but `-Os` for loading, text and the programs, and `-O3` for two files of kernels that need it. The linker drops what a program does
 not use.
 

@@ -13,7 +13,8 @@ cmake --build build
 ctest --test-dir build
 ```
 
-The programs are then in `build/`. [docs/BUILD.md](docs/BUILD.md) has the options and how to test and measure.
+The programs are then in `build/`. [docs/BUILD.md](docs/BUILD.md) has the options, how to test and measure, and on
+which systems this version was tried.
 
 ## Use
 
