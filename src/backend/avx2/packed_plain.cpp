@@ -465,11 +465,13 @@ void tile(const Rows& w, int first, const Inputs<T>& in, int n, __m256* sums) {
     }
 }
 
-// sums is [groups][T].
-void store_sums(const __m256* sums, int T, int tokens, float* out, size_t out_stride, int rows) {
+// sums is [groups][T]. The last group may have fewer rows.
+[[gnu::noinline]] void store_sums(const __m256* sums, int T, int tokens, float* out, size_t out_stride, int rows) {
+    static constexpr int32_t kMask[2 * kRows] = {-1, -1, -1, -1, -1, -1, -1, -1};
     for (int r = 0; r < rows; r += kRows, sums += T) {
+        const __m256i mask = load(kMask + std::max(0, r + kRows - rows));
         for (int t = 0; t < tokens; ++t) {
-            std::memcpy(out + static_cast<size_t>(t) * out_stride + r, sums + t, static_cast<size_t>(std::min(kRows, rows - r)) * sizeof(float));
+            _mm256_maskstore_ps(out + static_cast<size_t>(t) * out_stride + r, mask, sums[t]);
         }
     }
 }
@@ -846,12 +848,16 @@ struct Slice {
     const bool half = !iq4 && w->type != TensorType::MXFP4;
     const int chunk = n_slices == 1 ? kChunk / slices[0].T : kPiece;
     const int piece = is_direct(w, packed) ? chunk : kPiece;
+    const size_t stride = group_bytes(w);
     Scales scales;
     uint8_t copy[kPiece * (sizeof(Q8x8) + kMinBytes)];
     Q8x8 wide[kPiece];
     for (Slice* c = slices; c != slices + n_slices; ++c) {
         for (int i = 0; i < (rows + kRows - 1) / kRows * c->T; ++i) {
-            c->sums[i] = c->min_sums[i] = _mm256_setzero_ps();
+            c->sums[i] = _mm256_setzero_ps();
+            if (f.mins) {
+                c->min_sums[i] = _mm256_setzero_ps();
+            }
         }
     }
     for (int b = 0; b < n_blocks; b += chunk) {
@@ -871,7 +877,7 @@ struct Slice {
                 int size = m;
                 int first = 0;
                 if (packed != nullptr) {
-                    group = static_cast<const uint8_t*>(packed) + static_cast<size_t>((row0 + r) / kRows) * group_bytes(w);
+                    group = static_cast<const uint8_t*>(packed) + static_cast<size_t>((row0 + r) / kRows) * stride;
                     size = n_blocks;
                     first = b + at;
                 } else {
@@ -897,7 +903,7 @@ struct Slice {
         }
     }
     for (Slice* c = slices; c != slices + n_slices; ++c) {
-        for (int i = 0; i < (rows + kRows - 1) / kRows * c->T; ++i) {
+        for (int i = 0; f.mins && i < (rows + kRows - 1) / kRows * c->T; ++i) {
             c->sums[i] = _mm256_add_ps(c->sums[i], c->min_sums[i]);
         }
         store_sums(c->sums, c->T, c->count, out + static_cast<size_t>(c->first) * out_stride, out_stride, rows);
