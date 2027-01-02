@@ -33,7 +33,7 @@ struct Flag {
 
 constexpr Flag kFlags[] = {
     {Threads, kAll, "threads", "N", "threads to use, up to 1024 (default: one per physical core)"},
-    {Ctx, kAll, "ctx", "N", "context size in tokens (default: 8192 or what the model allows)"},
+    {Ctx, kAll, "ctx", "N", "context size in tokens (default: 8192 or what the model allows; for nex bench what it needs)"},
     {Kv, kAll, "kv", "f16|q8", "precision of the KV cache (default: f16)"},
     {Gpu, kText, "gpu", nullptr, "use Metal, if built with it"},
     {Draft, kText, "draft", "N|auto|off", "tokens to guess ahead, up to 1024 (default: auto)"},
