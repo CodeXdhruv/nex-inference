@@ -237,6 +237,7 @@ template <int T>
     for (int b = 0; b < n; ++b) {
         __m256i v[T];
         __m256i sums[8] = {};
+#pragma GCC unroll 8 // or it would write the registers to memory and read them again
         for (int t = 0; t < T; ++t) {
             const Q8Act& a = t < tokens ? x[static_cast<size_t>(t) * x_stride + static_cast<size_t>(b)] : kZero;
             in.scale[b][t] = a.scale;
