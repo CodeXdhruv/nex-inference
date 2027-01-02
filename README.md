@@ -30,7 +30,8 @@ nex info qwen2.5:0.5b                # what is in the file
 
 A model is a file, a name from `nex list`, or a part of a name that fits only one file. `nex list` finds the models of Ollama
 (`OLLAMA_MODELS`, `~/.ollama/models`, `/usr/share/ollama/.ollama/models`) and GGUF files in `NEX_MODELS_DIR`, `.`, `models`,
-`~/models`, `~/Downloads` and the directories of LM Studio and Hugging Face. `nex scan DIRECTORY` adds the files below another one. The
+`~/models`, `~/Documents/nex-inference/models`,
+`~/Downloads` and the directories of LM Studio and Hugging Face. `nex scan DIRECTORY` adds the files below another one. The
 list says which architectures are not supported, and shows the paths of different files with the same name, which are then needed.
 
 The prompt is written with the chat template in the model file. Sampling settings come from the file too; if it gives no temperature, every
