@@ -162,7 +162,15 @@ void check_limits(const BackendOps& ops, TensorType type, int cols, int rows, Fi
     const auto pack = [&](std::vector<uint8_t>& memory) {
         memory.assign(ops.pack_bytes(&w) + 128, 0xAB);
         uint8_t* p = memory.data() + (64 - reinterpret_cast<uintptr_t>(memory.data()) % 64);
-        ops.pack(&w, p);
+        size_t done = 0;
+        for (size_t r = 0; r < n_rows; r += 32) { // in parts, like the loader
+            Tensor part = w;
+            part.data = w.row(r);
+            part.rows = std::min<size_t>(32, n_rows - r);
+            ops.pack(&part, p + done);
+            done += ops.pack_bytes(&part);
+        }
+        CHECK(done == ops.pack_bytes(&w));
         CHECK(std::all_of(p + ops.pack_bytes(&w), memory.data() + memory.size(), [](uint8_t b) { return b == 0xAB; }));
         return p;
     };
