@@ -58,7 +58,8 @@ The exit status is 0 after an answer, 1 if something failed, 2 if the command li
 | `--draft N\|auto\|off` | guess tokens ahead from the text so far and check them together |
 | `--kv f16\|q8` | precision of the KV cache |
 | `--raw` | continue the text without the chat template |
-| `--prompt-file PATH`, `--stats` | |
+| `--prompt-file PATH` | read the prompt from a file |
+| `--stats` | print token counts and speed |
 | `--gpu` | use Metal; nex says so if there is none |
 
 `nex COMMAND --help` lists the options of a command.
@@ -79,8 +80,9 @@ curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user"
 - The reasoning of a model comes as `reasoning_content`, apart from `content`.
 - One answer is generated at a time; others wait in the order in which they came. Hanging up cancels an answer.
 - Request bodies can come with a `Content-Length` or in chunks. A client may close its sending side after the request.
-- It listens on 127.0.0.1 only. `--host 0.0.0.0` opens it to the network, but it has neither passwords nor encryption. Idle connections keep
-  nobody out: when there are 64, a new one takes the place of the oldest that has not sent its request yet.
+- It listens on 127.0.0.1 only, on port 8080 or the one that `--port` names. `--host 0.0.0.0` opens it to the network, but it has neither
+  passwords nor encryption. Idle connections keep nobody out: when there are 64, a new one takes the place of the oldest that has not sent its
+  request yet.
 
 ## Models
 
