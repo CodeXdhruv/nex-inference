@@ -32,6 +32,11 @@ struct Tree {
         const char* temporary = std::getenv("TMPDIR");
         root = std::string(temporary != nullptr ? temporary : "/tmp") + "/nex_app_test_XXXXXX";
         CHECK(::mkdtemp(&root[0]) != nullptr);
+        char* full = ::realpath(root.c_str(), nullptr);
+        if (full != nullptr) {
+            root = full;
+            std::free(full);
+        }
     }
     ~Tree() {
         for (size_t i = made.size(); i > 0; --i) {
