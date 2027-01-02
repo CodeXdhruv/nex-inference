@@ -257,11 +257,32 @@ void test_packed_weights() {
     }
 }
 
+// Makes the matrices of a model 256 wide where they were kEmbd, and the output matrix random Q6_K.
+void widen(tiny::File& f, const std::string& arch, uint32_t words) {
+    f.u32(arch + ".embedding_length", 256);
+    std::vector<std::string> names;
+    for (const auto& entry : f.tensors) names.push_back(entry.first);
+    for (const std::string& name : names) {
+        std::vector<uint64_t> dims = f.tensors.at(name).dims;
+        std::replace(dims.begin(), dims.end(), uint64_t{tiny::kEmbd}, uint64_t{256});
+        const bool norm = dims.size() == 1;
+        f.random(name, dims, norm ? 0.2f : 0.1f, norm ? 1.0f : 0.0f);
+    }
+    tiny::Tensor t{{256, words}, static_cast<uint32_t>(TensorType::Q6_K), std::vector<uint8_t>(words * sizeof(Q6KBlock))};
+    for (uint8_t& b : t.data) b = static_cast<uint8_t>(f.rng());
+    for (size_t i = 0; i < words; ++i) {
+        const uint16_t d = f32_to_f16(i % 2 == 0 ? 1e-4f : -1e-4f);
+        std::memcpy(&t.data[i * sizeof(Q6KBlock) + offsetof(Q6KBlock, d)], &d, sizeof(d));
+    }
+    f.tensors["output.weight"] = t;
+}
+
 // With set_best_only the largest logit is where it was, to the bit, and every other one is either the same or
-// -infinity. For the backends that can, most must be -infinity.
+// -infinity. For the backends that can, most must be -infinity, except with Q6_K in batches of more than 3 tokens.
 void test_best_only() {
     constexpr uint32_t kWords = 1003; // the last group of rows is not full
-    for (const char* arch : {"llama", "granite"}) {
+    for (const auto& [name, k_quant] : {std::pair<const char*, bool>{"llama", false}, {"granite", false}, {"llama", true}}) {
+        const std::string arch = name;
         tiny::File f = tiny::transformer(arch, 1);
         std::vector<std::string> tokens;
         for (uint32_t i = 0; i < kWords; ++i) tokens.push_back("<" + std::to_string(i) + ">");
@@ -269,7 +290,11 @@ void test_best_only() {
         f.i32s("tokenizer.ggml.token_type", std::vector<int32_t>(kWords, 1));
         f.random("token_embd.weight", {tiny::kEmbd, kWords}, 1.0f);
         f.random("output.weight", {tiny::kEmbd, kWords}, 0.25f);
-        f.quantize("output.weight");
+        if (k_quant) {
+            widen(f, arch, kWords);
+        } else {
+            f.quantize("output.weight");
+        }
         f.f32("granite.logit_scale", 3.0f);
         f.f32("granite.attention.scale", 0.2f);
         f.f32("granite.embedding_scale", 1.0f);
@@ -279,7 +304,7 @@ void test_best_only() {
         const std::vector<uint32_t> ids = some_tokens(40);
         std::vector<float> want, reduced;
         for (uint32_t threads : {1u, 3u}) {
-            for (uint32_t batch : {32u, 7u, 1u}) {
+            for (uint32_t batch : {1u, 3u, 7u, 32u}) {
                 Executor exec;
                 ExecParams p;
                 p.n_threads = threads;
@@ -289,7 +314,7 @@ void test_best_only() {
                 exec.set_best_only(true);
                 const std::vector<float> got = all_logits(exec, ids, 40);
                 if (reduced.empty()) reduced = got;
-                CHECK(got == reduced);
+                CHECK(got == (k_quant && batch > 3 ? want : reduced));
             }
         }
         size_t left = 0;
@@ -303,7 +328,7 @@ void test_best_only() {
         CHECK(left < want.size() / (m.backend->limits != nullptr ? 2 : 1) + 1);
 
         // A low cap makes many logits equal, and then the first of them counts.
-        f.f32(std::string(arch) + ".final_logit_softcapping", 0.01f);
+        f.f32(arch + ".final_logit_softcapping", 0.01f);
         Model capped;
         load(capped, f);
         Executor exec;

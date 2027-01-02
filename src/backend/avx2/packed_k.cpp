@@ -272,6 +272,20 @@ struct Q6KSplit : Q6K {
         const __m256i two = mask8(_mm256_srli_epi16(load(low + s / 4 * 32), s % 4 * 2), 0x03);
         return or8(mask8(s % 2 == 0 ? shl<2>(v) : shr<2>(v), 0x3C), two);
     }
+    // Puts both parts together as Q6K::store would: steps 0 to 2, and a third of step 3 above each.
+    static void join(const Group& g, const uint8_t* low, Q6K::Group& out) {
+        std::memcpy(&out, &g, offsetof(Group, qs));
+        for (int half = 0; half < 2 * 8; ++half, low += 32) {
+            const uint8_t* q = g.qs[half / 2] + half % 2 * 64;
+            uint8_t* to = out.qs[half / 2] + half % 2 * 96;
+            const __m256i v01 = load(q);
+            const __m256i v23 = load(q + 32);
+            const __m256i two = load(low);
+            save(to, or8(or8(mask8(shl<2>(v01), 0x3C), mask8(two, 0x03)), mask8(v23, 0xC0)));
+            save(to + 32, or8(or8(mask8(shr<2>(v01), 0x3C), mask8(shr<2>(two), 0x03)), mask8(shl<2>(v23), 0xC0)));
+            save(to + 64, or8(or8(mask8(shl<2>(v23), 0x3C), mask8(shr<4>(two), 0x03)), mask8(two, 0xC0)));
+        }
+    }
 };
 
 // What a kernel needs to know about the 32 activations of a block besides themselves.
@@ -436,7 +450,7 @@ void multiply(const Piece& p) {
 
 // Repacks blocks [first, first + n) of 8 rows from r on. Missing rows repeat the last one.
 template <typename F>
-void pack_rows(const Tensor* w, uint64_t r, size_t first, size_t n, void* dst) {
+void pack_rows(const Tensor* w, const void*, uint64_t r, size_t first, size_t n, void* dst) {
     using Block = typename F::Block;
     const uint8_t* rows[kRows];
     for (uint64_t i = 0; i < kRows; ++i) {
@@ -474,7 +488,7 @@ void pack_split(const Tensor* w, void* dst) {
         __m256 most = _mm256_setzero_ps();
         for (size_t i = 0; i < static_cast<size_t>(w->cols / 256); ++i) {
             alignas(32) Q6K::Group whole;
-            pack_rows<Q6K>(w, r, i, 1, &whole);
+            pack_rows<Q6K>(w, nullptr, r, i, 1, &whole);
             std::memcpy(&upper[i], &whole, offsetof(Q6K::Group, qs));
             for (int b = 0; b < 8; ++b, lower += 64) {
                 __m256i high[kSteps];
@@ -498,10 +512,19 @@ void pack_split(const Tensor* w, void* dst) {
     }
 }
 
+// Blocks [first, first + n) of 8 split rows as Q6K has them.
+void join_rows(const Tensor* w, const void* packed, uint64_t r, size_t first, size_t n, void* dst) {
+    const SplitRows from = split_rows(w, packed, static_cast<int>(r));
+    for (size_t i = 0; i < n; ++i) {
+        Q6KSplit::join(reinterpret_cast<const Q6KSplit::Group*>(from.upper)[first + i], from.lower + (first + i) * Q6KSplit::kLow,
+                       static_cast<Q6K::Group*>(dst)[i]);
+    }
+}
+
 // What differs between the formats, so that the rest exists only once.
 struct Format {
     size_t group_bytes;
-    void (*pack_rows)(const Tensor* w, uint64_t r, size_t first, size_t n, void* dst);
+    void (*pack_rows)(const Tensor* w, const void* packed, uint64_t r, size_t first, size_t n, void* dst);
     void (*sum)(const Q8Act* x, size_t blocks, Sum* out);
     void (*one)(const Piece& p);  // one group and one token
     void (*tile)(const Piece& p); // kGroups and kTile, or nullptr
@@ -510,8 +533,8 @@ struct Format {
 template <typename F>
 constexpr Format kFormat = {sizeof(typename F::Group), pack_rows<F>, sum_activations<F::kMins>, multiply<F, 1, 1>,
                             multiply<F, kGroups, kTile>};
-// Products with several tokens are rare, because only the output matrix is split.
 constexpr Format kSplit = {sizeof(Q6KSplit::Group), nullptr, sum_activations<false>, multiply<Q6KSplit, 1, 1>, nullptr};
+constexpr Format kJoined = {sizeof(Q6K::Group), join_rows, sum_activations<false>, multiply<Q6K, 1, 1>, multiply<Q6K, kGroups, kTile>};
 
 const Format& format(const Tensor* w, bool split) {
     return split ? kSplit : w->type == TensorType::Q4_K ? kFormat<Q4K> : w->type == TensorType::Q5_K ? kFormat<Q5K> : kFormat<Q6K>;
@@ -519,21 +542,24 @@ const Format& format(const Tensor* w, bool split) {
 
 // In a batch, each piece of a few rows stays in the L1 cache until kTokens tokens have used it. A single token goes
 // along whole rows, because the weights come from memory. Without a repacked copy the pieces are repacked here,
-// one at a time; that costs a batch little and changes no result.
+// one at a time; that costs a batch little and changes no result. Split rows are put together in the same way.
 void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride, int n, float* out, size_t out_stride,
             int row0, int row1) {
     constexpr size_t kPiece = kBlocks / 8; // in blocks of 256 columns
-    const Format& f = format(w, w->split && packed != nullptr);
+    const bool split = w->split && packed != nullptr;
+    const bool join = split && n >= kTile;
+    const bool stored = packed != nullptr && !join; // the kernels read the weights where they are
+    const Format& f = join ? kJoined : format(w, split);
     const size_t n_super = static_cast<size_t>(w->cols / 256);
     const size_t n_tokens = static_cast<size_t>(n);
     const size_t step = n_tokens == 1 ? kPiece * kTokens : kPiece;
-    const size_t piece = packed != nullptr ? step : kPiece;
+    const size_t piece = stored ? step : kPiece;
     Sum sums[kTokens * kBlocks];
     alignas(32) uint8_t repacked[kGroups * kPiece * sizeof(Q6K::Group)]; // the largest groups
     Piece p;
     p.x_stride = x_stride;
     p.out_stride = out_stride;
-    p.next = (packed != nullptr ? n_super : kPiece) * f.group_bytes;
+    p.next = (stored ? n_super : kPiece) * f.group_bytes;
 
     for (size_t t0 = 0; t0 < n_tokens; t0 += kTokens) {
         const size_t count = std::min(kTokens, n_tokens - t0);
@@ -553,11 +579,11 @@ void matmul(const Tensor* w, const void* packed, const Q8Act* x, size_t x_stride
                         const SplitRows rows = split_rows(w, packed, r);
                         g = rows.upper + c * f.group_bytes;
                         p.low = rows.lower + c * Q6KSplit::kLow;
-                    } else if (packed != nullptr) {
+                    } else if (stored) {
                         g = static_cast<const uint8_t*>(packed) + static_cast<size_t>(r / kRows) * p.next + c * f.group_bytes;
                     }
-                    for (int k = 0; packed == nullptr && k < groups; ++k) {
-                        f.pack_rows(w, static_cast<uint64_t>(r + k * kRows), c, p.n_super, repacked + static_cast<size_t>(k) * p.next);
+                    for (int k = 0; !stored && k < groups; ++k) {
+                        f.pack_rows(w, packed, static_cast<uint64_t>(r + k * kRows), c, p.n_super, repacked + static_cast<size_t>(k) * p.next);
                     }
                     for (size_t t = 0; t < count;) {
                         const bool tile = groups == kGroups && t + kTile <= count;
@@ -596,7 +622,7 @@ void pack(const Tensor* w, void* dst) {
     const size_t n_super = static_cast<size_t>(w->cols / 256);
     auto* to = static_cast<uint8_t*>(dst);
     for (uint64_t r = 0; r < w->rows; r += kRows, to += n_super * f.group_bytes) {
-        f.pack_rows(w, r, 0, n_super, to);
+        f.pack_rows(w, nullptr, r, 0, n_super, to);
     }
 }
 

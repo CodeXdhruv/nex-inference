@@ -213,7 +213,9 @@ void Executor::run(Worker& w, const Batch& b) {
     Pass out(rest, w);
     const Input in = out.normalised(model_->output_norm, rest.x);
     const bool capped = logit_cap_ && hp.logit_cap != 0.0f; // can make different logits equal
-    if (best_only_ && slack_ != nullptr && !capped) {
+    // With Q6_K, whole products of several tokens cost less than their limits, because the tokens share more work.
+    const bool pays = rest.n < 4 || model_->output.t.type != TensorType::Q6_K;
+    if (best_only_ && slack_ != nullptr && !capped && pays) {
         best_logits(out, in, b.logits);
         return;
     }
