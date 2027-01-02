@@ -192,10 +192,16 @@ void check_limits(const BackendOps& ops, TensorType type, int cols, int rows, Fi
     ops.matmul_packed(&w, pack(memory), x.data(), blocks, kTokens, exact.data(), stride, 0, rows);
     w.split = true;
     const uint8_t* packed = pack(memory_split);
-    ops.matmul_packed(&w, packed, x.data(), blocks, kTokens, split.data(), stride, 0, rows);
-    for (size_t t = 0; t < kTokens; ++t) {
-        CHECK(same_bits(&exact[t * stride], &split[t * stride], n_rows));
-    }
+    const auto check_split = [&](const uint8_t* copy, int n) {
+        std::fill(split.begin(), split.end(), 0.0f);
+        ops.matmul_packed(&w, copy, x.data(), blocks, n, split.data(), stride, 0, rows);
+        for (size_t t = 0; t < static_cast<size_t>(n); ++t) {
+            CHECK(same_bits(&exact[t * stride], &split[t * stride], n_rows));
+        }
+    };
+    check_split(packed, kTokens);
+    check_split(packed, 3);        // too few to put both parts of the weights together
+    check_split(nullptr, kTokens); // memory was short
     for (int r = 0; r < rows; r += 8) { // one group and one token
         float some[8];
         const int end = std::min(rows, r + 8);
@@ -477,6 +483,7 @@ int main() {
             check_limits(*avx2, TensorType::Q6_K, 1280, 33, w, x, 0.0f);
         }
     }
+    check_limits(*avx2, TensorType::Q6_K, 2816, 17, Fill::Random, Fill::Random, 0.0f); // wider than what is put together at once
     check_closest_limit(*avx2, TensorType::Q8_0);
     check_closest_limit(*avx2, TensorType::Q6_K);
     for (float odd : {-0.001f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
